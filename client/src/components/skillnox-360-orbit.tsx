@@ -35,8 +35,8 @@ const STAGES: StageInfo[] = [
     glowColor: "rgba(6, 182, 212, 0.4)",
     textColor: "text-cyan-400",
     desc: "AI ranks batch resumes against company JDs with skill fit percentages",
-    x: 320,
-    y: 65,
+    x: 330,
+    y: 72,
     labelAlign: "right"
   },
   {
@@ -47,8 +47,8 @@ const STAGES: StageInfo[] = [
     glowColor: "rgba(59, 130, 246, 0.4)",
     textColor: "text-blue-400",
     desc: "Auto-allots consecutive-day slots, calendar invites & reminder tokens",
-    x: 250,
-    y: 106,
+    x: 255,
+    y: 114,
     labelAlign: "bottom"
   },
   {
@@ -59,8 +59,8 @@ const STAGES: StageInfo[] = [
     glowColor: "rgba(99, 102, 241, 0.45)",
     textColor: "text-indigo-400",
     desc: "Autonomous two-way Socratic voice interview powered by Groq sub-80ms engine",
-    x: 110,
-    y: 106,
+    x: 115,
+    y: 114,
     labelAlign: "bottom"
   },
   {
@@ -72,7 +72,7 @@ const STAGES: StageInfo[] = [
     textColor: "text-pink-400",
     desc: "Gaze tracking, tab-switch telemetry & anti-proxy verification for 100% integrity",
     x: 40,
-    y: 65,
+    y: 72,
     labelAlign: "left"
   },
   {
@@ -83,8 +83,8 @@ const STAGES: StageInfo[] = [
     glowColor: "rgba(245, 158, 11, 0.45)",
     textColor: "text-amber-400",
     desc: "Bloom's taxonomy gap drills and personalized mentorship on weak topics",
-    x: 110,
-    y: 24,
+    x: 115,
+    y: 30,
     labelAlign: "top"
   },
   {
@@ -95,8 +95,8 @@ const STAGES: StageInfo[] = [
     glowColor: "rgba(16, 185, 129, 0.45)",
     textColor: "text-emerald-400",
     desc: "Verified placement credential & faculty-certified portfolio for hiring drives",
-    x: 250,
-    y: 24,
+    x: 255,
+    y: 30,
     labelAlign: "top"
   }
 ];
@@ -119,8 +119,9 @@ export function Skillnox360Orbit({ className }: { className?: string }) {
       {/* 360 Loop Interactive SVG Canvas */}
       <div className="w-full relative flex items-center justify-center">
         <svg
-          viewBox="0 0 360 130"
-          className="w-full max-w-[360px] h-[105px] overflow-visible select-none"
+          viewBox="0 0 370 144"
+          preserveAspectRatio="xMidYMid meet"
+          className="w-full max-w-[380px] h-[115px] overflow-visible select-none"
         >
           <defs>
             <linearGradient id="orbitGlowGradient" x1="0%" y1="0%" x2="100%" y2="100%">
@@ -141,17 +142,17 @@ export function Skillnox360Orbit({ className }: { className?: string }) {
             {/* Path for Orbit Motion */}
             <path
               id="orbitTrackPath"
-              d="M 40,65 a 140,41 0 1,0 280,0 a 140,41 0 1,0 -280,0"
+              d="M 40,72 a 145,42 0 1,0 290,0 a 145,42 0 1,0 -290,0"
               fill="none"
             />
           </defs>
 
           {/* Background Ambient Orbit Shadow */}
           <ellipse
-            cx="180"
-            cy="65"
-            rx="140"
-            ry="41"
+            cx="185"
+            cy="72"
+            rx="145"
+            ry="42"
             fill="none"
             stroke="#1E293B"
             strokeWidth="3"
@@ -160,10 +161,10 @@ export function Skillnox360Orbit({ className }: { className?: string }) {
 
           {/* Glowing Animated Dash Track */}
           <ellipse
-            cx="180"
-            cy="65"
-            rx="140"
-            ry="41"
+            cx="185"
+            cy="72"
+            rx="145"
+            ry="42"
             fill="none"
             stroke="url(#orbitGlowGradient)"
             strokeWidth="1.5"
@@ -196,7 +197,7 @@ export function Skillnox360Orbit({ className }: { className?: string }) {
           </g>
 
           {/* Central AI Hub Core */}
-          <g transform="translate(180, 65)">
+          <g transform="translate(185, 72)">
             {/* Outer Concentric Pulse Halo */}
             <circle
               r="24"
@@ -235,7 +236,7 @@ export function Skillnox360Orbit({ className }: { className?: string }) {
             </text>
           </g>
 
-          {/* 6 Stage Stations - Positioned exactly on the ellipse with upright labels */}
+          {/* 6 Stage Stations - Positioned cleanly without clipping */}
           {STAGES.map((st, idx) => {
             const isActive = activeStage === idx;
             return (
@@ -279,10 +280,10 @@ export function Skillnox360Orbit({ className }: { className?: string }) {
                   fill={isActive ? "#FFFFFF" : st.color}
                 />
 
-                {/* Upright Text Label (Positioned clearly without overlap or flipping) */}
+                {/* Upright Text Label (Positioned cleanly with zero edge clipping) */}
                 <text
                   x={st.x}
-                  y={st.y > 65 ? st.y + 13 : st.y - 8}
+                  y={st.y > 72 ? st.y + 14 : st.y - 9}
                   textAnchor="middle"
                   fill={isActive ? "#FFFFFF" : "#94A3B8"}
                   fontSize={isActive ? "8.5" : "7.5"}
