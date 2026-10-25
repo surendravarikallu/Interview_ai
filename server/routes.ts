@@ -2177,7 +2177,7 @@ export async function registerRoutes(server: Server, app: Express): Promise<Serv
 
       // Check student slot schedule permission (only for scheduled placement drive interviews, allow autonomous practice mocks)
       const user = await storage.getUser(userId);
-      if (user && user.role !== 'admin' && user.slotDate && interview.scheduledAt) {
+      if (user && user.role !== 'admin' && user.slotDate) {
         const d = new Date();
         const year = d.getFullYear().toString();
         const month = (d.getMonth() + 1).toString().padStart(2, '0');
@@ -2230,6 +2230,7 @@ export async function registerRoutes(server: Server, app: Express): Promise<Serv
       const updatedInterview = await storage.updateInterview(interviewId, {
         status: 'in_progress',
         startedAt: new Date(),
+        integrityScore: 100,
       });
 
       res.json(updatedInterview);
