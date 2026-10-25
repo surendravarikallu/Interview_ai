@@ -604,7 +604,7 @@ export default function Landing() {
                 {/* 5. Search & Match (Col 4, Light Surface) */}
                 <motion.div
                   style={{ x: leftColX }}
-                  className="col-span-4 rounded-2xl bg-white/95 dark:bg-slate-900/90 text-slate-900 dark:text-white p-5 flex flex-col justify-between shadow-md border border-slate-200 dark:border-slate-800 hover:-translate-y-1 transition-transform h-[255px]"
+                  className="col-span-4 rounded-2xl bg-white/95 dark:bg-slate-900/90 text-slate-900 dark:text-white p-5 flex flex-col justify-between shadow-md border border-slate-200 dark:border-slate-800 hover:-translate-y-1 transition-transform h-[275px]"
                 >
                   <div className="space-y-1">
                     <div className="flex items-center justify-between">
@@ -650,7 +650,7 @@ export default function Landing() {
                 </motion.div>
 
                 {/* 6. Skillnox 360 Loop (Col 5, Wide Premium Obsidian Surface) */}
-                <div className="col-span-5 rounded-2xl bg-slate-950/95 text-white p-4 flex flex-col justify-between relative overflow-hidden group shadow-2xl border border-cyan-500/40 min-h-[255px]">
+                <div className="col-span-5 rounded-2xl bg-slate-950/95 text-white p-4 flex flex-col justify-between relative overflow-hidden group shadow-2xl border border-cyan-500/40 h-[275px]">
                   <BorderBeam size={220} duration={8} colorFrom="#38BDF8" colorTo="#4F46E5" />
                   <div className="relative z-10 space-y-0.5">
                     <div className="flex items-center justify-between">
@@ -685,7 +685,7 @@ export default function Landing() {
                 {/* 7. Campus Talent / Placed (Col 3, Light Surface) */}
                 <motion.div
                   style={{ x: rightColX }}
-                  className="col-span-3 rounded-2xl bg-white/95 dark:bg-slate-900/90 text-slate-900 dark:text-white p-5 flex flex-col justify-between shadow-md border border-slate-200 dark:border-slate-800 hover:-translate-y-1 transition-transform h-[255px]"
+                  className="col-span-3 rounded-2xl bg-white/95 dark:bg-slate-900/90 text-slate-900 dark:text-white p-5 flex flex-col justify-between shadow-md border border-slate-200 dark:border-slate-800 hover:-translate-y-1 transition-transform h-[275px]"
                 >
                   <div className="space-y-1">
                     <div className="flex items-center justify-between">
