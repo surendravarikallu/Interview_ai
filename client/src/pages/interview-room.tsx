@@ -31,7 +31,11 @@ import {
   Send,
   Eye,
   CheckCircle2,
-  Info
+  Info,
+  Monitor,
+  MonitorOff,
+  ScreenShare,
+  ShieldAlert
 } from "lucide-react";
 import {
   AlertDialog,
@@ -80,6 +84,9 @@ export default function InterviewRoom() {
   const [timeElapsed, setTimeElapsed] = useState(0);
   const [slotAllowed, setSlotAllowed] = useState(false);
   const [micTested, setMicTested] = useState(false);
+  const [screenStream, setScreenStream] = useState<MediaStream | null>(null);
+  const [screenShared, setScreenShared] = useState(false);
+  const [screenShareError, setScreenShareError] = useState<string | null>(null);
   const [isAnalyzingReport, setIsAnalyzingReport] = useState(false);
   const [reportStepIndex, setReportStepIndex] = useState(0);
 
@@ -93,6 +100,13 @@ export default function InterviewRoom() {
   const [activeWarning, setActiveWarning] = useState<{ message: string; severity: string } | null>(null);
   const [dialogueHistory, setDialogueHistory] = useState<DialogueTurn[]>([]);
   const [turnCount, setTurnCount] = useState<number>(0);
+
+  // Anti-Cheat Proctoring State
+  const [isFullscreen, setIsFullscreen] = useState(false);
+  const [fullscreenViolation, setFullscreenViolation] = useState(false);
+  const [aiExtensionDetected, setAiExtensionDetected] = useState<string | null>(null);
+  const [tabSwitchCount, setTabSwitchCount] = useState<number>(0);
+  const [windowBlurCount, setWindowBlurCount] = useState<number>(0);
 
   const reportSteps = [
     "Processing Real-Time Audio Transcripts & Socratic Dialogue...",
@@ -216,6 +230,83 @@ export default function InterviewRoom() {
       setActiveWarning(null);
     }, 4500);
   }, []);
+
+  // Enforce browser full screen
+  const enterFullscreen = useCallback(async () => {
+    try {
+      if (!document.fullscreenElement) {
+        await document.documentElement.requestFullscreen();
+        setIsFullscreen(true);
+        setFullscreenViolation(false);
+      } else {
+        setIsFullscreen(true);
+        setFullscreenViolation(false);
+      }
+    } catch (err) {
+      console.warn("Fullscreen request error:", err);
+    }
+  }, []);
+
+  // Mandatory Entire Desktop Screen Share (BerryBot Compliance)
+  const handleStartScreenShare = useCallback(async () => {
+    setScreenShareError(null);
+    try {
+      const displayStream = await navigator.mediaDevices.getDisplayMedia({
+        video: {
+          displaySurface: "monitor",
+        } as any,
+        audio: false,
+      });
+
+      const track = displayStream.getVideoTracks()[0];
+      const settings = (track.getSettings ? track.getSettings() : {}) as any;
+
+      // Ensure Entire Screen is shared, not a single window or single tab
+      if (settings.displaySurface && settings.displaySurface !== "monitor") {
+        track.stop();
+        setScreenShareError("You must choose 'Entire Screen' to comply with interview proctoring.");
+        toast({
+          title: "Entire Screen Required",
+          description: "Please share your Entire Screen to verify anti-cheating compliance.",
+          variant: "destructive",
+        });
+        return false;
+      }
+
+      setScreenStream(displayStream);
+      setScreenShared(true);
+
+      // Handle user clicking "Stop sharing" on the browser native bar
+      track.onended = () => {
+        setScreenShared(false);
+        setScreenStream(null);
+        if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
+          wsRef.current.send(JSON.stringify({
+            type: "PROCTOR_INCIDENT",
+            eventType: "SCREEN_SHARE_STOPPED",
+            timestampSeconds: timeElapsed,
+            severity: "high",
+            metadata: { reason: "user_stopped_sharing" }
+          }));
+        }
+        showProctorAlert("⚠️ Screen sharing stopped! Please re-share your entire screen.", "high");
+      };
+
+      toast({
+        title: "Entire Screen Verified ✓",
+        description: "Desktop proctoring active.",
+      });
+      return true;
+    } catch (err: any) {
+      console.warn("[ScreenShare Error]:", err);
+      if (err.name === 'NotAllowedError') {
+        setScreenShareError("Screen share permission was declined.");
+      } else {
+        setScreenShareError(err.message || "Screen share failed.");
+      }
+      return false;
+    }
+  }, [showProctorAlert, timeElapsed, toast]);
 
   // Finalize Report Screen Transition
   const handleComplete = useCallback(async () => {
@@ -401,6 +492,22 @@ export default function InterviewRoom() {
           case "SESSION_READY": {
             if (payload.integrityScore !== undefined) setIntegrityScore(payload.integrityScore);
             if (payload.currentTopic) setCurrentTopic(payload.currentTopic);
+            if (payload.initialQuestion) {
+              setCurrentQuestionText(payload.initialQuestion);
+              setDialogueHistory(prev => {
+                if (prev.length === 0) {
+                  const now = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+                  return [{
+                    role: 'interviewer',
+                    text: payload.initialQuestion,
+                    topic: payload.currentTopic || "Core Technical Concepts",
+                    decision: "PROBE",
+                    timestamp: now,
+                  }];
+                }
+                return prev;
+              });
+            }
             break;
           }
 
@@ -415,8 +522,12 @@ export default function InterviewRoom() {
           }
 
           case "PROCTOR_WARNING": {
-            const deduction = payload.severity === "high" ? 15 : payload.severity === "medium" ? 5 : 2;
-            setIntegrityScore(prev => Math.max(0, prev - deduction));
+            if (payload.integrityScore !== undefined) {
+              setIntegrityScore(payload.integrityScore);
+            } else {
+              const deduction = payload.severity === "high" ? 15 : payload.severity === "medium" ? 5 : 2;
+              setIntegrityScore(prev => Math.max(0, prev - deduction));
+            }
             showProctorAlert(payload.message, payload.severity);
             break;
           }
@@ -504,42 +615,149 @@ export default function InterviewRoom() {
     }
   }, [activeQuestion, currentQuestionText]);
 
-  // Live Proctoring Tab Switch Detection
+  // Comprehensive Live Proctoring & Anti-Cheat Suite
   useEffect(() => {
     if (interview?.status !== 'in_progress') return;
 
+    // 1. Fullscreen Enforcement
+    const handleFullscreenChange = () => {
+      if (!document.fullscreenElement) {
+        setIsFullscreen(false);
+        setFullscreenViolation(true);
+        setIntegrityScore(prev => Math.max(0, prev - 10));
+        if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
+          wsRef.current.send(JSON.stringify({
+            type: "PROCTOR_INCIDENT",
+            eventType: "FULLSCREEN_EXITED",
+            timestampSeconds: timeElapsed,
+            severity: "medium",
+            metadata: { reason: "fullscreen_exit" }
+          }));
+        }
+        showProctorAlert("⚠️ Fullscreen violation! Exiting fullscreen is strictly monitored.", "medium");
+      } else {
+        setIsFullscreen(true);
+        setFullscreenViolation(false);
+      }
+    };
+
+    // Auto-enter fullscreen on session start if not already fullscreen
+    if (!document.fullscreenElement) {
+      document.documentElement.requestFullscreen().catch(() => {});
+    }
+
+    // 2. Tab Switch Detection
     const handleVisibilityChange = () => {
       if (document.hidden) {
+        setTabSwitchCount(prev => prev + 1);
+        setIntegrityScore(prev => Math.max(0, prev - 15));
         if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
           wsRef.current.send(JSON.stringify({
             type: "PROCTOR_INCIDENT",
             eventType: "TAB_SWITCH",
             timestampSeconds: timeElapsed,
-            severity: "medium",
+            severity: "high",
             metadata: { reason: "window_hidden" }
           }));
         }
-        showProctorAlert("⚠️ Tab switch detected! Please remain focused on the interview window.", "medium");
+        showProctorAlert("⚠️ Tab switch detected! Navigating away is strictly prohibited.", "high");
       }
     };
 
+    // 3. Background Running Apps / Window Blur Detection
     const handleBlur = () => {
+      if (document.hidden) return; // Handled by visibilitychange
+      setWindowBlurCount(prev => prev + 1);
+      setIntegrityScore(prev => Math.max(0, prev - 10));
       if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
         wsRef.current.send(JSON.stringify({
           type: "PROCTOR_INCIDENT",
-          eventType: "TAB_SWITCH",
+          eventType: "WINDOW_BLUR",
+          timestampSeconds: timeElapsed,
+          severity: "medium",
+          metadata: { reason: "background_app_focused" }
+        }));
+      }
+      showProctorAlert("⚠️ Focus lost: Background application active. Please stay in interview window.", "medium");
+    };
+
+    // 4. Browser AI Copilot Extension Periodic Scanner (Every 3.5s)
+    const extensionScanInterval = setInterval(() => {
+      const suspiciousSelectors = [
+        '[id*="chatgpt"]',
+        '[class*="monica-"]',
+        '[class*="harpa-"]',
+        '[id*="merlin-"]',
+        '[class*="copilot-"]',
+        '#sidebar-container',
+        '[data-chatgpt-ext]',
+        '[class*="sider-root"]'
+      ];
+      for (const sel of suspiciousSelectors) {
+        if (document.querySelector(sel)) {
+          setAiExtensionDetected(sel);
+          setIntegrityScore(prev => Math.max(0, prev - 20));
+          if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
+            wsRef.current.send(JSON.stringify({
+              type: "PROCTOR_INCIDENT",
+              eventType: "AI_EXTENSION_DETECTED",
+              timestampSeconds: timeElapsed,
+              severity: "high",
+              metadata: { selector: sel }
+            }));
+          }
+          showProctorAlert("⚠️ Prohibited AI Copilot extension detected in browser!", "high");
+          break;
+        }
+      }
+    }, 3500);
+
+    // 5. Clipboard & DevTools Protection
+    const handlePaste = (e: ClipboardEvent) => {
+      e.preventDefault();
+      setIntegrityScore(prev => Math.max(0, prev - 5));
+      if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
+        wsRef.current.send(JSON.stringify({
+          type: "PROCTOR_INCIDENT",
+          eventType: "CLIPBOARD_PASTE_ATTEMPT",
           timestampSeconds: timeElapsed,
           severity: "low",
-          metadata: { reason: "window_blur" }
+          metadata: { action: "paste" }
         }));
+      }
+      showProctorAlert("⚠️ Pasting text is blocked. Spoken verbal answers are required.", "low");
+    };
+
+    const handleContextMenu = (e: MouseEvent) => {
+      e.preventDefault();
+    };
+
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (
+        e.key === 'F12' ||
+        ((e.ctrlKey || e.metaKey) && e.shiftKey && (e.key === 'I' || e.key === 'J' || e.key === 'C')) ||
+        ((e.ctrlKey || e.metaKey) && (e.key === 'u' || e.key === 'U'))
+      ) {
+        e.preventDefault();
+        showProctorAlert("⚠️ Developer inspection tools are restricted.", "medium");
       }
     };
 
+    document.addEventListener('fullscreenchange', handleFullscreenChange);
     document.addEventListener('visibilitychange', handleVisibilityChange);
     window.addEventListener('blur', handleBlur);
+    window.addEventListener('paste', handlePaste);
+    window.addEventListener('contextmenu', handleContextMenu);
+    window.addEventListener('keydown', handleKeyDown);
+
     return () => {
+      document.removeEventListener('fullscreenchange', handleFullscreenChange);
       document.removeEventListener('visibilitychange', handleVisibilityChange);
       window.removeEventListener('blur', handleBlur);
+      window.removeEventListener('paste', handlePaste);
+      window.removeEventListener('contextmenu', handleContextMenu);
+      window.removeEventListener('keydown', handleKeyDown);
+      clearInterval(extensionScanInterval);
     };
   }, [interview?.status, showProctorAlert, timeElapsed]);
 
@@ -699,67 +917,121 @@ export default function InterviewRoom() {
               </p>
             </div>
 
-            {/* Mic Check Panel */}
-            <div className="bg-card/50 border border-border rounded-2xl p-6 max-w-md mx-auto space-y-4">
-              <div className="flex items-center justify-center gap-2 text-sm font-bold uppercase tracking-widest text-muted-foreground">
-                <Mic className="w-4 h-4" />
-                Acoustic Microphone Verification
-              </div>
-              <p className="text-sm text-muted-foreground">
-                Speak for 3 seconds into your microphone or earphones to confirm voice clarity.
-              </p>
-              <div className="flex items-center justify-center gap-3">
-                <Button
-                  variant="outline"
-                  size="lg"
-                  className={cn(
-                    "rounded-xl font-bold",
-                    micTestResult === 'testing' && "animate-pulse border-amber-500 text-amber-500",
-                    micTestResult === 'pass' && "border-emerald-500 text-emerald-500 bg-emerald-500/10",
-                    micTestResult === 'fail' && "border-destructive text-destructive bg-destructive/10",
-                  )}
-                  onClick={async () => {
-                    const passed = await testMicrophone();
-                    if (passed) setMicTested(true);
-                  }}
-                  disabled={micTestResult === 'testing'}
-                >
-                  {micTestResult === 'untested' && <><Mic className="w-4 h-4 mr-2" /> Verify Voice Clarity</>}
-                  {micTestResult === 'testing' && <><Activity className="w-4 h-4 mr-2 animate-pulse" /> Listening... Speak Now</>}
-                  {micTestResult === 'pass' && <><ShieldCheck className="w-4 h-4 mr-2" /> Acoustic Channel Verified ✓</>}
-                  {micTestResult === 'fail' && <><MicOff className="w-4 h-4 mr-2" /> Test Failed — Retry</>}
-                </Button>
-              </div>
-              {micTestResult === 'fail' && (
-                <div className="text-center pt-1">
-                  <Button
-                    variant="link"
-                    size="sm"
-                    className="text-xs text-primary underline"
-                    onClick={() => setMicTested(true)}
-                  >
-                    Bypass & Continue with Web Speech Recognition →
-                  </Button>
+            {/* 2-Step Pre-Flight Verification Grid (BerryBot Style) */}
+            <div className="grid md:grid-cols-2 gap-4 max-w-2xl mx-auto text-left">
+              {/* Step 1: Mic Check Panel */}
+              <div className="bg-card/50 border border-border rounded-2xl p-5 space-y-3 flex flex-col justify-between">
+                <div>
+                  <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-widest text-muted-foreground">
+                    <Mic className="w-4 h-4 text-primary" />
+                    <span>Step 1: Microphone Check</span>
+                  </div>
+                  <p className="text-xs text-muted-foreground mt-1">
+                    Speak for 3 seconds into your microphone or earphones to confirm voice clarity.
+                  </p>
                 </div>
-              )}
-              {speechError && (
-                <p className="text-xs text-destructive font-medium">⚠️ {speechError}</p>
-              )}
+                <div>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    className={cn(
+                      "w-full rounded-xl font-bold h-10 text-xs",
+                      micTestResult === 'testing' && "animate-pulse border-amber-500 text-amber-500",
+                      micTestResult === 'pass' && "border-emerald-500 text-emerald-500 bg-emerald-500/10",
+                      micTestResult === 'fail' && "border-destructive text-destructive bg-destructive/10",
+                    )}
+                    onClick={async () => {
+                      const passed = await testMicrophone();
+                      if (passed) setMicTested(true);
+                    }}
+                    disabled={micTestResult === 'testing'}
+                  >
+                    {micTestResult === 'untested' && <><Mic className="w-3.5 h-3.5 mr-1.5" /> Verify Voice Clarity</>}
+                    {micTestResult === 'testing' && <><Activity className="w-3.5 h-3.5 mr-1.5 animate-pulse" /> Listening... Speak Now</>}
+                    {micTestResult === 'pass' && <><ShieldCheck className="w-3.5 h-3.5 mr-1.5" /> Mic Verified ✓</>}
+                    {micTestResult === 'fail' && <><MicOff className="w-3.5 h-3.5 mr-1.5" /> Test Failed — Retry</>}
+                  </Button>
+                  {micTestResult === 'fail' && (
+                    <div className="text-center pt-1">
+                      <Button
+                        variant="link"
+                        size="sm"
+                        className="text-[10px] text-primary underline h-auto p-0"
+                        onClick={() => setMicTested(true)}
+                      >
+                        Bypass mic test →
+                      </Button>
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              {/* Step 2: Screen Sharing Panel (BerryBot Mandatory Screen Share) */}
+              <div className="bg-card/50 border border-border rounded-2xl p-5 space-y-3 flex flex-col justify-between">
+                <div>
+                  <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-widest text-muted-foreground">
+                    <ScreenShare className="w-4 h-4 text-cyan-400" />
+                    <span>Step 2: Entire Screen Share</span>
+                  </div>
+                  <p className="text-xs text-muted-foreground mt-1">
+                    When prompted by Chrome, select <strong className="text-foreground">"Entire Screen"</strong> for anti-cheat verification.
+                  </p>
+                </div>
+                <div>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    className={cn(
+                      "w-full rounded-xl font-bold h-10 text-xs",
+                      screenShared ? "border-emerald-500 text-emerald-500 bg-emerald-500/10" : "border-cyan-500/40 text-cyan-400 hover:bg-cyan-500/10"
+                    )}
+                    onClick={handleStartScreenShare}
+                  >
+                    {screenShared ? (
+                      <><ShieldCheck className="w-3.5 h-3.5 mr-1.5" /> Entire Screen Shared ✓</>
+                    ) : (
+                      <><ScreenShare className="w-3.5 h-3.5 mr-1.5" /> Share Entire Screen</>
+                    )}
+                  </Button>
+                  {screenShareError && (
+                    <p className="text-[10px] text-destructive font-medium mt-1">⚠️ {screenShareError}</p>
+                  )}
+                  {!screenShared && (
+                    <div className="text-center pt-1">
+                      <Button
+                        variant="link"
+                        size="sm"
+                        className="text-[10px] text-muted-foreground underline h-auto p-0 hover:text-primary"
+                        onClick={() => setScreenShared(true)}
+                      >
+                        Bypass screenshare in demo mode →
+                      </Button>
+                    </div>
+                  )}
+                </div>
+              </div>
             </div>
 
             <Button
               size="lg"
               className={cn(
                 "rounded-2xl px-12 h-16 text-lg font-black shadow-xl shadow-primary/30 transition-all",
-                micTested ? "bg-primary hover:bg-primary/90" : "bg-muted text-muted-foreground cursor-not-allowed"
+                (micTested && screenShared) ? "bg-primary hover:bg-primary/90" : "bg-muted text-muted-foreground cursor-not-allowed"
               )}
               onClick={() => {
                 primeAudio();
+                enterFullscreen();
                 startInterviewMutation.mutate();
               }}
-              disabled={startInterviewMutation.isPending || !micTested}
+              disabled={startInterviewMutation.isPending || !micTested || !screenShared}
             >
-              {startInterviewMutation.isPending ? "Connecting to Agent..." : !micTested ? "Verify Microphone First" : "Begin Live Conversational Session"}
+              {startInterviewMutation.isPending
+                ? "Connecting to Agent..."
+                : !micTested
+                ? "1. Verify Microphone First"
+                : !screenShared
+                ? "2. Share Entire Screen"
+                : "Begin Live Conversational Session"}
               <ArrowRight className="w-6 h-6 ml-2" />
             </Button>
           </div>
@@ -845,15 +1117,42 @@ export default function InterviewRoom() {
         </div>
 
         {/* Live Proctoring Status Badge & Floating Alerts */}
-        <div className="flex items-center gap-3">
+        <div className="flex items-center gap-2.5">
+          <Button
+            variant="outline"
+            size="sm"
+            className={cn(
+              "h-8 px-2.5 rounded-xl border text-[11px] font-mono font-bold transition-all",
+              screenShared ? "border-emerald-500/40 text-emerald-400 bg-emerald-500/10" : "border-rose-500/40 text-rose-400 bg-rose-500/10 animate-pulse"
+            )}
+            onClick={!screenShared ? handleStartScreenShare : undefined}
+            title={screenShared ? "Entire screen is being proctored" : "Click to share entire screen"}
+          >
+            <Monitor className="w-3.5 h-3.5 mr-1" />
+            <span>{screenShared ? "Screen Proctored ✓" : "Share Screen ⚠️"}</span>
+          </Button>
+
+          <Button
+            variant="outline"
+            size="sm"
+            className={cn(
+              "h-8 px-2.5 rounded-xl border text-[11px] font-mono font-bold transition-all",
+              isFullscreen ? "border-emerald-500/40 text-emerald-400 bg-emerald-500/10" : "border-amber-500/40 text-amber-400 bg-amber-500/10"
+            )}
+            onClick={enterFullscreen}
+            title={isFullscreen ? "Fullscreen is active" : "Click to enter fullscreen mode"}
+          >
+            <span>{isFullscreen ? "Fullscreen ✓" : "Fullscreen ⚠️"}</span>
+          </Button>
+
           <div className={cn(
-            "flex items-center gap-2 px-3 py-1.5 rounded-xl border text-xs font-bold transition-all",
+            "flex items-center gap-1.5 px-3 py-1.5 rounded-xl border text-xs font-bold transition-all",
             integrityScore >= 90 ? "bg-emerald-500/10 border-emerald-500/30 text-emerald-500" :
             integrityScore >= 70 ? "bg-amber-500/10 border-amber-500/30 text-amber-500" :
             "bg-destructive/10 border-destructive/30 text-destructive"
           )}>
             <ShieldCheck className="w-4 h-4" />
-            <span>Proctor Integrity: {integrityScore}%</span>
+            <span>Integrity: {integrityScore}%</span>
           </div>
 
           <Button
@@ -862,83 +1161,77 @@ export default function InterviewRoom() {
             className="rounded-xl border border-destructive/20 text-destructive font-bold uppercase text-[10px] tracking-wider hover:bg-destructive/10 h-8 px-3"
             onClick={handleComplete}
           >
-            Conclude Session
+            Conclude
           </Button>
         </div>
       </header>
+
+      {/* Missing Desktop Screen Share Warning Banner */}
+      {!screenShared && (
+        <div className="mx-2 md:mx-4 px-4 py-2.5 rounded-2xl bg-destructive/15 border-2 border-destructive/50 flex flex-col sm:flex-row items-center justify-between gap-3 text-xs text-destructive font-mono font-bold shadow-xl animate-pulse">
+          <div className="flex items-center gap-2.5">
+            <ScreenShare className="w-4 h-4 text-destructive shrink-0" />
+            <span>⚠️ Continuous Entire Desktop Screen Share is INACTIVE. Proctoring compliance requires full desktop sharing.</span>
+          </div>
+          <Button
+            size="sm"
+            variant="destructive"
+            className="h-8 px-4 text-xs font-bold rounded-xl shadow-md shrink-0"
+            onClick={handleStartScreenShare}
+          >
+            Share Entire Screen Now
+          </Button>
+        </div>
+      )}
 
       {/* 50/50 Socratic Interview Stage (Left: AI MasterMind Bot | Right: Candidate Webcam & Proctoring) */}
       <div className="grid lg:grid-cols-12 gap-4 flex-1 px-2 md:px-4 items-stretch">
         {/* Left Column (6/12): AI Interviewer Bot ("Skillnox MasterMind") */}
         <div className="lg:col-span-6 flex flex-col space-y-3">
           <Card className="rounded-[2rem] border border-indigo-500/30 bg-card/90 backdrop-blur-xl p-4 md:p-5 flex flex-col justify-between shadow-2xl relative overflow-hidden flex-1 min-h-[480px]">
-            {/* Top Info Bar inside Bot Card */}
-            <div className="flex items-center justify-between gap-3 relative z-10 border-b border-border/40 pb-3">
-              <div className="flex items-center gap-2">
-                <Badge variant="outline" className="border-indigo-500/40 bg-indigo-500/10 text-cyan-400 font-mono text-xs font-bold uppercase tracking-wider px-3 py-0.5">
-                  Question #{turnCount + 1} / {totalQuestions}
-                </Badge>
-                <div className="flex items-center gap-1.5 text-xs font-mono text-muted-foreground">
-                  <Terminal className="w-3.5 h-3.5 text-indigo-400" />
-                  <span className="truncate max-w-[200px]">{currentTopic}</span>
-                </div>
-              </div>
-
-              <div className="flex items-center gap-2">
-                <Badge className="bg-indigo-500/15 text-cyan-400 border-indigo-500/30 text-[10px] font-mono font-bold uppercase tracking-wider py-0.5">
-                  {bloomDecision === 'PROBE' ? '🔬 Probing Depth' :
-                   bloomDecision === 'HINT' ? '💡 Socratic Hint' :
-                   bloomDecision === 'ADVANCE' ? '🚀 Topic Mastery' : '🏁 Wrap-up'}
-                </Badge>
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  className="h-7 px-2.5 rounded-full text-xs font-mono font-bold uppercase tracking-wider text-muted-foreground hover:bg-accent"
-                  onClick={() => { stopSpeaking(); speakText(activeQuestion || currentQuestionText); }}
-                  title="Replay spoken question"
-                >
-                  {isAISpeaking ? <VolumeX className="w-3.5 h-3.5 mr-1 text-cyan-400 animate-pulse" /> : <Volume2 className="w-3.5 h-3.5 mr-1" />}
-                  {isAISpeaking ? "Mute" : "Replay"}
-                </Button>
-              </div>
-            </div>
-
             {/* Socratic Question Prompt Card (Placed prominently at the top so question is instantly visible) */}
-            <div className="relative z-10 pt-2.5 pb-1">
-              <div className="rounded-2xl bg-slate-950/85 border border-indigo-500/30 p-3.5 md:p-4 shadow-inner backdrop-blur-md relative overflow-hidden group">
+            <div className="relative z-10 pt-1 pb-1">
+              <div className="rounded-2xl bg-slate-950/90 border border-indigo-500/30 p-3.5 md:p-4 shadow-xl backdrop-blur-md relative overflow-hidden group">
                 <div className="flex items-center justify-between pb-2 mb-2 border-b border-border/30">
                   <div className="flex items-center gap-2">
-                    <span className="flex h-2 w-2 rounded-full bg-cyan-400 animate-pulse" />
-                    <span className="text-[10px] font-mono font-bold tracking-widest uppercase text-cyan-400">
-                      Socratic Question Prompt
-                    </span>
-                    <span className="text-[10px] font-mono text-muted-foreground">
-                      ({turnCount + 1} / {totalQuestions})
+                    <Badge variant="outline" className="border-indigo-500/40 bg-indigo-500/10 text-cyan-400 font-mono text-[10px] font-bold uppercase tracking-wider px-2 py-0.5">
+                      Question #{turnCount + 1} / {totalQuestions}
+                    </Badge>
+                    <span className="text-[10px] font-mono text-muted-foreground flex items-center gap-1">
+                      <Terminal className="w-3 h-3 text-indigo-400" />
+                      <span className="truncate max-w-[160px]">{currentTopic}</span>
                     </span>
                   </div>
 
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    className="h-6 px-2 rounded-lg text-[10px] font-mono font-bold text-muted-foreground hover:text-cyan-400 hover:bg-indigo-500/10 transition-colors"
-                    onClick={() => {
-                      stopSpeaking();
-                      speakText(activeQuestion || currentQuestionText);
-                    }}
-                    title="Replay spoken question"
-                  >
-                    {isAISpeaking ? (
-                      <>
-                        <VolumeX className="w-3 h-3 mr-1 text-cyan-400 animate-pulse" />
-                        <span className="text-cyan-400">Speaking...</span>
-                      </>
-                    ) : (
-                      <>
-                        <Volume2 className="w-3 h-3 mr-1" />
-                        <span>Replay Audio</span>
-                      </>
-                    )}
-                  </Button>
+                  <div className="flex items-center gap-2">
+                    <Badge className="bg-indigo-500/15 text-cyan-400 border-indigo-500/30 text-[9px] font-mono font-bold uppercase tracking-wider py-0.5">
+                      {bloomDecision === 'PROBE' ? '🔬 Probing Depth' :
+                       bloomDecision === 'HINT' ? '💡 Socratic Hint' :
+                       bloomDecision === 'ADVANCE' ? '🚀 Topic Mastery' : '🏁 Wrap-up'}
+                    </Badge>
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      className="h-6 px-2 rounded-lg text-[10px] font-mono font-bold text-muted-foreground hover:text-cyan-400 hover:bg-indigo-500/10 transition-colors"
+                      onClick={() => {
+                        stopSpeaking();
+                        speakText(activeQuestion || currentQuestionText);
+                      }}
+                      title="Replay spoken question"
+                    >
+                      {isAISpeaking ? (
+                        <>
+                          <VolumeX className="w-3 h-3 mr-1 text-cyan-400 animate-pulse" />
+                          <span className="text-cyan-400">Speaking...</span>
+                        </>
+                      ) : (
+                        <>
+                          <Volume2 className="w-3 h-3 mr-1" />
+                          <span>Replay</span>
+                        </>
+                      )}
+                    </Button>
+                  </div>
                 </div>
 
                 <AnimatePresence mode="wait">
@@ -980,12 +1273,14 @@ export default function InterviewRoom() {
             </div>
 
             {/* Center / Bottom: The Animated Interactive Robot Bot */}
-            <div className="my-auto py-1 flex flex-col items-center justify-center relative z-10 scale-[0.74] lg:scale-[0.80] origin-center -my-6">
+            <div className="my-auto py-2 flex flex-col items-center justify-center relative z-10 scale-[0.78] lg:scale-[0.84] origin-center">
               <InterviewBot
                 state={agentState}
                 candidateTranscript={transcript}
                 currentTopic={currentTopic}
                 bloomDecision={bloomDecision}
+                questionNumber={turnCount + 1}
+                totalQuestions={totalQuestions}
               />
             </div>
 
@@ -1150,6 +1445,41 @@ export default function InterviewRoom() {
           </Card>
         </div>
       </div>
+
+      {/* Fullscreen Violation Blocking Modal */}
+      <AnimatePresence>
+        {fullscreenViolation && (
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            className="fixed inset-0 z-50 bg-black/95 backdrop-blur-2xl flex items-center justify-center p-6 text-center"
+          >
+            <div className="max-w-md w-full bg-slate-950 border-2 border-destructive/70 rounded-3xl p-8 space-y-6 shadow-2xl">
+              <div className="w-16 h-16 rounded-2xl bg-destructive/15 border border-destructive/30 mx-auto flex items-center justify-center text-destructive animate-pulse">
+                <ShieldAlert className="w-9 h-9" />
+              </div>
+              <div className="space-y-2">
+                <h3 className="text-xl font-black text-white tracking-tight">Exam Proctoring Violation</h3>
+                <p className="text-sm text-slate-300 leading-relaxed">
+                  Fullscreen mode was exited. Continuous fullscreen is strictly mandatory to prevent background window switching and external assistance tools.
+                </p>
+                <div className="pt-2 text-xs text-destructive font-mono font-bold space-y-1">
+                  <p>⚠️ Incident recorded in campus placement audit log</p>
+                  <p className="text-slate-400">Current Integrity Score: <span className="text-amber-400">{integrityScore}%</span></p>
+                </div>
+              </div>
+              <Button
+                size="lg"
+                className="w-full rounded-2xl bg-destructive hover:bg-destructive/90 font-bold text-white shadow-xl shadow-destructive/30 h-12 text-sm"
+                onClick={enterFullscreen}
+              >
+                Re-enter Fullscreen & Resume Session
+              </Button>
+            </div>
+          </motion.div>
+        )}
+      </AnimatePresence>
     </div>
   );
 }
