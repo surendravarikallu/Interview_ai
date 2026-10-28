@@ -165,16 +165,23 @@ export function useTextToSpeech(): UseTextToSpeechReturn {
         credentials: 'include',
         body: JSON.stringify({ text }),
       })
-        .then(response => {
+        .then(async (response) => {
           if (thisGen !== generationRef.current) return null;
           if (!response.ok) {
             throw new Error(`TTS server returned ${response.status}`);
+          }
+          const contentType = response.headers.get('content-type') || '';
+          if (contentType.includes('application/json')) {
+            const json = await response.json();
+            if (json.fallback_browser_tts) {
+              speakWithBrowserTTS(text, thisGen, cleanupForGen);
+              return null;
+            }
           }
           return response.blob();
         })
         .then(blob => {
           if (!blob || thisGen !== generationRef.current) {
-            cleanupForGen(thisGen);
             return;
           }
 

@@ -670,6 +670,12 @@ export function useVoiceToText(): UseVoiceToTextReturn {
         try { mediaRecorderRef.current.stop(); } catch (e) {}
         mediaRecorderRef.current = null;
       }
+      if (mediaStreamRef.current) {
+        try {
+          mediaStreamRef.current.getTracks().forEach(t => t.stop());
+        } catch (e) {}
+        mediaStreamRef.current = null;
+      }
     };
   }, []);
 
