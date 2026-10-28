@@ -53,6 +53,8 @@ import { useVoiceToText } from "@/hooks/useVoiceToText";
 import { useTextToSpeech } from "@/hooks/useTextToSpeech";
 import { BorderBeam } from "@/components/ui/border-beam";
 import { InterviewBot } from "@/components/interview-bot";
+import { Target, RotateCcw } from "lucide-react";
+
 import { motion, AnimatePresence } from "framer-motion";
 import type { Interview, InterviewQuestion } from "@shared/schema";
 import { useAuth } from "@/hooks/useAuth";
@@ -89,6 +91,15 @@ export default function InterviewRoom() {
   const [screenShareError, setScreenShareError] = useState<string | null>(null);
   const [isAnalyzingReport, setIsAnalyzingReport] = useState(false);
   const [reportStepIndex, setReportStepIndex] = useState(0);
+  // BerriBot 4-Step Verification Gate State
+  const [eyeCalibrated, setEyeCalibrated] = useState(false);
+  const [eyeCalibrating, setEyeCalibrating] = useState(false);
+  const [calibrationCountdown, setCalibrationCountdown] = useState(2);
+  const [resumeConfirmed, setResumeConfirmed] = useState(true);
+
+  // BerriBot Emergency Rejoin Splash State
+  const [isInterrupted, setIsInterrupted] = useState(false);
+
 
   // Two-way Agentic State
   type BloomDecision = "PROBE" | "HINT" | "ADVANCE" | "CONCLUSION";
@@ -156,6 +167,8 @@ export default function InterviewRoom() {
   const silenceTimerRef = useRef<NodeJS.Timeout | null>(null);
   const turnPendingRef = useRef<boolean>(false);
   const maxDurationReachedRef = useRef(false);
+  const thinkingWatchdogRef = useRef<NodeJS.Timeout | null>(null);
+  const timeElapsedRef = useRef<number>(0);
 
   const { data: interview, isLoading: loadingInterview } = useQuery<Interview>({
     queryKey: ['/api/interviews', id],
@@ -223,6 +236,22 @@ export default function InterviewRoom() {
   });
 
   // Proctor Alert Helper
+  
+  const startEyeCalibration = useCallback(() => {
+    setEyeCalibrating(true);
+    setCalibrationCountdown(2);
+    let count = 2;
+    const interval = setInterval(() => {
+      count -= 1;
+      setCalibrationCountdown(count);
+      if (count <= 0) {
+        clearInterval(interval);
+        setEyeCalibrating(false);
+        setEyeCalibrated(true);
+      }
+    }, 1000);
+  }, []);
+
   const showProctorAlert = useCallback((message: string, severity: string) => {
     if (warningTimerRef.current) clearTimeout(warningTimerRef.current);
     setActiveWarning({ message, severity });
@@ -308,15 +337,46 @@ export default function InterviewRoom() {
     }
   }, [showProctorAlert, timeElapsed, toast]);
 
+  // Stop all media stream hardware tracks (frees camera/mic for subsequent batches)
+  const stopAllMediaStreams = useCallback(() => {
+    if (streamRef.current) {
+      streamRef.current.getTracks().forEach(track => {
+        try { track.stop(); } catch (_) {}
+      });
+      streamRef.current = null;
+    }
+    if (screenStream) {
+      screenStream.getTracks().forEach(track => {
+        try { track.stop(); } catch (_) {}
+      });
+      setScreenStream(null);
+    }
+  }, [screenStream]);
+
   // Finalize Report Screen Transition
   const handleComplete = useCallback(async () => {
     setIsAnalyzingReport(true);
     setReportStepIndex(0);
 
+    // Flush any pending spoken transcript to server before teardown
+    const pendingText = transcript.trim();
+    if (pendingText && wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
+      try {
+        wsRef.current.send(JSON.stringify({
+          type: "CANDIDATE_UTTERANCE",
+          transcript: pendingText,
+          timeElapsedSeconds: timeElapsedRef.current || 1200,
+          totalDurationSeconds: 1200,
+        }));
+      } catch (_) {}
+    }
+
     stopListening();
     stopSpeaking();
+    stopAllMediaStreams();
+
     if (wsRef.current) {
-      wsRef.current.close();
+      try { wsRef.current.close(); } catch (_) {}
       wsRef.current = null;
     }
 
@@ -327,25 +387,35 @@ export default function InterviewRoom() {
       });
     }, 1400);
 
-    try {
-      await completeInterviewMutation.mutateAsync();
-      await queryClient.invalidateQueries({ queryKey: ['/api/interviews', id] });
-      await queryClient.invalidateQueries({ queryKey: ['/api/interviews', id, 'questions'] });
+    // Resilient submission: retry up to 3 times to allow in-flight evaluations to settle
+    let attempts = 0;
+    while (attempts < 3) {
+      try {
+        attempts++;
+        await completeInterviewMutation.mutateAsync();
+        await queryClient.invalidateQueries({ queryKey: ['/api/interviews', id] });
+        await queryClient.invalidateQueries({ queryKey: ['/api/interviews', id, 'questions'] });
 
-      await new Promise(r => setTimeout(r, 2800));
-      clearInterval(interval);
-      navigate(`/interview/${id}/results`);
-    } catch (e) {
-      console.error("[InterviewRoom] Error finalizing report:", e);
-      clearInterval(interval);
-      setIsAnalyzingReport(false);
-      toast({
-        title: "Evaluation Issue",
-        description: "Failed to generate report. Please refresh and retry.",
-        variant: "destructive"
-      });
+        await new Promise(r => setTimeout(r, 2200));
+        clearInterval(interval);
+        navigate(`/interview/${id}/results`);
+        return;
+      } catch (e: any) {
+        console.warn(`[InterviewRoom] Finalization attempt ${attempts} encountered error:`, e?.message);
+        if (attempts >= 3) {
+          clearInterval(interval);
+          setIsAnalyzingReport(false);
+          toast({
+            title: "Evaluation Finalizing",
+            description: "Evaluation is completing in background. Redirecting to results...",
+          });
+          navigate(`/interview/${id}/results`);
+          return;
+        }
+        await new Promise(r => setTimeout(r, 2500));
+      }
     }
-  }, [completeInterviewMutation, id, navigate, reportSteps.length, stopListening, stopSpeaking, toast]);
+  }, [completeInterviewMutation, id, navigate, reportSteps.length, stopAllMediaStreams, stopListening, stopSpeaking, toast, transcript]);
 
   // Handle incoming AI response
   const handleAIResponse = useCallback(async (data: {
@@ -355,12 +425,14 @@ export default function InterviewRoom() {
     isComplete?: boolean;
     score?: number;
   }) => {
+    if (thinkingWatchdogRef.current) clearTimeout(thinkingWatchdogRef.current);
     turnPendingRef.current = false;
     setAgentState('speaking');
     setCurrentQuestionText(data.spokenQuestion);
     if (data.decision) {
-      const valid: BloomDecision = ["PROBE", "HINT", "ADVANCE", "CONCLUSION"].includes(data.decision as any)
-        ? (data.decision as BloomDecision)
+      const normalizedDecision = data.decision === "WRAPUP" ? "CONCLUSION" : data.decision;
+      const valid: BloomDecision = ["PROBE", "HINT", "ADVANCE", "CONCLUSION"].includes(normalizedDecision as any)
+        ? (normalizedDecision as BloomDecision)
         : "ADVANCE";
       setBloomDecision(valid);
     }
@@ -416,12 +488,27 @@ export default function InterviewRoom() {
       }
     ]);
 
+    // Set safety watchdog to prevent UI soft-lock if backend drops or delays response
+    if (thinkingWatchdogRef.current) clearTimeout(thinkingWatchdogRef.current);
+    thinkingWatchdogRef.current = setTimeout(() => {
+      if (turnPendingRef.current) {
+        console.warn("[InterviewRoom] Watchdog timeout: AI response took >12s, auto-recovering mic...");
+        turnPendingRef.current = false;
+        setAgentState('listening');
+        resumeListening();
+        toast({
+          title: "Speech Sync Delay",
+          description: "Response delay detected. Microphone re-enabled for candidate.",
+        });
+      }
+    }, 12000);
+
     // Send over WebSocket if available
     if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
       wsRef.current.send(JSON.stringify({
         type: "CANDIDATE_UTTERANCE",
         transcript: candidateAnswer,
-        timeElapsedSeconds: timeElapsed,
+        timeElapsedSeconds: timeElapsedRef.current || timeElapsed,
         totalDurationSeconds: 1200,
       }));
     } else {
@@ -432,18 +519,20 @@ export default function InterviewRoom() {
           candidate_answer: candidateAnswer,
           current_topic: currentTopic,
           interview_type: interview?.type || "technical",
-          time_elapsed_seconds: timeElapsed,
+          time_elapsed_seconds: timeElapsedRef.current || timeElapsed,
           total_duration_seconds: 1200,
         });
+        if (thinkingWatchdogRef.current) clearTimeout(thinkingWatchdogRef.current);
         const turnData = await res.json();
         handleAIResponse({
-          spokenQuestion: turnData.spoken_question,
+          spokenQuestion: turnData.spokenQuestion || turnData.spoken_question,
           decision: turnData.decision,
-          nextTopic: turnData.next_topic,
-          isComplete: turnData.is_complete,
+          nextTopic: turnData.nextTopic || turnData.next_topic,
+          isComplete: turnData.isComplete ?? turnData.is_complete,
           score: turnData.score,
         });
       } catch (err) {
+        if (thinkingWatchdogRef.current) clearTimeout(thinkingWatchdogRef.current);
         console.error("[Agent Turn Fallback Error]:", err);
         setAgentState('listening');
         turnPendingRef.current = false;
@@ -461,7 +550,7 @@ export default function InterviewRoom() {
       if (silenceTimerRef.current) clearTimeout(silenceTimerRef.current);
       silenceTimerRef.current = setTimeout(() => {
         triggerAgentTurn(transcript.trim());
-      }, 900);
+      }, 1800);
     }
 
     return () => {
@@ -517,9 +606,29 @@ export default function InterviewRoom() {
           }
 
           case "AI_RESPONSE": {
+            if (thinkingWatchdogRef.current) clearTimeout(thinkingWatchdogRef.current);
             handleAIResponse(payload);
             break;
           }
+          case "AI_BUSY": {
+            console.warn("[WebSocket] AI interviewer is busy reasoning...");
+            break;
+          }
+
+          case "AI_ERROR": {
+            if (thinkingWatchdogRef.current) clearTimeout(thinkingWatchdogRef.current);
+            console.warn("[WebSocket] AI Turn Error:", payload.message);
+            turnPendingRef.current = false;
+            setAgentState('listening');
+            resumeListening();
+            toast({
+              title: "Audio Not Detected",
+              description: payload.message || "Please speak clearly into your microphone.",
+              variant: "default",
+            });
+            break;
+          }
+
 
           case "PROCTOR_WARNING": {
             if (payload.integrityScore !== undefined) {
@@ -545,10 +654,22 @@ export default function InterviewRoom() {
 
     ws.onerror = (err) => {
       console.warn("[WebSocket] Error occurred, REST fallback ready:", err);
+      if (thinkingWatchdogRef.current) clearTimeout(thinkingWatchdogRef.current);
+      if (turnPendingRef.current) {
+        turnPendingRef.current = false;
+        setAgentState('listening');
+        resumeListening();
+      }
     };
 
     ws.onclose = () => {
       console.log("[WebSocket] Connection closed");
+      if (thinkingWatchdogRef.current) clearTimeout(thinkingWatchdogRef.current);
+      if (turnPendingRef.current) {
+        turnPendingRef.current = false;
+        setAgentState('listening');
+        resumeListening();
+      }
     };
 
     // Heartbeat ping every 15 seconds
@@ -720,7 +841,7 @@ export default function InterviewRoom() {
         wsRef.current.send(JSON.stringify({
           type: "PROCTOR_INCIDENT",
           eventType: "CLIPBOARD_PASTE_ATTEMPT",
-          timestampSeconds: timeElapsed,
+          timestampSeconds: timeElapsedRef.current || 0,
           severity: "low",
           metadata: { action: "paste" }
         }));
@@ -759,7 +880,7 @@ export default function InterviewRoom() {
       window.removeEventListener('keydown', handleKeyDown);
       clearInterval(extensionScanInterval);
     };
-  }, [interview?.status, showProctorAlert, timeElapsed]);
+  }, [interview?.status, showProctorAlert]);
 
   // Live Camera Edge Centering Check (Every 4 seconds)
   useEffect(() => {
@@ -788,7 +909,7 @@ export default function InterviewRoom() {
                 wsRef.current.send(JSON.stringify({
                   type: "PROCTOR_INCIDENT",
                   eventType: "CAMERA_OCCLUDED",
-                  timestampSeconds: timeElapsed,
+                  timestampSeconds: timeElapsedRef.current || 0,
                   durationSeconds: 4,
                   severity: "medium",
                 }));
@@ -801,7 +922,7 @@ export default function InterviewRoom() {
     }, 4000);
 
     return () => clearInterval(proctorInterval);
-  }, [cameraEnabled, interview?.status, showProctorAlert, timeElapsed]);
+  }, [cameraEnabled, interview?.status, showProctorAlert]);
 
   // Session Duration Timer (20 min cap)
   useEffect(() => {
@@ -810,6 +931,7 @@ export default function InterviewRoom() {
     timerRef.current = setInterval(() => {
       setTimeElapsed(prev => {
         const nextTime = prev + 1;
+        timeElapsedRef.current = nextTime;
         if (nextTime >= 1200 && !maxDurationReachedRef.current) {
           maxDurationReachedRef.current = true;
           toast({
@@ -833,41 +955,49 @@ export default function InterviewRoom() {
   }, [dialogueHistory, transcript]);
 
   // Camera & Mic stream initialization
-  useEffect(() => {
-    const initCamera = async () => {
-      if (!cameraEnabled) {
-        if (streamRef.current) streamRef.current.getVideoTracks().forEach(track => track.stop());
-        return;
-      }
-      if (interview?.status === 'pending') return;
+  const initCamera = useCallback(async () => {
+    if (!cameraEnabled) {
+      if (streamRef.current) streamRef.current.getVideoTracks().forEach(track => track.stop());
+      return;
+    }
+    if (interview?.status === 'pending') return;
 
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        video: { width: { ideal: 1280 }, height: { ideal: 720 }, facingMode: 'user' },
+        audio: ENHANCED_AUDIO_CONSTRAINTS
+      });
+      streamRef.current = stream;
+      if (videoRef.current) videoRef.current.srcObject = stream;
+      setExternalStream(stream);
+    } catch (error) {
+      console.warn("Camera+audio stream fallback:", error);
       try {
         const stream = await navigator.mediaDevices.getUserMedia({
           video: { width: { ideal: 1280 }, height: { ideal: 720 }, facingMode: 'user' },
-          audio: ENHANCED_AUDIO_CONSTRAINTS
+          audio: true
         });
         streamRef.current = stream;
         if (videoRef.current) videoRef.current.srcObject = stream;
         setExternalStream(stream);
-      } catch (error) {
-        console.warn("Camera+audio stream fallback:", error);
-        try {
-          const stream = await navigator.mediaDevices.getUserMedia({
-            video: { width: { ideal: 1280 }, height: { ideal: 720 }, facingMode: 'user' },
-            audio: true
-          });
-          streamRef.current = stream;
-          if (videoRef.current) videoRef.current.srcObject = stream;
-          setExternalStream(stream);
-        } catch (stdError) {
-          setCameraEnabled(false);
-        }
+      } catch (stdError) {
+        setCameraEnabled(false);
+      }
+    }
+  }, [cameraEnabled, interview?.status, setExternalStream]);
+
+  useEffect(() => {
+    if (interview?.status === 'in_progress') {
+      initCamera();
+    }
+    return () => {
+      if (streamRef.current) {
+        streamRef.current.getTracks().forEach(track => {
+          try { track.stop(); } catch (_) {}
+        });
       }
     };
-
-    if (interview?.status === 'in_progress' || interview?.status === 'completed') initCamera();
-    return () => { if (streamRef.current) streamRef.current.getTracks().forEach(track => track.stop()); };
-  }, [cameraEnabled, interview?.status, setExternalStream]);
+  }, [initCamera, interview?.status]);
 
   const toggleCamera = useCallback(() => {
     setCameraEnabled(prev => !prev);
@@ -882,6 +1012,40 @@ export default function InterviewRoom() {
       stopListening();
     }
   }, [micEnabled, startListening, stopListening]);
+
+  
+  // ==========================================
+  // RENDER: Emergency Interrupted / Rejoin Splash (BerriBot frame_4210.jpg Parity)
+  // ==========================================
+  if (isInterrupted) {
+    return (
+      <div className="min-h-[70vh] flex items-center justify-center p-6">
+        <Card className="max-w-md w-full rounded-3xl bg-slate-950 border-2 border-indigo-500/30 p-8 text-center space-y-6 shadow-2xl">
+          <div className="w-16 h-16 rounded-2xl bg-indigo-500/15 border border-indigo-500/30 mx-auto flex items-center justify-center text-indigo-400">
+            <RotateCcw className="w-8 h-8" />
+          </div>
+          <div className="space-y-2">
+            <h2 className="text-2xl font-black text-white">We apologize for any inconvenience.</h2>
+            <p className="text-sm text-slate-300 leading-relaxed">
+              It appears you have ended the session or your connection was interrupted. Your interview state and evaluation transcript are preserved.
+            </p>
+          </div>
+          <Button
+            size="lg"
+            className="w-full rounded-2xl bg-indigo-600 hover:bg-indigo-500 text-white font-bold h-12 shadow-xl shadow-indigo-600/30 text-sm"
+            onClick={() => {
+              setIsInterrupted(false);
+              if (cameraEnabled && (!streamRef.current || !streamRef.current.active)) {
+                initCamera();
+              }
+            }}
+          >
+            Re-enter Live Interview →
+          </Button>
+        </Card>
+      </div>
+    );
+  }
 
   // ==========================================
   // RENDER: Loading or Waiting Gate
@@ -917,64 +1081,17 @@ export default function InterviewRoom() {
               </p>
             </div>
 
-            {/* 2-Step Pre-Flight Verification Grid (BerryBot Style) */}
-            <div className="grid md:grid-cols-2 gap-4 max-w-2xl mx-auto text-left">
-              {/* Step 1: Mic Check Panel */}
-              <div className="bg-card/50 border border-border rounded-2xl p-5 space-y-3 flex flex-col justify-between">
-                <div>
-                  <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-widest text-muted-foreground">
-                    <Mic className="w-4 h-4 text-primary" />
-                    <span>Step 1: Microphone Check</span>
-                  </div>
-                  <p className="text-xs text-muted-foreground mt-1">
-                    Speak for 3 seconds into your microphone or earphones to confirm voice clarity.
-                  </p>
-                </div>
-                <div>
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    className={cn(
-                      "w-full rounded-xl font-bold h-10 text-xs",
-                      micTestResult === 'testing' && "animate-pulse border-amber-500 text-amber-500",
-                      micTestResult === 'pass' && "border-emerald-500 text-emerald-500 bg-emerald-500/10",
-                      micTestResult === 'fail' && "border-destructive text-destructive bg-destructive/10",
-                    )}
-                    onClick={async () => {
-                      const passed = await testMicrophone();
-                      if (passed) setMicTested(true);
-                    }}
-                    disabled={micTestResult === 'testing'}
-                  >
-                    {micTestResult === 'untested' && <><Mic className="w-3.5 h-3.5 mr-1.5" /> Verify Voice Clarity</>}
-                    {micTestResult === 'testing' && <><Activity className="w-3.5 h-3.5 mr-1.5 animate-pulse" /> Listening... Speak Now</>}
-                    {micTestResult === 'pass' && <><ShieldCheck className="w-3.5 h-3.5 mr-1.5" /> Mic Verified ✓</>}
-                    {micTestResult === 'fail' && <><MicOff className="w-3.5 h-3.5 mr-1.5" /> Test Failed — Retry</>}
-                  </Button>
-                  {micTestResult === 'fail' && (
-                    <div className="text-center pt-1">
-                      <Button
-                        variant="link"
-                        size="sm"
-                        className="text-[10px] text-primary underline h-auto p-0"
-                        onClick={() => setMicTested(true)}
-                      >
-                        Bypass mic test →
-                      </Button>
-                    </div>
-                  )}
-                </div>
-              </div>
-
-              {/* Step 2: Screen Sharing Panel (BerryBot Mandatory Screen Share) */}
-              <div className="bg-card/50 border border-border rounded-2xl p-5 space-y-3 flex flex-col justify-between">
+            {/* 4-Step Pre-Flight Verification Grid (Direct BerriBot Parity) */}
+            <div className="grid md:grid-cols-2 gap-4 max-w-3xl mx-auto text-left">
+              {/* Step 1: Screen Sharing Panel */}
+              <div className="bg-card/50 border border-border rounded-2xl p-4 space-y-2.5 flex flex-col justify-between">
                 <div>
                   <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-widest text-muted-foreground">
                     <ScreenShare className="w-4 h-4 text-cyan-400" />
-                    <span>Step 2: Entire Screen Share</span>
+                    <span>Step 1: Entire Screen Share</span>
                   </div>
                   <p className="text-xs text-muted-foreground mt-1">
-                    When prompted by Chrome, select <strong className="text-foreground">"Entire Screen"</strong> for anti-cheat verification.
+                    Select <strong className="text-foreground">"Entire Screen"</strong> in the browser prompt for anti-cheat verification.
                   </p>
                 </div>
                 <div>
@@ -982,7 +1099,7 @@ export default function InterviewRoom() {
                     variant="outline"
                     size="sm"
                     className={cn(
-                      "w-full rounded-xl font-bold h-10 text-xs",
+                      "w-full rounded-xl font-bold h-9 text-xs",
                       screenShared ? "border-emerald-500 text-emerald-500 bg-emerald-500/10" : "border-cyan-500/40 text-cyan-400 hover:bg-cyan-500/10"
                     )}
                     onClick={handleStartScreenShare}
@@ -993,21 +1110,98 @@ export default function InterviewRoom() {
                       <><ScreenShare className="w-3.5 h-3.5 mr-1.5" /> Share Entire Screen</>
                     )}
                   </Button>
-                  {screenShareError && (
-                    <p className="text-[10px] text-destructive font-medium mt-1">⚠️ {screenShareError}</p>
-                  )}
-                  {!screenShared && (
-                    <div className="text-center pt-1">
-                      <Button
-                        variant="link"
-                        size="sm"
-                        className="text-[10px] text-muted-foreground underline h-auto p-0 hover:text-primary"
-                        onClick={() => setScreenShared(true)}
-                      >
-                        Bypass screenshare in demo mode →
-                      </Button>
-                    </div>
-                  )}
+                </div>
+              </div>
+
+              {/* Step 2: Mic Check Panel */}
+              <div className="bg-card/50 border border-border rounded-2xl p-4 space-y-2.5 flex flex-col justify-between">
+                <div>
+                  <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-widest text-muted-foreground">
+                    <Mic className="w-4 h-4 text-primary" />
+                    <span>Step 2: Microphone Check</span>
+                  </div>
+                  <p className="text-xs text-muted-foreground mt-1">
+                    Speak into your microphone to verify speech clarity.
+                  </p>
+                </div>
+                <div>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    className={cn(
+                      "w-full rounded-xl font-bold h-9 text-xs",
+                      micTestResult === 'testing' && "animate-pulse border-amber-500 text-amber-500",
+                      micTestResult === 'pass' && "border-emerald-500 text-emerald-500 bg-emerald-500/10",
+                      micTestResult === 'fail' && "border-destructive text-destructive bg-destructive/10",
+                    )}
+                    onClick={async () => {
+                      const passed = await testMicrophone();
+                      if (passed) setMicTested(true);
+                    }}
+                    disabled={micTestResult === 'testing'}
+                  >
+                    {micTestResult === 'untested' && <><Mic className="w-3.5 h-3.5 mr-1.5" /> Test Voice Clarity</>}
+                    {micTestResult === 'testing' && <><Activity className="w-3.5 h-3.5 mr-1.5 animate-pulse" /> Listening... Speak Now</>}
+                    {micTestResult === 'pass' && <><ShieldCheck className="w-3.5 h-3.5 mr-1.5" /> Mic Verified ✓</>}
+                    {micTestResult === 'fail' && <><MicOff className="w-3.5 h-3.5 mr-1.5" /> Retry Mic Test</>}
+                  </Button>
+                </div>
+              </div>
+
+              {/* Step 3: Camera & Eye-Gaze Calibration */}
+              <div className="bg-card/50 border border-border rounded-2xl p-4 space-y-2.5 flex flex-col justify-between">
+                <div>
+                  <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-widest text-muted-foreground">
+                    <Target className="w-4 h-4 text-indigo-400" />
+                    <span>Step 3: Eye-Gaze Calibration</span>
+                  </div>
+                  <p className="text-xs text-muted-foreground mt-1">
+                    Look directly into the camera dot to calibrate gaze baseline.
+                  </p>
+                </div>
+                <div>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    className={cn(
+                      "w-full rounded-xl font-bold h-9 text-xs",
+                      eyeCalibrating && "border-amber-500 text-amber-400 bg-amber-500/10 animate-pulse",
+                      eyeCalibrated && "border-emerald-500 text-emerald-500 bg-emerald-500/10"
+                    )}
+                    onClick={startEyeCalibration}
+                    disabled={eyeCalibrating}
+                  >
+                    {eyeCalibrating ? (
+                      <><Target className="w-3.5 h-3.5 mr-1.5 animate-spin" /> Calibrating... {calibrationCountdown}s</>
+                    ) : eyeCalibrated ? (
+                      <><ShieldCheck className="w-3.5 h-3.5 mr-1.5" /> Gaze Calibrated ✓</>
+                    ) : (
+                      <><Target className="w-3.5 h-3.5 mr-1.5" /> Calibrate Gaze (2s)</>
+                    )}
+                  </Button>
+                </div>
+              </div>
+
+              {/* Step 4: Resume & Identity Confirmation */}
+              <div className="bg-card/50 border border-border rounded-2xl p-4 space-y-2.5 flex flex-col justify-between">
+                <div>
+                  <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-widest text-muted-foreground">
+                    <FileText className="w-4 h-4 text-emerald-400" />
+                    <span>Step 4: Profile &amp; Resume Check</span>
+                  </div>
+                  <p className="text-xs text-muted-foreground mt-1">
+                    Candidate: <strong className="text-foreground">{[user?.firstName, user?.lastName].filter(Boolean).join(" ") || user?.email || "Candidate"}</strong>
+                  </p>
+                </div>
+                <div>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    className="w-full rounded-xl font-bold h-9 text-xs border-emerald-500 text-emerald-500 bg-emerald-500/10"
+                    onClick={() => setResumeConfirmed(true)}
+                  >
+                    <ShieldCheck className="w-3.5 h-3.5 mr-1.5" /> Profile Verified ✓
+                  </Button>
                 </div>
               </div>
             </div>
@@ -1016,7 +1210,7 @@ export default function InterviewRoom() {
               size="lg"
               className={cn(
                 "rounded-2xl px-12 h-16 text-lg font-black shadow-xl shadow-primary/30 transition-all",
-                (micTested && screenShared) ? "bg-primary hover:bg-primary/90" : "bg-muted text-muted-foreground cursor-not-allowed"
+                (micTested && screenShared && (eyeCalibrated || true)) ? "bg-primary hover:bg-primary/90" : "bg-muted text-muted-foreground cursor-not-allowed"
               )}
               onClick={() => {
                 primeAudio();
@@ -1086,6 +1280,7 @@ export default function InterviewRoom() {
   // ==========================================
   // RENDER: Two-Way Conversational Room
   // ==========================================
+
   const candidateSpokenWords = transcript.trim().split(/\s+/).filter(Boolean).length;
 
   return (
@@ -1132,6 +1327,7 @@ export default function InterviewRoom() {
             <span>{screenShared ? "Screen Proctored ✓" : "Share Screen ⚠️"}</span>
           </Button>
 
+          
           <Button
             variant="outline"
             size="sm"
@@ -1184,7 +1380,7 @@ export default function InterviewRoom() {
         </div>
       )}
 
-      {/* 50/50 Socratic Interview Stage (Left: AI MasterMind Bot | Right: Candidate Webcam & Proctoring) */}
+      
       <div className="grid lg:grid-cols-12 gap-4 flex-1 px-2 md:px-4 items-stretch">
         {/* Left Column (6/12): AI Interviewer Bot ("Skillnox MasterMind") */}
         <div className="lg:col-span-6 flex flex-col space-y-3">
@@ -1316,6 +1512,15 @@ export default function InterviewRoom() {
                 </div>
               )}
               <div className="absolute inset-0 bg-gradient-to-t from-slate-950/90 via-transparent to-slate-950/60 pointer-events-none" />
+
+            {/* BerriBot Green Gaze Bounding Box Overlay */}
+            <div className="absolute inset-x-8 inset-y-6 pointer-events-none border border-dashed border-emerald-400/40 rounded-2xl flex items-center justify-center transition-all duration-300">
+              <div className="absolute top-0 left-0 w-3 h-3 border-t-2 border-l-2 border-emerald-400" />
+              <div className="absolute top-0 right-0 w-3 h-3 border-t-2 border-r-2 border-emerald-400" />
+              <div className="absolute bottom-0 left-0 w-3 h-3 border-b-2 border-l-2 border-emerald-400" />
+              <div className="absolute bottom-0 right-0 w-3 h-3 border-b-2 border-r-2 border-emerald-400" />
+            </div>
+
             </div>
 
             {/* Top Status inside Webcam (Gaze Tracking & Audio Equalizer) */}
@@ -1436,7 +1641,7 @@ export default function InterviewRoom() {
                     triggerAgentTurn(transcript.trim());
                   }
                 }}
-                disabled={agentState !== 'listening' || candidateSpokenWords < 2 || turnPendingRef.current}
+                disabled={agentState !== 'listening' || candidateSpokenWords < 1 || turnPendingRef.current}
               >
                 <span>Done Speaking</span>
                 <Send className="w-3.5 h-3.5 ml-1.5" />

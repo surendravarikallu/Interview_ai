@@ -29,7 +29,8 @@ import {
   Layers,
   FileText,
   Clock,
-  Sparkles
+  Sparkles,
+  Loader2
 } from "lucide-react";
 import type { Interview, InterviewQuestion } from "@shared/schema";
 import { cn } from "@/lib/utils";
@@ -99,8 +100,8 @@ export default function InterviewResults() {
     refetchInterval: (query) => {
       const data = query.state.data as Interview | undefined;
       if (!data) return false;
-      if (data.status === 'completed' && (data.overallScore === null || data.overallScore === 0)) {
-        return 3000;
+      if (data.status === 'in_progress' || (data.status === 'completed' && (data.overallScore === null || data.overallScore === 0))) {
+        return 2500;
       }
       return false;
     },
@@ -134,6 +135,27 @@ export default function InterviewResults() {
         <Link href="/">
           <Button className="rounded-xl font-bold">Back to Dashboard</Button>
         </Link>
+      </div>
+    );
+  }
+
+  // Graceful loading gate while background scoring engine compiles composite scores
+  if (interview.status === 'in_progress' || interview.overallScore === null) {
+    return (
+      <div className="max-w-2xl mx-auto py-24 text-center space-y-6">
+        <div className="w-16 h-16 rounded-3xl bg-indigo-500/10 border border-indigo-500/20 mx-auto flex items-center justify-center text-indigo-400">
+          <Brain className="w-8 h-8 animate-pulse text-primary" />
+        </div>
+        <div className="space-y-2">
+          <h2 className="text-2xl font-black text-foreground">Synthesizing Socratic Performance</h2>
+          <p className="text-sm text-muted-foreground max-w-md mx-auto">
+            Our multi-dimensional scoring engine is compiling your technical depth, communication clarity, and acoustic cadence into your final placement report card...
+          </p>
+        </div>
+        <div className="flex items-center justify-center gap-2 text-xs font-mono text-muted-foreground">
+          <Loader2 className="w-4 h-4 animate-spin text-primary" />
+          <span>Finalizing evaluation scores...</span>
+        </div>
       </div>
     );
   }
@@ -172,6 +194,9 @@ export default function InterviewResults() {
 
   const handleDownloadPDF = async () => {
     try {
+      if (typeof document !== 'undefined' && (document as any).fonts) {
+        await (document as any).fonts.ready;
+      }
       // @ts-ignore - html2pdf.js types
       const html2pdf = (await import('html2pdf.js')).default;
       const element = document.getElementById('report-content');
@@ -182,7 +207,8 @@ export default function InterviewResults() {
         filename: `SkillnoxAI_${interview?.company || interview?.type || 'Placement'}_Report.pdf`,
         image: { type: 'jpeg' as const, quality: 0.98 },
         html2canvas: { scale: 2, useCORS: true },
-        jsPDF: { unit: 'in' as const, format: 'a4' as const, orientation: 'portrait' as const }
+        jsPDF: { unit: 'in' as const, format: 'a4' as const, orientation: 'portrait' as const },
+        pagebreak: { mode: ['avoid-all', 'css', 'legacy'] }
       };
       
       html2pdf().set(opt).from(element).save();
@@ -316,7 +342,9 @@ export default function InterviewResults() {
               <ScoreRing score={interview.voiceScore} label="Acoustic" color="text-emerald-400" sublabel="Cadence" />
             </div>
           </div>
-          <BorderBeam size={340} duration={14} colorFrom="#6366F1" colorTo="#06B6D4" />
+          <div data-html2canvas-ignore="true">
+            <BorderBeam size={340} duration={14} colorFrom="#6366F1" colorTo="#06B6D4" />
+          </div>
         </Card>
 
         {/* Strengths & Improvements Bento */}
