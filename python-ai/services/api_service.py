@@ -20,6 +20,7 @@ from dotenv import load_dotenv
 import io
 import base64
 import json
+import secrets
 
 sys.path.append(str(Path(__file__).parent.parent))
 
@@ -85,11 +86,19 @@ AI_SERVICE_API_KEY = os.environ.get("AI_SERVICE_API_KEY", "")
 
 @app.middleware("http")
 async def check_api_key(request: Request, call_next):
-    # Skip auth for health/docs endpoints, or if no key is configured
-    if not AI_SERVICE_API_KEY or request.url.path in ["/", "/health", "/docs", "/openapi.json"]:
+    # Public endpoints that do not require internal service authentication
+    if request.url.path in ["/", "/health", "/docs", "/openapi.json"]:
         return await call_next(request)
+    
+    # Fail-closed: Reject requests if AI_SERVICE_API_KEY is not configured in environment
+    if not AI_SERVICE_API_KEY:
+        return JSONResponse(
+            status_code=500,
+            content={"detail": "Security Error: AI_SERVICE_API_KEY is not configured on the server."}
+        )
+
     key = request.headers.get("X-API-Key", "")
-    if key != AI_SERVICE_API_KEY:
+    if not key or not secrets.compare_digest(key, AI_SERVICE_API_KEY):
         return JSONResponse(status_code=401, content={"detail": "Invalid or missing API key"})
     return await call_next(request)
 
@@ -183,6 +192,12 @@ class AgentInterviewTurnRequest(BaseModel):
     resume_context: Optional[str] = None
 
 
+
+class CodeReviewRequest(BaseModel):
+    problem_statement: str
+    code: str
+    language: Optional[str] = "sql"
+
 class InterviewFeedbackRequest(BaseModel):
     student_name: str
     interview_types: List[str]
@@ -203,7 +218,7 @@ def root():
 async def health():
     """Health check endpoint"""
     nvidia_keys_str = os.environ.get("NVIDIA_API_KEYS", "") or os.environ.get("NVIDIA_API_KEY", "")
-    nvidia_model = os.environ.get("NVIDIA_MODEL", "meta/llama-3.2-11b-vision-instruct")
+    nvidia_model = os.environ.get("NVIDIA_MODEL", "nvidia/nemotron-3.5-bolt-e4b")
     key_count = len([k.strip() for k in nvidia_keys_str.split(",") if k.strip()])
 
     return {
@@ -496,9 +511,13 @@ async def text_to_speech(request: TTSRequest):
             if chunk["type"] == "audio":
                 audio_bytes += chunk["data"]
 
-        if len(audio_bytes) > 0:
+        # Reject truncated audio streams caused by Edge-TTS WebSocket drops
+        min_expected = max(3500, int(len(text) * 80))
+        if len(audio_bytes) >= min_expected:
             from fastapi.responses import Response
             return Response(content=audio_bytes, media_type="audio/mp3", headers={"Content-Disposition": "inline; filename=speech.mp3"})
+        else:
+            print(f"[TTS Edge-TTS Incomplete Stream]: Received only {len(audio_bytes)} bytes (expected >={min_expected}). Triggering seamless browser voice fallback.")
     except Exception as edge_err:
         print(f"[TTS Edge-TTS Error (Fallback to high-quality local Browser TTS)]: {edge_err}")
 
@@ -512,6 +531,25 @@ async def text_to_speech(request: TTSRequest):
 # ---------------------------------------------------------------------------
 # Agentic Socratic Interview Turn Endpoint
 # ---------------------------------------------------------------------------
+
+
+# ---------------------------------------------------------------------------
+# Code Review Endpoint (BerriBot Technical Test Parity)
+# ---------------------------------------------------------------------------
+
+@app.post("/api/code/review")
+async def review_code(request: CodeReviewRequest):
+    """Enterprise AI code review: syntax, edge cases, feedback, and hints."""
+    try:
+        review = await llm.code_review_async(
+            problem_statement=request.problem_statement,
+            code=request.code,
+            language=request.language or "sql"
+        )
+        return {"success": True, "data": review}
+    except Exception as e:
+        print(f"[Code Review Route Error]: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
 
 @app.post("/api/agent/interview-turn")
 async def agent_interview_turn(request: AgentInterviewTurnRequest):
@@ -728,4 +766,5 @@ async def generate_feedback(request: InterviewFeedbackRequest):
 if __name__ == "__main__":
     import uvicorn
     port = int(os.environ.get("PYTHON_AI_PORT", "8060"))
-    uvicorn.run(app, host="0.0.0.0", port=port, limit_concurrency=500, backlog=2048)
+    host = os.environ.get("PYTHON_AI_HOST", "127.0.0.1")
+    uvicorn.run(app, host=host, port=port, limit_concurrency=500, backlog=2048)

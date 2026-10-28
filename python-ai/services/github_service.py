@@ -20,16 +20,28 @@ CACHE_DIR.mkdir(exist_ok=True)
 TEMPLATE_DIR = Path(__file__).parent.parent / "prompts" / "templates"
 jinja_env = Environment(loader=FileSystemLoader(str(TEMPLATE_DIR)), trim_blocks=True, lstrip_blocks=True)
 
+import hashlib
+
+def _prune_expired_cache():
+    try:
+        now = time.time()
+        for f in CACHE_DIR.glob("gh_*.json"):
+            try:
+                if now - f.stat().st_mtime > 86400: # 24 hours
+                    f.unlink(missing_ok=True)
+            except Exception:
+                pass
+    except Exception:
+        pass
+
 def _create_cache_filename(api_url: str, params: Optional[dict] = None) -> Path:
-    url_parts = api_url.replace("https://api.github.com/", "").replace("/", "_")
-    if params:
-        param_str = "_".join([f"{k}_{v}" for k, v in sorted(params.items())])
-        filename = f"gh_cache_{url_parts}_{param_str}.json"
-    else:
-        filename = f"gh_cache_{url_parts}.json"
-    return CACHE_DIR / filename
+    param_str = "_".join([f"{k}_{v}" for k, v in sorted(params.items())]) if params else ""
+    raw_key = f"{api_url}|{param_str}".encode("utf-8")
+    hash_name = hashlib.sha256(raw_key).hexdigest()
+    return CACHE_DIR / f"gh_{hash_name}.json"
 
 def _fetch_github_api(api_url: str, params: Optional[dict] = None) -> tuple[int, Any]:
+    _prune_expired_cache()
     headers = {
         "Accept": "application/vnd.github.v3+json"
     }
@@ -75,6 +87,7 @@ def _fetch_github_api(api_url: str, params: Optional[dict] = None) -> tuple[int,
         return 500, {}
 
 async def _fetch_github_api_async(api_url: str, params: Optional[dict] = None) -> tuple[int, Any]:
+    _prune_expired_cache()
     headers = {
         "Accept": "application/vnd.github.v3+json"
     }
@@ -219,7 +232,9 @@ def fetch_all_github_repos(github_url: str, max_repos: int = 15) -> List[Dict]:
     projects = []
     # To avoid rate limits, limit contributor fetching
     # Only fetch contributors for up to top 8 repos by stars
-    repos_to_fetch = sorted(repos_data, key=lambda r: r.get("stargazers_count", 0), reverse=True)[:8]
+    github_token = os.environ.get("GITHUB_TOKEN")
+    max_contrib = 8 if github_token else 3
+    repos_to_fetch = sorted(repos_data, key=lambda r: r.get("stargazers_count", 0), reverse=True)[:max_contrib]
     
     for repo in repos_to_fetch:
         # Skip forks with low stars (likely not candidate's own work unless heavily customized)
@@ -285,8 +300,10 @@ async def fetch_all_github_repos_async(github_url: str, max_repos: int = 15) -> 
         return []
     
     # To avoid rate limits, limit contributor fetching
-    # Only fetch contributors for up to top 8 repos by stars
-    repos_to_fetch = sorted(repos_data, key=lambda r: r.get("stargazers_count", 0), reverse=True)[:8]
+    # Cap unauthenticated requests to 3, allow 8 only with valid token
+    github_token = os.environ.get("GITHUB_TOKEN")
+    max_contrib = 8 if github_token else 3
+    repos_to_fetch = sorted(repos_data, key=lambda r: r.get("stargazers_count", 0), reverse=True)[:max_contrib]
     
     async def process_repo(repo):
         # Skip forks with low stars (likely not candidate's own work unless heavily customized)
