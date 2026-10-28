@@ -6,6 +6,7 @@ import { interviews, proctoringLogs, interviewQuestions, users } from "@shared/s
 import { eq, sql } from "drizzle-orm";
 import * as pythonAI from "./pythonAI";
 import jwt from "jsonwebtoken";
+import { JWT_SECRET } from "./auth";
 
 interface ClientSession {
   ws: WebSocket;
@@ -16,6 +17,8 @@ interface ClientSession {
   evidenceQuotes: Array<{ topic: string; quote: string; score: number }>;
   currentTopic: string;
   consecutiveViolations: number;
+  isThinking?: boolean;
+  lastQuestionAsked?: string;
 }
 
 const activeSessions = new Map<string, ClientSession>();
@@ -23,12 +26,37 @@ const activeSessions = new Map<string, ClientSession>();
 export function setupInterviewWebSocket(server: HTTPServer) {
   const wss = new WebSocketServer({ noServer: true });
 
+  // Cloudflare Tunnel keepalive ping (prevents Cloudflare 100s idle disconnect)
+  const pingInterval = setInterval(() => {
+    wss.clients.forEach((ws: any) => {
+      if (ws.isAlive === false) {
+        return ws.terminate();
+      }
+      ws.isAlive = false;
+      try {
+        ws.ping();
+      } catch {
+        ws.terminate();
+      }
+    });
+  }, 25000);
+
+  wss.on("close", () => {
+    clearInterval(pingInterval);
+  });
+
   server.on("upgrade", (request, socket, head) => {
     const { pathname, query } = parse(request.url || "", true);
 
     if (pathname === "/ws/interview") {
       const interviewId = query.interviewId as string;
-      const token = query.token as string;
+      let token = query.token as string;
+
+      // Also check cookie if token not present in query string
+      if (!token && request.headers.cookie) {
+        const match = request.headers.cookie.match(/(?:^|;\s*)token=([^;]+)/);
+        if (match) token = match[1];
+      }
 
       if (!interviewId) {
         socket.write("HTTP/1.1 400 Bad Request\r\n\r\n");
@@ -36,36 +64,119 @@ export function setupInterviewWebSocket(server: HTTPServer) {
         return;
       }
 
-      let userId = "anonymous";
-      if (token) {
-        try {
-          const secret = process.env.JWT_SECRET || "your-super-secret-jwt-key-change-this-in-production-2024";
-          const decoded = jwt.verify(token, secret) as any;
-          if (decoded) {
-            userId = decoded.id || decoded.userId || "anonymous";
-          }
-        } catch (err) {
-          console.warn("[WS Auth] Token verification failed, proceeding with session checks:", err);
+      if (!token) {
+        socket.write("HTTP/1.1 401 Unauthorized\r\n\r\n");
+        socket.destroy();
+        return;
+      }
+
+      let userId = "";
+      let userRole = "student";
+      try {
+        const decoded = jwt.verify(token, JWT_SECRET) as any;
+        if (decoded && (decoded.id || decoded.userId)) {
+          userId = decoded.id || decoded.userId;
+          userRole = decoded.role || "student";
+        } else {
+          socket.write("HTTP/1.1 401 Unauthorized\r\n\r\n");
+          socket.destroy();
+          return;
         }
+      } catch (err) {
+        socket.write("HTTP/1.1 401 Unauthorized\r\n\r\n");
+        socket.destroy();
+        return;
       }
 
       wss.handleUpgrade(request, socket, head, (ws) => {
-        wss.emit("connection", ws, request, { interviewId, userId });
+        wss.emit("connection", ws, request, { interviewId, userId, userRole });
       });
     }
   });
 
-  wss.on("connection", async (ws: WebSocket, _request: any, context: { interviewId: string; userId: string }) => {
-    const { interviewId, userId } = context;
-    console.log(`[WebSocket] 🟢 Client connected to interview session: ${interviewId}`);
+  wss.on("connection", async (ws: WebSocket, _request: any, context: { interviewId: string; userId: string; userRole: string }) => {
+    const { interviewId, userId, userRole } = context;
+    console.log(`[WebSocket] 🟢 Client connected to interview session: ${interviewId} (User: ${userId}, Role: ${userRole})`);
 
-    // Fetch existing interview data to restore memory/state
+    (ws as any).isAlive = true;
+    ws.on("pong", () => {
+      (ws as any).isAlive = true;
+    });
+
+    // Fetch existing interview data to verify authorization and restore memory/state
     let existingInterview: any = null;
     try {
       const [record] = await db.select().from(interviews).where(eq(interviews.id, interviewId)).limit(1);
       existingInterview = record;
     } catch (dbErr) {
       console.error("[WebSocket] Error fetching interview record:", dbErr);
+    }
+
+    if (!existingInterview) {
+      ws.send(JSON.stringify({ type: "ERROR", message: "Interview not found" }));
+      ws.close(4404, "Interview not found");
+      return;
+    }
+
+    // Fetch user from DB to verify identity and role (fail-closed against forged claims)
+    let verifiedRole = 'student';
+    try {
+      const [dbUser] = await db.select().from(users).where(eq(users.id, userId)).limit(1);
+      if (!dbUser) {
+        ws.send(JSON.stringify({ type: "ERROR", message: "Unauthorized - User record not found" }));
+        ws.close(4401, "Unauthorized");
+        return;
+      }
+      verifiedRole = dbUser.role || 'student';
+    } catch (uErr) {
+      console.error("[WebSocket] DB error checking user:", uErr);
+      ws.close(4500, "Internal Server Error");
+      return;
+    }
+
+    // Verify ownership: candidate must own the interview, or user must be verified admin
+    if (existingInterview.userId !== userId && verifiedRole !== 'admin') {
+      console.warn(`[WebSocket] ⛔ Unauthorized interview access attempt: User ${userId} attempted to access interview ${interviewId} owned by ${existingInterview.userId}`);
+      ws.send(JSON.stringify({ type: "ERROR", message: "Forbidden - You do not own this interview" }));
+      ws.close(4403, "Forbidden");
+      return;
+    }
+
+    // Verify interview status: only in_progress interviews can receive streaming data (unless admin inspecting)
+    if (existingInterview.status !== 'in_progress' && verifiedRole !== 'admin') {
+      console.warn(`[WebSocket] ⛔ Stream rejected: Interview ${interviewId} status is ${existingInterview.status} (must be in_progress)`);
+      ws.send(JSON.stringify({ type: "ERROR", message: "Forbidden - Interview is not in progress" }));
+      ws.close(4403, "Interview is not in progress");
+      return;
+    }
+
+    // Supersede any existing WebSocket session for this interview to prevent race conditions
+    if (activeSessions.has(interviewId)) {
+      const oldSession = activeSessions.get(interviewId);
+      if (oldSession && oldSession.ws && oldSession.ws !== ws && oldSession.ws.readyState === WebSocket.OPEN) {
+        try {
+          oldSession.ws.send(JSON.stringify({
+            type: "SESSION_SUPERSEDED",
+            message: "New connection established from another client. This session has been terminated."
+          }));
+          oldSession.ws.close(4409, "Session superseded");
+        } catch (_) {}
+      }
+    }
+
+    // Restore prior conversation history from PostgreSQL on reconnection
+    const restoredHistory: Array<{ interviewer: string; candidate: string }> = [];
+    try {
+      const existingQs = await db.select().from(interviewQuestions)
+        .where(eq(interviewQuestions.interviewId, interviewId))
+        .orderBy(interviewQuestions.orderIndex);
+      for (const q of existingQs) {
+        if (q.question && q.userAnswer) {
+          restoredHistory.push({ interviewer: q.question, candidate: q.userAnswer });
+        }
+      }
+    } catch (hErr) {
+      console.warn("[WebSocket] Error restoring conversation history:", hErr);
     }
 
     const session: ClientSession = {
@@ -78,52 +189,63 @@ export function setupInterviewWebSocket(server: HTTPServer) {
         "Project Experience": { status: "UNTESTED", score: 0 },
         "Communication & Articulation": { status: "UNTESTED", score: 0 }
       },
-      conversationHistory: [],
+      conversationHistory: restoredHistory,
       evidenceQuotes: existingInterview?.evidenceQuotes || [],
       currentTopic: "Core Technical Concepts",
       consecutiveViolations: 0,
+      isThinking: false,
     };
 
     activeSessions.set(interviewId, session);
 
-    // Fetch first question for immediate display
-    let firstQuestionText = "";
+    // Fetch appropriate question: if questions exist, find the latest question/turn for reconnects
+    let activeQuestionText = "";
     try {
-      const [firstQ] = await db.select().from(interviewQuestions)
+      const allQ = await db.select().from(interviewQuestions)
         .where(eq(interviewQuestions.interviewId, interviewId))
-        .orderBy(interviewQuestions.orderIndex)
-        .limit(1);
-      if (firstQ?.question) {
-        firstQuestionText = firstQ.question;
+        .orderBy(interviewQuestions.orderIndex);
+      if (allQ.length > 0) {
+        const latestQ = allQ[allQ.length - 1];
+        if (latestQ?.question) {
+          activeQuestionText = latestQ.question;
+        }
       }
     } catch (qErr) {
-      console.warn("[WebSocket] Error fetching first question:", qErr);
+      console.warn("[WebSocket] Error fetching questions:", qErr);
     }
 
-    if (!firstQuestionText && existingInterview?.questions && Array.isArray(existingInterview.questions) && existingInterview.questions.length > 0) {
+    if (!activeQuestionText && existingInterview?.questions && Array.isArray(existingInterview.questions) && existingInterview.questions.length > 0) {
       const q0 = existingInterview.questions[0];
-      firstQuestionText = typeof q0 === 'string' ? q0 : (q0?.question || q0?.text || "");
+      activeQuestionText = typeof q0 === 'string' ? q0 : (q0?.question || q0?.text || "");
     }
 
-    if (!firstQuestionText) {
-      firstQuestionText = "Hello! Welcome to Skillnox AI. Before we dive into technical questions, please introduce yourself, your academic background, and your key technical strengths.";
+    if (!activeQuestionText) {
+      activeQuestionText = "Hello! Welcome to Skillnox AI. Before we dive into technical questions, please introduce yourself, your academic background, and your key technical strengths.";
     }
 
-    // Send connection established confirmation with initial question
+    session.lastQuestionAsked = activeQuestionText;
+
+    // Send connection established confirmation with active question and dialogue memory
     ws.send(JSON.stringify({
       type: "SESSION_READY",
       interviewId,
       integrityScore: existingInterview?.integrityScore ?? 100,
       currentTopic: session.currentTopic,
-      initialQuestion: firstQuestionText,
+      initialQuestion: activeQuestionText,
+      dialogueHistory: session.conversationHistory,
     }));
 
-    ws.on("message", async (data: Buffer | string) => {
-      try {
-        const payload = JSON.parse(data.toString());
+    // Message queue to ensure turns and DB updates are processed sequentially without races
+    let messageQueue: Promise<void> = Promise.resolve();
+
+    ws.on("message", (data: Buffer | string) => {
+      messageQueue = messageQueue.then(async () => {
+        try {
+          const payload = JSON.parse(data.toString());
 
         switch (payload.type) {
           case "HEARTBEAT":
+            (ws as any).isAlive = true;
             ws.send(JSON.stringify({ type: "PONG" }));
             break;
 
@@ -223,93 +345,115 @@ export function setupInterviewWebSocket(server: HTTPServer) {
               return;
             }
 
+            if (session.isThinking) {
+              ws.send(JSON.stringify({
+                type: "AI_BUSY",
+                message: "AI interviewer is currently processing your previous response. Please wait."
+              }));
+              return;
+            }
+
+            session.isThinking = true;
             console.log(`[WebSocket Agent] 🎙️ Processing turn for ${interviewId} (length: ${candidateAnswer.length} chars)`);
 
             // Inform client the AI is thinking / reasoning
             ws.send(JSON.stringify({ type: "AI_THINKING" }));
 
-            // 1. Execute agentic turn via Python AI
-            const turnResponse = await pythonAI.agentInterviewTurn({
-              interview_id: interviewId,
-              candidate_answer: candidateAnswer,
-              current_topic: session.currentTopic,
-              interview_type: existingInterview?.type || "technical",
-              time_elapsed_seconds: timeElapsedSeconds || 0,
-              total_duration_seconds: totalDurationSeconds || 1200,
-              skill_graph: session.skillGraph,
-              conversation_history: session.conversationHistory,
-            });
+            try {
+              // 1. Execute agentic turn via Python AI
+              const turnResponse = await pythonAI.agentInterviewTurn({
+                interview_id: interviewId,
+                candidate_answer: candidateAnswer,
+                current_topic: session.currentTopic,
+                interview_type: existingInterview?.type || "technical",
+                time_elapsed_seconds: timeElapsedSeconds || 0,
+                total_duration_seconds: totalDurationSeconds || 1200,
+                skill_graph: session.skillGraph,
+                conversation_history: session.conversationHistory,
+              });
 
-            if (!turnResponse) {
+              if (!turnResponse) {
+                ws.send(JSON.stringify({
+                  type: "AI_RESPONSE",
+                  spokenQuestion: "Thank you for explaining. Let's move to the next topic: can you discuss your experience with databases?",
+                  decision: "ADVANCE",
+                  score: 70,
+                  nextTopic: "Database Architecture",
+                  isComplete: false,
+                }));
+                return;
+              }
+
+              // 2. Update session memory with actual question context
+              session.conversationHistory.push({
+                interviewer: session.lastQuestionAsked || session.currentTopic,
+                candidate: candidateAnswer,
+              });
+
+              // Remember newly generated question for next turn
+              session.lastQuestionAsked = turnResponse.spoken_question;
+
+              if (turnResponse.evidence_quote) {
+                session.evidenceQuotes.push({
+                  topic: session.currentTopic,
+                  quote: turnResponse.evidence_quote,
+                  score: turnResponse.score,
+                });
+              }
+
+              // Update skill graph node
+              session.skillGraph[session.currentTopic] = {
+                status: turnResponse.decision === "ADVANCE" ? "VERIFIED_STRONG" : "NEEDS_WORK",
+                score: turnResponse.score,
+                lastTestedAt: timeElapsedSeconds || 0,
+              };
+
+              if (turnResponse.next_topic && turnResponse.next_topic !== session.currentTopic) {
+                session.currentTopic = turnResponse.next_topic;
+              }
+
+              // 3. Save progress asynchronously to PostgreSQL
+              try {
+                // Save question record
+                await db.insert(interviewQuestions).values({
+                  interviewId,
+                  question: turnResponse.spoken_question,
+                  userAnswer: candidateAnswer,
+                  score: turnResponse.score,
+                  feedback: turnResponse.reasoning,
+                  orderIndex: session.conversationHistory.length,
+                });
+
+                // Update interview aggregate record
+                await db.update(interviews)
+                  .set({
+                    skillGraph: session.skillGraph,
+                    evidenceQuotes: session.evidenceQuotes,
+                  })
+                  .where(eq(interviews.id, interviewId));
+              } catch (dbSaveErr) {
+                console.warn("[WebSocket DB Save Warning]:", dbSaveErr);
+              }
+
+              // 4. Send AI response back to candidate browser
               ws.send(JSON.stringify({
                 type: "AI_RESPONSE",
-                spokenQuestion: "Thank you for explaining. Let's move to the next topic: can you discuss your experience with databases?",
-                decision: "ADVANCE",
-                score: 70,
-                nextTopic: "Database Architecture",
-                isComplete: false,
+                spokenQuestion: turnResponse.spoken_question,
+                decision: turnResponse.decision,
+                score: turnResponse.score,
+                evidenceQuote: turnResponse.evidence_quote,
+                nextTopic: session.currentTopic,
+                isComplete: turnResponse.is_complete,
               }));
-              return;
+            } catch (agentErr: any) {
+              console.error("[WebSocket Agent Turn Error]:", agentErr);
+              ws.send(JSON.stringify({
+                type: "AI_ERROR",
+                message: "Speech processing encountered a transient delay. Please repeat your answer.",
+              }));
+            } finally {
+              session.isThinking = false;
             }
-
-            // 2. Update session memory
-            session.conversationHistory.push({
-              interviewer: session.currentTopic,
-              candidate: candidateAnswer,
-            });
-
-            if (turnResponse.evidence_quote) {
-              session.evidenceQuotes.push({
-                topic: session.currentTopic,
-                quote: turnResponse.evidence_quote,
-                score: turnResponse.score,
-              });
-            }
-
-            // Update skill graph node
-            session.skillGraph[session.currentTopic] = {
-              status: turnResponse.decision === "ADVANCE" ? "VERIFIED_STRONG" : "NEEDS_WORK",
-              score: turnResponse.score,
-              lastTestedAt: timeElapsedSeconds || 0,
-            };
-
-            if (turnResponse.next_topic && turnResponse.next_topic !== session.currentTopic) {
-              session.currentTopic = turnResponse.next_topic;
-            }
-
-            // 3. Save progress asynchronously to PostgreSQL
-            try {
-              // Save question record
-              await db.insert(interviewQuestions).values({
-                interviewId,
-                question: turnResponse.spoken_question,
-                userAnswer: candidateAnswer,
-                score: turnResponse.score,
-                feedback: turnResponse.reasoning,
-                orderIndex: session.conversationHistory.length,
-              });
-
-              // Update interview aggregate record
-              await db.update(interviews)
-                .set({
-                  skillGraph: session.skillGraph,
-                  evidenceQuotes: session.evidenceQuotes,
-                })
-                .where(eq(interviews.id, interviewId));
-            } catch (dbSaveErr) {
-              console.warn("[WebSocket DB Save Warning]:", dbSaveErr);
-            }
-
-            // 4. Send AI response back to candidate browser
-            ws.send(JSON.stringify({
-              type: "AI_RESPONSE",
-              spokenQuestion: turnResponse.spoken_question,
-              decision: turnResponse.decision,
-              score: turnResponse.score,
-              evidenceQuote: turnResponse.evidence_quote,
-              nextTopic: session.currentTopic,
-              isComplete: turnResponse.is_complete,
-            }));
             break;
           }
 
@@ -319,6 +463,9 @@ export function setupInterviewWebSocket(server: HTTPServer) {
       } catch (msgErr) {
         console.error("[WebSocket] Message parsing error:", msgErr);
       }
+      }).catch(err => {
+        console.error("[WebSocket] Uncaught queue error:", err);
+      });
     });
 
     ws.on("close", () => {
