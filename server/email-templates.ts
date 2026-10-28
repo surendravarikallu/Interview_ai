@@ -2,6 +2,16 @@
 // All emails sent from: no-reply@kitaghire.in
 
 const PLATFORM_URL = process.env.PLATFORM_URL || process.env.APP_URL || 'https://skillnoxai.kitaghire.in';
+function escapeHtml(str: any): string {
+  if (typeof str !== 'string') return String(str ?? '');
+  return str
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#039;');
+}
+
 
 function baseLayout(title: string, body: string): string {
   return `
@@ -78,7 +88,7 @@ export function buildScheduledEmail(data: ScheduledEmailData): { subject: string
   const timeStr = data.scheduledTime || 'As per your slot allotment';
 
   const body = `
-    <p style="font-size: 16px; color: #f1f5f9; margin: 0 0 6px 0;">Dear <strong>${data.studentName}</strong>,</p>
+    <p style="font-size: 16px; color: #f1f5f9; margin: 0 0 6px 0;">Dear <strong>${studentName}</strong>,</p>
     <p style="font-size: 14px; color: #94a3b8; line-height: 1.6; margin: 0 0 24px 0;">
       Your interview session has been scheduled on the Skillnox AI platform. Please review the details below and ensure you are prepared before the scheduled time.
     </p>
@@ -89,19 +99,19 @@ export function buildScheduledEmail(data: ScheduledEmailData): { subject: string
           <table role="presentation" width="100%" cellpadding="0" cellspacing="0">
             <tr>
               <td style="padding: 6px 0; font-size: 13px; color: #94a3b8; width: 140px;">Candidate</td>
-              <td style="padding: 6px 0; font-size: 14px; color: #f1f5f9; font-weight: 600;">${data.studentName} (${data.rollNumber})</td>
+              <td style="padding: 6px 0; font-size: 14px; color: #f1f5f9; font-weight: 600;">${studentName} (${rollNumber})</td>
             </tr>
             <tr>
               <td style="padding: 6px 0; font-size: 13px; color: #94a3b8;">Interview Type</td>
-              <td style="padding: 6px 0; font-size: 14px; color: #f1f5f9; font-weight: 600;">${data.interviewType.toUpperCase()}</td>
+              <td style="padding: 6px 0; font-size: 14px; color: #f1f5f9; font-weight: 600;">${interviewType.toUpperCase()}</td>
             </tr>
             <tr>
               <td style="padding: 6px 0; font-size: 13px; color: #94a3b8;">Difficulty Level</td>
-              <td style="padding: 6px 0; font-size: 14px; color: #f1f5f9; font-weight: 600;">${data.difficulty.toUpperCase()}</td>
+              <td style="padding: 6px 0; font-size: 14px; color: #f1f5f9; font-weight: 600;">${difficulty.toUpperCase()}</td>
             </tr>
-            ${data.company ? `<tr>
+            ${company ? `<tr>
               <td style="padding: 6px 0; font-size: 13px; color: #94a3b8;">Company</td>
-              <td style="padding: 6px 0; font-size: 14px; color: #f1f5f9; font-weight: 600;">${data.company}</td>
+              <td style="padding: 6px 0; font-size: 14px; color: #f1f5f9; font-weight: 600;">${company}</td>
             </tr>` : ''}
             <tr>
               <td style="padding: 6px 0; font-size: 13px; color: #94a3b8;">Scheduled Date</td>
@@ -143,7 +153,7 @@ export function buildScheduledEmail(data: ScheduledEmailData): { subject: string
     </p>`;
 
   return {
-    subject: `[Skillnox AI] Interview Scheduled - ${data.interviewType.toUpperCase()} | ${dateStr}`,
+    subject: `[Skillnox AI] Interview Scheduled - ${interviewType.toUpperCase()} | ${dateStr}`,
     html: baseLayout('Interview Scheduled - Skillnox AI', body),
   };
 }
@@ -169,7 +179,7 @@ export function buildMaintenanceUpdateEmail(data: MaintenanceEmailData): { subje
       </p>
     </div>
 
-    <p style="font-size: 16px; color: #f1f5f9; margin: 0 0 8px 0;">Dear <strong>${data.studentName}</strong>,</p>
+    <p style="font-size: 16px; color: #f1f5f9; margin: 0 0 8px 0;">Dear <strong>${studentName}</strong>,</p>
     <p style="font-size: 14px; color: #94a3b8; line-height: 1.6; margin: 0 0 24px 0;">
       Please find your updated portal login credentials and scheduled interview slot details below:
     </p>
@@ -211,15 +221,15 @@ export function buildMaintenanceUpdateEmail(data: MaintenanceEmailData): { subje
           <table role="presentation" width="100%" cellpadding="0" cellspacing="0">
             <tr>
               <td style="padding: 6px 0; font-size: 13px; color: #94a3b8; width: 140px;">Candidate Name</td>
-              <td style="padding: 6px 0; font-size: 14px; color: #f1f5f9; font-weight: 600;">${data.studentName} (${capsRoll})</td>
+              <td style="padding: 6px 0; font-size: 14px; color: #f1f5f9; font-weight: 600;">${studentName} (${capsRoll})</td>
             </tr>
             <tr>
               <td style="padding: 6px 0; font-size: 13px; color: #94a3b8;">Scheduled Date</td>
-              <td style="padding: 6px 0; font-size: 15px; color: #818cf8; font-weight: 800;">${data.scheduledDate}</td>
+              <td style="padding: 6px 0; font-size: 15px; color: #818cf8; font-weight: 800;">${scheduledDate}</td>
             </tr>
             <tr>
               <td style="padding: 6px 0; font-size: 13px; color: #94a3b8;">Scheduled Time</td>
-              <td style="padding: 6px 0; font-size: 15px; color: #818cf8; font-weight: 800;">${data.scheduledTime}</td>
+              <td style="padding: 6px 0; font-size: 15px; color: #818cf8; font-weight: 800;">${scheduledTime}</td>
             </tr>
             <tr>
               <td style="padding: 6px 0; font-size: 13px; color: #94a3b8;">Interview Format</td>
@@ -282,9 +292,9 @@ export function buildStudentScheduleCredentialsEmail(data: StudentScheduleCreden
       </p>
     </div>
 
-    <p style="font-size: 16px; color: #f1f5f9; margin: 0 0 8px 0;">Dear <strong>${data.studentName}</strong>,</p>
+    <p style="font-size: 16px; color: #f1f5f9; margin: 0 0 8px 0;">Dear <strong>${studentName}</strong>,</p>
     <p style="font-size: 14px; color: #94a3b8; line-height: 1.6; margin: 0 0 24px 0;">
-      As part of <strong>CONLOQUIUM '26</strong> (One-Week Campus Placement Preparation Drive), your AI mock interview session is scheduled for <strong>${data.scheduledDate}</strong>. Below are your portal access credentials and specific time slot details:
+      As part of <strong>CONLOQUIUM '26</strong> (One-Week Campus Placement Preparation Drive), your AI mock interview session is scheduled for <strong>${scheduledDate}</strong>. Below are your portal access credentials and specific time slot details:
     </p>
 
     <!-- Credentials Box -->
@@ -328,23 +338,23 @@ export function buildStudentScheduleCredentialsEmail(data: StudentScheduleCreden
             </tr>
             <tr>
               <td style="padding: 6px 0; font-size: 13px; color: #94a3b8;">Candidate Name</td>
-              <td style="padding: 6px 0; font-size: 14px; color: #f1f5f9; font-weight: 600;">${data.studentName} (${capsRoll})</td>
+              <td style="padding: 6px 0; font-size: 14px; color: #f1f5f9; font-weight: 600;">${studentName} (${capsRoll})</td>
             </tr>
             <tr>
               <td style="padding: 6px 0; font-size: 13px; color: #94a3b8;">Department</td>
-              <td style="padding: 6px 0; font-size: 14px; color: #f1f5f9; font-weight: 600;">${data.department}</td>
+              <td style="padding: 6px 0; font-size: 14px; color: #f1f5f9; font-weight: 600;">${department}</td>
             </tr>
             <tr>
               <td style="padding: 6px 0; font-size: 13px; color: #94a3b8;">Scheduled Date</td>
-              <td style="padding: 6px 0; font-size: 15px; color: #818cf8; font-weight: 800;">${data.scheduledDate}</td>
+              <td style="padding: 6px 0; font-size: 15px; color: #818cf8; font-weight: 800;">${scheduledDate}</td>
             </tr>
             <tr>
               <td style="padding: 6px 0; font-size: 13px; color: #94a3b8;">Scheduled Time</td>
-              <td style="padding: 6px 0; font-size: 15px; color: #818cf8; font-weight: 800;">${data.scheduledTime}</td>
+              <td style="padding: 6px 0; font-size: 15px; color: #818cf8; font-weight: 800;">${scheduledTime}</td>
             </tr>
             <tr>
               <td style="padding: 6px 0; font-size: 13px; color: #94a3b8;">Interview Format</td>
-              <td style="padding: 6px 0; font-size: 14px; color: #f1f5f9; font-weight: 600;">${data.interviewFormat || 'Technical, HR & Communication'}</td>
+              <td style="padding: 6px 0; font-size: 14px; color: #f1f5f9; font-weight: 600;">${interviewFormat}</td>
             </tr>
             <tr>
               <td style="padding: 6px 0; font-size: 13px; color: #94a3b8;">Total Questions</td>
@@ -360,7 +370,7 @@ export function buildStudentScheduleCredentialsEmail(data: StudentScheduleCreden
       <p style="margin: 0 0 8px 0; font-size: 13px; font-weight: 700; color: #38bdf8;">📌 Instructions for Candidates:</p>
       <ul style="margin: 0; padding: 0 0 0 16px; font-size: 13px; color: #94a3b8; line-height: 1.8;">
         <li>Log in to <a href="${PLATFORM_URL}" style="color: #818cf8; text-decoration: none; font-weight: 600;">${PLATFORM_URL}</a> using your UPPERCASE Roll Number for both Username & Password.</li>
-        <li>Join the session 5 minutes prior to your scheduled time slot (${data.scheduledTime}).</li>
+        <li>Join the session 5 minutes prior to your scheduled time slot (${scheduledTime}).</li>
         <li>Ensure you test your microphone and camera before starting the interview.</li>
         <li>Use Google Chrome browser for optimal voice recognition performance.</li>
       </ul>
@@ -395,9 +405,9 @@ export function buildFinalCallScheduleEmail(data: StudentScheduleCredentialsEmai
       </p>
     </div>
 
-    <p style="font-size: 16px; color: #f1f5f9; margin: 0 0 8px 0;">Dear <strong>${data.studentName}</strong>,</p>
+    <p style="font-size: 16px; color: #f1f5f9; margin: 0 0 8px 0;">Dear <strong>${studentName}</strong>,</p>
     <p style="font-size: 14px; color: #94a3b8; line-height: 1.6; margin: 0 0 24px 0;">
-      As part of <strong>CONLOQUIUM '26</strong> (Campus Placement Preparation Drive), you have been re-allotted a <strong>Final Call</strong> mock interview slot for <strong>${data.scheduledDate}</strong>. If you missed or could not complete your previous session, please ensure you log in on time:
+      As part of <strong>CONLOQUIUM '26</strong> (Campus Placement Preparation Drive), you have been re-allotted a <strong>Final Call</strong> mock interview slot for <strong>${scheduledDate}</strong>. If you missed or could not complete your previous session, please ensure you log in on time:
     </p>
 
     <!-- Credentials Box -->
@@ -437,23 +447,23 @@ export function buildFinalCallScheduleEmail(data: StudentScheduleCredentialsEmai
           <table role="presentation" width="100%" cellpadding="0" cellspacing="0">
             <tr>
               <td style="padding: 6px 0; font-size: 13px; color: #94a3b8; width: 140px;">Candidate Name</td>
-              <td style="padding: 6px 0; font-size: 14px; color: #f1f5f9; font-weight: 600;">${data.studentName} (${capsRoll})</td>
+              <td style="padding: 6px 0; font-size: 14px; color: #f1f5f9; font-weight: 600;">${studentName} (${capsRoll})</td>
             </tr>
             <tr>
               <td style="padding: 6px 0; font-size: 13px; color: #94a3b8;">Department</td>
-              <td style="padding: 6px 0; font-size: 14px; color: #f1f5f9; font-weight: 600;">${data.department}</td>
+              <td style="padding: 6px 0; font-size: 14px; color: #f1f5f9; font-weight: 600;">${department}</td>
             </tr>
             <tr>
               <td style="padding: 6px 0; font-size: 13px; color: #94a3b8;">Scheduled Date</td>
-              <td style="padding: 6px 0; font-size: 15px; color: #f87171; font-weight: 800;">${data.scheduledDate}</td>
+              <td style="padding: 6px 0; font-size: 15px; color: #f87171; font-weight: 800;">${scheduledDate}</td>
             </tr>
             <tr>
               <td style="padding: 6px 0; font-size: 13px; color: #94a3b8;">Scheduled Time</td>
-              <td style="padding: 6px 0; font-size: 15px; color: #f87171; font-weight: 800;">${data.scheduledTime}</td>
+              <td style="padding: 6px 0; font-size: 15px; color: #f87171; font-weight: 800;">${scheduledTime}</td>
             </tr>
             <tr>
               <td style="padding: 6px 0; font-size: 13px; color: #94a3b8;">Interview Format</td>
-              <td style="padding: 6px 0; font-size: 14px; color: #f1f5f9; font-weight: 600;">${data.interviewFormat || 'Technical, HR & Communication'}</td>
+              <td style="padding: 6px 0; font-size: 14px; color: #f1f5f9; font-weight: 600;">${interviewFormat}</td>
             </tr>
             <tr>
               <td style="padding: 6px 0; font-size: 13px; color: #94a3b8;">Total Questions</td>
@@ -469,7 +479,7 @@ export function buildFinalCallScheduleEmail(data: StudentScheduleCredentialsEmai
       <p style="margin: 0 0 8px 0; font-size: 13px; font-weight: 700; color: #38bdf8;">📌 Mandatory Instructions for Candidates:</p>
       <ul style="margin: 0; padding: 0 0 0 16px; font-size: 13px; color: #94a3b8; line-height: 1.8;">
         <li>Log in to <a href="${PLATFORM_URL}" style="color: #818cf8; text-decoration: none; font-weight: 600;">${PLATFORM_URL}</a> using your UPPERCASE Roll Number for both Username & Password.</li>
-        <li>Join the session 5 minutes prior to your scheduled time slot (${data.scheduledTime}).</li>
+        <li>Join the session 5 minutes prior to your scheduled time slot (${scheduledTime}).</li>
         <li>Ensure you test your microphone and camera before starting the interview.</li>
         <li>Earphones or headsets are recommended for optimal voice recognition.</li>
         <li>Use Google Chrome browser on a laptop or desktop computer.</li>
@@ -511,7 +521,7 @@ export function buildAlumniInviteEmail(data: AlumniInviteEmailData): { subject: 
       </p>
     </div>
 
-    <p style="font-size: 16px; color: #f1f5f9; margin: 0 0 8px 0;">Dear <strong>${data.candidateName}</strong>,</p>
+    <p style="font-size: 16px; color: #f1f5f9; margin: 0 0 8px 0;">Dear <strong>${candidateName}</strong>,</p>
     <p style="font-size: 14px; color: #94a3b8; line-height: 1.7; margin: 0 0 24px 0;">
       Greetings from the <strong style="color: #a5b4fc;">Skillnox AI Training & Placement Cell</strong>! As a valued alumni and experienced professional, we are excited to invite you to our AI-powered interview assessment platform. This session is designed to evaluate and benchmark your professional skills through an immersive, voice-based AI interview experience.
     </p>
@@ -532,11 +542,11 @@ export function buildAlumniInviteEmail(data: AlumniInviteEmailData): { subject: 
             </tr>
             <tr>
               <td style="padding: 8px 0; font-size: 13px; color: #c7d2fe;">Username</td>
-              <td style="padding: 8px 0; font-size: 16px; color: #38bdf8; font-weight: 800; font-family: monospace;">${data.username}</td>
+              <td style="padding: 8px 0; font-size: 16px; color: #38bdf8; font-weight: 800; font-family: monospace;">${username}</td>
             </tr>
             <tr>
               <td style="padding: 8px 0; font-size: 13px; color: #c7d2fe;">Password</td>
-              <td style="padding: 8px 0; font-size: 16px; color: #38bdf8; font-weight: 800; font-family: monospace;">${data.password}</td>
+              <td style="padding: 8px 0; font-size: 16px; color: #38bdf8; font-weight: 800; font-family: monospace;">${password}</td>
             </tr>
           </table>
         </td>
@@ -553,19 +563,19 @@ export function buildAlumniInviteEmail(data: AlumniInviteEmailData): { subject: 
           <table role="presentation" width="100%" cellpadding="0" cellspacing="0">
             <tr>
               <td style="padding: 6px 0; font-size: 13px; color: #94a3b8; width: 150px;">Candidate</td>
-              <td style="padding: 6px 0; font-size: 14px; color: #f1f5f9; font-weight: 600;">${data.candidateName}</td>
+              <td style="padding: 6px 0; font-size: 14px; color: #f1f5f9; font-weight: 600;">${candidateName}</td>
             </tr>
             <tr>
               <td style="padding: 6px 0; font-size: 13px; color: #94a3b8;">Date</td>
-              <td style="padding: 6px 0; font-size: 15px; color: #818cf8; font-weight: 800;">${data.scheduledDate}</td>
+              <td style="padding: 6px 0; font-size: 15px; color: #818cf8; font-weight: 800;">${scheduledDate}</td>
             </tr>
             <tr>
               <td style="padding: 6px 0; font-size: 13px; color: #94a3b8;">Time</td>
-              <td style="padding: 6px 0; font-size: 15px; color: #818cf8; font-weight: 800;">${data.scheduledTime}</td>
+              <td style="padding: 6px 0; font-size: 15px; color: #818cf8; font-weight: 800;">${scheduledTime}</td>
             </tr>
             <tr>
               <td style="padding: 6px 0; font-size: 13px; color: #94a3b8;">Interview Format</td>
-              <td style="padding: 6px 0; font-size: 14px; color: #f1f5f9; font-weight: 600;">${data.interviewFormat}</td>
+              <td style="padding: 6px 0; font-size: 14px; color: #f1f5f9; font-weight: 600;">${interviewFormat}</td>
             </tr>
             <tr>
               <td style="padding: 6px 0; font-size: 13px; color: #94a3b8;">Total Questions</td>
@@ -573,7 +583,7 @@ export function buildAlumniInviteEmail(data: AlumniInviteEmailData): { subject: 
             </tr>
             <tr>
               <td style="padding: 6px 0; font-size: 13px; color: #94a3b8;">Difficulty Level</td>
-              <td style="padding: 6px 0; font-size: 14px; color: #fbbf24; font-weight: 700;">${data.difficulty}</td>
+              <td style="padding: 6px 0; font-size: 14px; color: #fbbf24; font-weight: 700;">${difficulty}</td>
             </tr>
           </table>
         </td>
@@ -612,7 +622,7 @@ export function buildAlumniInviteEmail(data: AlumniInviteEmailData): { subject: 
     </p>`;
 
   return {
-    subject: `[Skillnox AI] Alumni Interview Invitation — ${data.candidateName} | ${data.scheduledDate}`,
+    subject: `[Skillnox AI] Alumni Interview Invitation — ${candidateName} | ${scheduledDate}`,
     html: baseLayout('Alumni Interview Invitation - Skillnox AI', body),
   };
 }
@@ -642,7 +652,7 @@ export function buildResultsEmail(data: ResultsEmailData): { subject: string; ht
   const durationStr = data.duration ? `${Math.floor(data.duration / 60)}m ${data.duration % 60}s` : 'N/A';
 
   const body = `
-    <p style="font-size: 16px; color: #f1f5f9; margin: 0 0 6px 0;">Dear <strong>${data.studentName}</strong>,</p>
+    <p style="font-size: 16px; color: #f1f5f9; margin: 0 0 6px 0;">Dear <strong>${studentName}</strong>,</p>
     <p style="font-size: 14px; color: #94a3b8; line-height: 1.6; margin: 0 0 24px 0;">
       Your interview session has been evaluated by our AI assessment engine. Below is your comprehensive performance report with detailed scores and personalized feedback.
     </p>
@@ -675,15 +685,15 @@ export function buildResultsEmail(data: ResultsEmailData): { subject: string; ht
           <table role="presentation" width="100%" cellpadding="0" cellspacing="0">
             <tr>
               <td style="padding: 4px 0; font-size: 12px; color: #94a3b8;">Candidate</td>
-              <td style="padding: 4px 0; font-size: 13px; color: #f1f5f9; font-weight: 600; text-align: right;">${data.studentName} (${data.rollNumber})</td>
+              <td style="padding: 4px 0; font-size: 13px; color: #f1f5f9; font-weight: 600; text-align: right;">${studentName} (${rollNumber})</td>
             </tr>
             <tr>
               <td style="padding: 4px 0; font-size: 12px; color: #94a3b8;">Interview Type</td>
-              <td style="padding: 4px 0; font-size: 13px; color: #f1f5f9; font-weight: 600; text-align: right;">${data.interviewType.toUpperCase()}${data.company ? ' | ' + data.company : ''}</td>
+              <td style="padding: 4px 0; font-size: 13px; color: #f1f5f9; font-weight: 600; text-align: right;">${interviewType.toUpperCase()}${company ? ' | ' + data.company : ''}</td>
             </tr>
             <tr>
               <td style="padding: 4px 0; font-size: 12px; color: #94a3b8;">Difficulty</td>
-              <td style="padding: 4px 0; font-size: 13px; color: #f1f5f9; font-weight: 600; text-align: right;">${data.difficulty.toUpperCase()}</td>
+              <td style="padding: 4px 0; font-size: 13px; color: #f1f5f9; font-weight: 600; text-align: right;">${difficulty.toUpperCase()}</td>
             </tr>
             <tr>
               <td style="padding: 4px 0; font-size: 12px; color: #94a3b8;">Duration</td>
@@ -691,7 +701,7 @@ export function buildResultsEmail(data: ResultsEmailData): { subject: string; ht
             </tr>
             <tr>
               <td style="padding: 4px 0; font-size: 12px; color: #94a3b8;">Completed</td>
-              <td style="padding: 4px 0; font-size: 13px; color: #f1f5f9; font-weight: 600; text-align: right;">${data.completedAt}</td>
+              <td style="padding: 4px 0; font-size: 13px; color: #f1f5f9; font-weight: 600; text-align: right;">${completedAt}</td>
             </tr>
           </table>
         </td>
@@ -703,7 +713,7 @@ export function buildResultsEmail(data: ResultsEmailData): { subject: string; ht
       <tr>
         <td style="padding: 20px 24px;">
           <p style="margin: 0 0 10px 0; font-size: 13px; font-weight: 700; color: #818cf8; text-transform: uppercase; letter-spacing: 0.5px;">AI Feedback Summary</p>
-          <p style="margin: 0; font-size: 14px; color: #cbd5e1; line-height: 1.7;">${data.feedback || 'Great effort! Continue practicing to improve your scores across all dimensions.'}</p>
+          <p style="margin: 0; font-size: 14px; color: #cbd5e1; line-height: 1.7;">${feedback}</p>
         </td>
       </tr>
     </table>
@@ -715,7 +725,7 @@ export function buildResultsEmail(data: ResultsEmailData): { subject: string; ht
         <td style="padding: 16px 24px;">
           <p style="margin: 0 0 8px 0; font-size: 13px; font-weight: 700; color: #fbbf24;">Areas for Improvement</p>
           <ul style="margin: 0; padding: 0 0 0 16px; font-size: 13px; color: #fde68a; line-height: 1.8;">
-            ${data.improvements.map(i => '<li>' + i + '</li>').join('\n            ')}
+            ${safeImprovements.map(i => '<li>' + i + '</li>').join('\n            ')}
           </ul>
         </td>
       </tr>
@@ -725,7 +735,7 @@ export function buildResultsEmail(data: ResultsEmailData): { subject: string; ht
     <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="margin-bottom: 24px;">
       <tr>
         <td align="center" style="padding: 16px 0;">
-          <a href="${PLATFORM_URL}/interview/${data.interviewId}/results" style="display: inline-block; padding: 14px 36px; background: linear-gradient(135deg, #6366f1, #4f46e5); color: #ffffff; font-size: 14px; font-weight: 700; text-decoration: none; border-radius: 10px; letter-spacing: 0.3px;">
+          <a href="${PLATFORM_URL}/interview/${safeInterviewId}/results" style="display: inline-block; padding: 14px 36px; background: linear-gradient(135deg, #6366f1, #4f46e5); color: #ffffff; font-size: 14px; font-weight: 700; text-decoration: none; border-radius: 10px; letter-spacing: 0.3px;">
             View Full Detailed Report
           </a>
         </td>
@@ -738,7 +748,7 @@ export function buildResultsEmail(data: ResultsEmailData): { subject: string; ht
     </p>`;
 
   return {
-    subject: `[Skillnox AI] Interview Results - ${grade} (${Math.round(data.overallScore)}%) | ${data.studentName}`,
+    subject: `[Skillnox AI] Interview Results - ${grade} (${Math.round(data.overallScore)}%) | ${studentName}`,
     html: baseLayout('Interview Results - Skillnox AI', body),
   };
 }
@@ -754,7 +764,7 @@ export interface AccountCreatedEmailData {
 
 export function buildAccountCreatedEmail(data: AccountCreatedEmailData): { subject: string; html: string } {
   const body = `
-    <p style="font-size: 16px; color: #f1f5f9; margin: 0 0 6px 0;">Dear <strong>${data.studentName}</strong>,</p>
+    <p style="font-size: 16px; color: #f1f5f9; margin: 0 0 6px 0;">Dear <strong>${studentName}</strong>,</p>
     <p style="font-size: 14px; color: #94a3b8; line-height: 1.6; margin: 0 0 24px 0;">
       Welcome to <strong>Skillnox AI</strong> — the AI-powered placement simulation and skill assessment platform. Your candidate account has been successfully created by the placement cell.
     </p>
@@ -765,23 +775,23 @@ export function buildAccountCreatedEmail(data: AccountCreatedEmailData): { subje
       <table role="presentation" width="100%" cellpadding="0" cellspacing="0">
         <tr>
           <td style="padding: 8px 0; font-size: 13px; color: #94a3b8; width: 140px;">Candidate Name</td>
-          <td style="padding: 8px 0; font-size: 14px; color: #f8fafc; font-weight: 600;">${data.studentName}</td>
+          <td style="padding: 8px 0; font-size: 14px; color: #f8fafc; font-weight: 600;">${studentName}</td>
         </tr>
         <tr>
           <td style="padding: 8px 0; font-size: 13px; color: #94a3b8;">Roll Number</td>
-          <td style="padding: 8px 0; font-size: 14px; color: #818cf8; font-weight: 700;">${data.rollNumber}</td>
+          <td style="padding: 8px 0; font-size: 14px; color: #818cf8; font-weight: 700;">${rollNumber}</td>
         </tr>
         <tr>
           <td style="padding: 8px 0; font-size: 13px; color: #94a3b8;">Department / Branch</td>
-          <td style="padding: 8px 0; font-size: 14px; color: #f8fafc; font-weight: 600;">${data.department}</td>
+          <td style="padding: 8px 0; font-size: 14px; color: #f8fafc; font-weight: 600;">${department}</td>
         </tr>
         <tr>
           <td style="padding: 8px 0; font-size: 13px; color: #94a3b8;">Registered Email</td>
-          <td style="padding: 8px 0; font-size: 14px; color: #f8fafc; font-weight: 600;">${data.email}</td>
+          <td style="padding: 8px 0; font-size: 14px; color: #f8fafc; font-weight: 600;">${email}</td>
         </tr>
         <tr>
           <td style="padding: 8px 0; font-size: 13px; color: #94a3b8;">Login Password</td>
-          <td style="padding: 8px 0; font-size: 14px; color: #10b981; font-weight: 700; font-family: monospace;">${data.password}</td>
+          <td style="padding: 8px 0; font-size: 14px; color: #10b981; font-weight: 700; font-family: monospace;">${password}</td>
         </tr>
       </table>
     </div>
@@ -816,7 +826,7 @@ export function buildAccountCreatedEmail(data: AccountCreatedEmailData): { subje
     </p>`;
 
   return {
-    subject: `[Skillnox AI] Your Account Created - Login Credentials for ${data.studentName} (${data.rollNumber})`,
+    subject: `[Skillnox AI] Your Account Created - Login Credentials for ${studentName} (${rollNumber})`,
     html: baseLayout('Account Created - Skillnox AI', body),
   };
 }
@@ -835,7 +845,7 @@ export interface AccountAndScheduleEmailData {
 
 export function buildAccountAndInterviewScheduleEmail(data: AccountAndScheduleEmailData): { subject: string; html: string } {
   const body = `
-    <p style="font-size: 16px; color: #f1f5f9; margin: 0 0 6px 0;">Dear <strong>${data.studentName}</strong>,</p>
+    <p style="font-size: 16px; color: #f1f5f9; margin: 0 0 6px 0;">Dear <strong>${studentName}</strong>,</p>
     <p style="font-size: 14px; color: #94a3b8; line-height: 1.6; margin: 0 0 24px 0;">
       Welcome to <strong>Skillnox AI</strong> — an AI-driven Placement Assessment Subsystem powered by <strong>Kitaghire</strong>. Your student candidate portal account has been provisioned, and your upcoming placement mock interview session has been officially scheduled.
     </p>
@@ -847,23 +857,23 @@ export function buildAccountAndInterviewScheduleEmail(data: AccountAndScheduleEm
       <table role="presentation" width="100%" cellpadding="0" cellspacing="0">
         <tr>
           <td style="padding: 6px 0; font-size: 13px; color: #94a3b8; width: 140px;">Candidate Name</td>
-          <td style="padding: 6px 0; font-size: 14px; color: #f8fafc; font-weight: 600;">${data.studentName}</td>
+          <td style="padding: 6px 0; font-size: 14px; color: #f8fafc; font-weight: 600;">${studentName}</td>
         </tr>
         <tr>
           <td style="padding: 6px 0; font-size: 13px; color: #94a3b8;">Roll Number (User ID)</td>
-          <td style="padding: 6px 0; font-size: 14px; color: #818cf8; font-weight: 700;">${data.rollNumber}</td>
+          <td style="padding: 6px 0; font-size: 14px; color: #818cf8; font-weight: 700;">${rollNumber}</td>
         </tr>
         <tr>
           <td style="padding: 6px 0; font-size: 13px; color: #94a3b8;">Department / Branch</td>
-          <td style="padding: 6px 0; font-size: 14px; color: #f8fafc; font-weight: 600;">${data.department}</td>
+          <td style="padding: 6px 0; font-size: 14px; color: #f8fafc; font-weight: 600;">${department}</td>
         </tr>
         <tr>
           <td style="padding: 6px 0; font-size: 13px; color: #94a3b8;">Registered Email</td>
-          <td style="padding: 6px 0; font-size: 14px; color: #f8fafc; font-weight: 600;">${data.email}</td>
+          <td style="padding: 6px 0; font-size: 14px; color: #f8fafc; font-weight: 600;">${email}</td>
         </tr>
         <tr>
           <td style="padding: 6px 0; font-size: 13px; color: #94a3b8;">Default Password</td>
-          <td style="padding: 6px 0; font-size: 14px; color: #10b981; font-weight: 700; font-family: monospace;">${data.password}</td>
+          <td style="padding: 6px 0; font-size: 14px; color: #10b981; font-weight: 700; font-family: monospace;">${password}</td>
         </tr>
       </table>
     </div>
@@ -875,11 +885,11 @@ export function buildAccountAndInterviewScheduleEmail(data: AccountAndScheduleEm
       <table role="presentation" width="100%" cellpadding="0" cellspacing="0">
         <tr>
           <td style="padding: 6px 0; font-size: 13px; color: #94a3b8; width: 140px;">Scheduled Date</td>
-          <td style="padding: 6px 0; font-size: 14px; color: #fbbf24; font-weight: 700;">${data.slotDateDisplay}</td>
+          <td style="padding: 6px 0; font-size: 14px; color: #fbbf24; font-weight: 700;">${slotDateDisplay}</td>
         </tr>
         <tr>
           <td style="padding: 6px 0; font-size: 13px; color: #94a3b8;">20-Min Slot Window</td>
-          <td style="padding: 6px 0; font-size: 14px; color: #34d399; font-weight: 700;">${data.slotTimeDisplay}</td>
+          <td style="padding: 6px 0; font-size: 14px; color: #34d399; font-weight: 700;">${slotTimeDisplay}</td>
         </tr>
         <tr>
           <td style="padding: 6px 0; font-size: 13px; color: #94a3b8;">Assessment Topics</td>
@@ -898,9 +908,9 @@ export function buildAccountAndInterviewScheduleEmail(data: AccountAndScheduleEm
         <td style="padding: 20px; background: rgba(99, 102, 241, 0.08); border-radius: 12px; border: 1px solid rgba(99, 102, 241, 0.2);">
           <p style="margin: 0 0 10px 0; font-size: 13px; font-weight: 700; color: #a5b4fc;">📌 Instructions for Joining Your Session:</p>
           <ol style="margin: 0; padding: 0 0 0 18px; font-size: 13px; color: #cbd5e1; line-height: 1.8;">
-            <li>Access the portal domain: <a href="${data.portalUrl}" style="color: #818cf8; font-weight: 700;">${data.portalUrl}</a></li>
-            <li>Log in using your <strong>Roll Number (${data.rollNumber})</strong> or <strong>Email</strong> and password (<code>${data.password}</code>).</li>
-            <li>Join the online <strong>Waiting Room</strong> 5 minutes prior to your assigned slot time (<strong>${data.slotTimeDisplay}</strong>).</li>
+            <li>Access the portal domain: <a href="${portalUrl}" style="color: #818cf8; font-weight: 700;">${portalUrl}</a></li>
+            <li>Log in using your <strong>Roll Number (${rollNumber})</strong> or <strong>Email</strong> and password (<code>${password}</code>).</li>
+            <li>Join the online <strong>Waiting Room</strong> 5 minutes prior to your assigned slot time (<strong>${slotTimeDisplay}</strong>).</li>
             <li>Ensure your camera and microphone permissions are enabled on your web browser.</li>
             <li>Upon finishing your session, your detailed evaluation report copy will be automatically emailed to you.</li>
           </ol>
@@ -912,7 +922,7 @@ export function buildAccountAndInterviewScheduleEmail(data: AccountAndScheduleEm
     <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="margin-bottom: 24px;">
       <tr>
         <td align="center" style="padding: 12px 0;">
-          <a href="${data.portalUrl}/login" style="display: inline-block; padding: 15px 38px; background: linear-gradient(135deg, #6366f1, #4f46e5); color: #ffffff; font-size: 14px; font-weight: 800; text-decoration: none; border-radius: 10px; letter-spacing: 0.5px; box-shadow: 0 4px 14px rgba(99, 102, 241, 0.4);">
+          <a href="${portalUrl}/login" style="display: inline-block; padding: 15px 38px; background: linear-gradient(135deg, #6366f1, #4f46e5); color: #ffffff; font-size: 14px; font-weight: 800; text-decoration: none; border-radius: 10px; letter-spacing: 0.5px; box-shadow: 0 4px 14px rgba(99, 102, 241, 0.4);">
             Access Skillnox AI Portal &rarr;
           </a>
         </td>
@@ -926,7 +936,7 @@ export function buildAccountAndInterviewScheduleEmail(data: AccountAndScheduleEm
     </p>`;
 
   return {
-    subject: `[Skillnox AI] Account Created & Interview Scheduled - ${data.studentName} (${data.rollNumber})`,
+    subject: `[Skillnox AI] Account Created & Interview Scheduled - ${studentName} (${rollNumber})`,
     html: baseLayout('Account Created & Interview Scheduled - Skillnox AI', body),
   };
 }

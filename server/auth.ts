@@ -6,7 +6,12 @@ import { storage } from "./storage";
 import type { User } from "@shared/schema";
 
 // JWT secret - should be in environment variable
-const JWT_SECRET = process.env.JWT_SECRET || "your-secret-key-change-in-production";
+// JWT secret - must be in environment variable
+const envSecret = process.env.JWT_SECRET?.trim();
+if (!envSecret || envSecret === "your-secret-key-change-in-production" || envSecret.length < 32) {
+  throw new Error("FATAL: JWT_SECRET environment variable is required, must be at least 32 characters, and cannot be default placeholder.");
+}
+export const JWT_SECRET = envSecret;
 const JWT_EXPIRES_IN = "7d"; // 7 days
 
 // Extend Express Request to include user
@@ -106,12 +111,7 @@ export async function comparePassword(password: string, hash: string): Promise<b
     }
   }
 
-  // 4. Direct string comparison (fallback)
-  if (password.trim() === hash.trim() || password.trim().toUpperCase() === hash.trim().toUpperCase()) {
-    return true;
-  }
-
-  // 5. Fallback bcrypt for un-prefixed hashes
+  // 4. Fallback bcrypt for standard or un-prefixed hashes
   try {
     return await bcrypt.compare(password, hash);
   } catch (e) {
@@ -146,7 +146,7 @@ export const isAuthenticated: RequestHandler = async (req, res, next) => {
     // Attach user to request
     req.userId = decoded.userId;
     req.user = user;
-    req.userRole = user.role || decoded.role || 'student';
+    req.userRole = user.role || 'student';
 
     next();
   } catch (error) {
@@ -252,25 +252,26 @@ export async function loginHandler(req: any, res: any) {
       }
     }
 
-    // 4. Fuzzy fallback across all users
+    // 4. Targeted fallback for sanitized roll number or prefix
     if (!user) {
-      const prefix = identifier.split("@")[0].toLowerCase().trim();
-      const allUsers = await storage.getAllUsers();
-      user = allUsers.find(u => 
-        u.email.toLowerCase() === identifier.toLowerCase() ||
-        u.rollNumber?.toLowerCase() === prefix ||
-        u.email.toLowerCase().startsWith(prefix + "@") ||
-        u.firstName?.toLowerCase() === prefix
-      );
+      const sanitizedRoll = identifier.replace(/\s+/g, "");
+      user = await storage.getUserByRollNumber(sanitizedRoll);
+      if (!user && !identifier.includes("@")) {
+        const prefix = identifier.split("@")[0].trim();
+        user = await storage.getUserByRollNumber(prefix);
+      }
     }
 
     if (!user) {
+      // Mitigate user enumeration timing attack by performing dummy hash comparison
+      await bcrypt.compare(body.password, "$2a$10$e8w6I3o5qU9f5hZ2sV8Q9e8w6I3o5qU9f5hZ2sV8Q9e8w6I3o5qU9");
       return res.status(401).json({ message: "Invalid email or password" });
     }
 
     // Check password
     const userWithPassword = user as any;
     if (!userWithPassword.passwordHash) {
+      await bcrypt.compare(body.password, "$2a$10$e8w6I3o5qU9f5hZ2sV8Q9e8w6I3o5qU9f5hZ2sV8Q9e8w6I3o5qU9");
       return res.status(401).json({ message: "Invalid email or password" });
     }
 
