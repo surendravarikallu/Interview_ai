@@ -53,6 +53,7 @@ export async function sendEmail(options: SendEmailOptions): Promise<boolean> {
             htmlContent: options.html,
             textContent: options.text || options.subject,
           }),
+          signal: AbortSignal.timeout(10000),
         });
 
         if (response.ok) {
@@ -66,7 +67,12 @@ export async function sendEmail(options: SendEmailOptions): Promise<boolean> {
         const errorText = await response.text();
         console.warn(`[WARN] Brevo API Key #${selectedKeyIndex + 1} (${keySnippet}) returned HTTP ${response.status}: ${errorText}`);
 
-        // If quota exceeded (402) or rate limit (429) or other issue, try the next key
+        // Do not retry non-retryable payload errors across keys or SMTP
+        if (response.status === 400 || response.status === 422) {
+          return false;
+        }
+
+        // If quota exceeded (402) or rate limit (429) or auth/server error, try the next key
         if (attempt < totalKeys - 1) {
           console.log(`[Brevo Failover] Switching to next available Brevo API key...`);
         }
@@ -81,16 +87,16 @@ export async function sendEmail(options: SendEmailOptions): Promise<boolean> {
   }
 
   // Method 2: Nodemailer SMTP Fallback
-  if (smtpHost && smtpUser) {
-    const primaryKey = apiKeys[0] || process.env.BREVO_API_KEY || '';
+  const smtpPass = process.env.SMTP_PASS || process.env.SMTP_PASSWORD || '';
+  if (smtpHost && smtpUser && smtpPass) {
     try {
       const dynamicTransporter = nodemailer.createTransport({
         host: smtpHost,
         port: smtpPort,
-        secure: false,
+        secure: smtpPort === 465,
         auth: {
           user: smtpUser,
-          pass: primaryKey,
+          pass: smtpPass,
         },
       });
 

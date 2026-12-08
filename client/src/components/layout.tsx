@@ -48,6 +48,7 @@ const studentNavItems = [
   { title: "Dashboard", path: "/", icon: LayoutDashboard },
   { title: "Interviews", path: "/interviews", icon: Brain },
   { title: "Resume & JD", path: "/resume", icon: FileText },
+  { title: "Career-Ops", path: "/career-ops", icon: Briefcase },
   { title: "Personality", path: "/personality", icon: User },
   { title: "Placement", path: "/placement", icon: Target },
 ];
@@ -94,15 +95,15 @@ export default function Layout({ children }: LayoutProps) {
         <Sidebar collapsible="icon" className="border-r border-border/80 bg-sidebar/90 backdrop-blur-xl transition-all duration-300">
           <SidebarHeader className="h-16 flex items-center justify-between px-4 group-data-[collapsible=icon]:px-0 border-b border-border/40">
             <Link href="/" className="flex items-center gap-3 cursor-pointer group">
-              <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-indigo-500 via-indigo-600 to-blue-700 flex items-center justify-center text-white font-black text-sm shadow-lg shadow-indigo-500/25 group-hover:scale-105 transition-all shrink-0">
+              <div className="w-9 h-9 rounded-lg bg-primary flex items-center justify-center text-primary-foreground font-bold text-sm shadow-sm group-hover:bg-primary/90 transition-colors duration-200 shrink-0">
                 S
               </div>
               <div className="flex flex-col group-data-[collapsible=icon]:hidden">
                 <div className="flex items-center gap-1.5">
                   <span className="font-heading text-base font-extrabold tracking-tight text-foreground whitespace-nowrap">Skillnox</span>
-                  <span className="text-[10px] font-mono font-bold uppercase tracking-wider text-cyan-400">AI</span>
+                  <span className="text-[10px] font-mono font-bold uppercase tracking-wider text-primary">AI</span>
                 </div>
-                <span className="text-[9px] font-mono text-muted-foreground/80 tracking-wide">Campus Placement OS</span>
+                <span className="text-[9px] font-mono text-muted-foreground/85 tracking-wide">Campus Placement OS</span>
               </div>
             </Link>
           </SidebarHeader>
@@ -147,17 +148,17 @@ export default function Layout({ children }: LayoutProps) {
                 <SidebarGroupContent>
                   <SidebarMenu>
                     <SidebarMenuItem>
-                      <SidebarMenuButton asChild className="h-11 px-3.5 rounded-xl hover:bg-primary/10 border border-transparent hover:border-primary/20 group group-data-[collapsible=icon]:justify-center group-data-[collapsible=icon]:px-0" data-testid="nav-start-interview">
+                      <SidebarMenuButton asChild className="h-10 px-3.5 rounded-lg hover:bg-primary/10 border border-transparent hover:border-primary/20 group group-data-[collapsible=icon]:justify-center group-data-[collapsible=icon]:px-0 transition-colors duration-150" data-testid="nav-start-interview">
                         <Link href="/interview/start" className="flex items-center gap-3 w-full group-data-[collapsible=icon]:justify-center">
-                          <Brain className="w-4 h-4 text-indigo-500 group-hover:scale-110 transition-transform shrink-0" />
+                          <Brain className="w-4 h-4 text-primary shrink-0" />
                           <span className="font-semibold text-xs group-data-[collapsible=icon]:hidden">Live Socratic Mock</span>
                         </Link>
                       </SidebarMenuButton>
                     </SidebarMenuItem>
                     <SidebarMenuItem>
-                      <SidebarMenuButton asChild className="h-11 px-3.5 rounded-xl hover:bg-cyan-500/10 border border-transparent hover:border-cyan-500/20 group group-data-[collapsible=icon]:justify-center group-data-[collapsible=icon]:px-0" data-testid="nav-company-sim">
+                      <SidebarMenuButton asChild className="h-10 px-3.5 rounded-lg hover:bg-emerald-500/10 border border-transparent hover:border-emerald-500/20 group group-data-[collapsible=icon]:justify-center group-data-[collapsible=icon]:px-0 transition-colors duration-150" data-testid="nav-company-sim">
                         <Link href="/interview/start?type=company" className="flex items-center gap-3 w-full group-data-[collapsible=icon]:justify-center">
-                          <Briefcase className="w-4 h-4 text-cyan-400 group-hover:scale-110 transition-transform shrink-0" />
+                          <Briefcase className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
                           <span className="font-semibold text-xs group-data-[collapsible=icon]:hidden">Company Track Sim</span>
                         </Link>
                       </SidebarMenuButton>
@@ -182,7 +183,7 @@ export default function Layout({ children }: LayoutProps) {
                     <span className="text-xs font-bold truncate max-w-[120px]">
                       {user?.firstName || user?.email?.split('@')[0] || 'User'}
                     </span>
-                    <span className="text-[9px] font-mono text-cyan-500 uppercase font-black tracking-wider">
+                    <span className="text-[9px] font-mono text-primary uppercase font-bold tracking-wider">
                       {user?.role}
                     </span>
                   </div>
@@ -221,25 +222,22 @@ export default function Layout({ children }: LayoutProps) {
           </SidebarFooter>
         </Sidebar>
 
-        <SidebarInset className="flex flex-col flex-1 h-screen max-h-screen overflow-hidden relative transition-all duration-300">
-          {/* Subtle Ambient Radial Lighting */}
-          <div className="absolute top-0 right-0 w-[500px] h-[500px] bg-indigo-500/5 blur-[140px] rounded-full -translate-y-1/2 translate-x-1/2 pointer-events-none opacity-0 dark:opacity-100" />
-          
-          <header className="flex items-center justify-between h-16 px-6 border-b border-border/80 bg-background/80 backdrop-blur-xl shrink-0 z-10">
+        <SidebarInset className="flex flex-col flex-1 h-screen max-h-screen overflow-hidden relative transition-colors duration-200">
+          <header className="flex items-center justify-between h-16 px-6 border-b border-border/80 bg-background/95 backdrop-blur-md shrink-0 z-10">
             <div className="flex items-center gap-4">
               <SidebarTrigger className="hover:bg-accent rounded-lg" data-testid="button-sidebar-toggle" />
               <div className="h-4 w-[1px] bg-border hidden md:block" />
               <div className="hidden md:flex items-center gap-2">
                 <span className="text-xs font-mono text-muted-foreground uppercase tracking-wider">VIEW /</span>
-                <span className="text-xs font-heading font-extrabold text-foreground uppercase tracking-wider">{getBreadcrumbLabel(location)}</span>
+                <span className="text-xs font-heading font-bold text-foreground uppercase tracking-wider">{getBreadcrumbLabel(location)}</span>
               </div>
             </div>
 
             {/* Live Campus Telemetry Pill */}
-            <div className="hidden lg:flex items-center gap-2 px-3 py-1 rounded-full bg-slate-900/60 dark:bg-slate-950/80 border border-slate-800 text-[11px] font-mono text-slate-300 backdrop-blur-md">
-              <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
-              <span className="text-cyan-400 font-bold">Groq LPU 78ms</span>
-              <span className="text-slate-600">|</span>
+            <div className="hidden lg:flex items-center gap-2 px-3 py-1 rounded-full bg-muted/80 border border-border text-[11px] font-mono text-muted-foreground">
+              <span className="w-2 h-2 rounded-full bg-emerald-500" />
+              <span className="text-foreground font-semibold">AI Voice Engine Active</span>
+              <span className="text-border">|</span>
               <span>{isAdmin ? "Campus Drive Telemetry Active" : "T&P Student Readiness Online"}</span>
             </div>
 
@@ -247,7 +245,7 @@ export default function Layout({ children }: LayoutProps) {
               <ThemeToggle />
               {isAdmin && (
                 <Link href="/">
-                  <Button variant="outline" size="sm" className="rounded-full border-border hover:bg-accent text-xs font-mono uppercase tracking-wider font-bold" data-testid="button-switch-student">
+                  <Button variant="outline" size="sm" className="rounded-lg border-border hover:bg-accent text-xs font-mono uppercase tracking-wider font-semibold" data-testid="button-switch-student">
                     Student View
                   </Button>
                 </Link>
@@ -257,9 +255,9 @@ export default function Layout({ children }: LayoutProps) {
           <div className="flex-1 overflow-y-auto min-h-0">
             <motion.div
               key={location}
-              initial={{ opacity: 0, y: 8 }}
+              initial={{ opacity: 0, y: 6 }}
               animate={{ opacity: 1, y: 0 }}
-              transition={{ duration: 0.3, ease: [0.2, 0.8, 0.2, 1] }}
+              transition={{ duration: 0.2, ease: [0.16, 1, 0.3, 1] }}
               className="p-6 md:p-8"
             >
               {children}

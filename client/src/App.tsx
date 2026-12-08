@@ -33,6 +33,7 @@ const InterviewRoom = lazyWithRetry(() => import("@/pages/interview-room"));
 const InterviewResults = lazyWithRetry(() => import("@/pages/interview-results"));
 const Interviews = lazyWithRetry(() => import("@/pages/interviews"));
 const ResumePage = lazyWithRetry(() => import("@/pages/resume"));
+const CareerOpsPage = lazyWithRetry(() => import("@/pages/career-ops"));
 const PersonalityPage = lazyWithRetry(() => import("@/pages/personality"));
 const PlacementPage = lazyWithRetry(() => import("@/pages/placement"));
 const AdminPage = lazyWithRetry(() => import("@/pages/admin"));
@@ -43,6 +44,7 @@ const Settings = lazyWithRetry(() => import("@/pages/settings"));
 const AdminScheduler = lazyWithRetry(() => import("@/pages/admin-scheduler"));
 const AdminAnalyticsPage = lazyWithRetry(() => import("@/pages/admin-analytics"));
 const SharedReport = lazyWithRetry(() => import("@/pages/shared-report"));
+const PrivacyPage = lazyWithRetry(() => import("@/pages/privacy"));
 
 // Loading fallback component
 function PageLoader() {
@@ -61,6 +63,14 @@ function RoleBasedDashboard() {
   return <Dashboard />;
 }
 
+function AdminGuard({ component: Component }: { component: React.ComponentType }) {
+  const { user } = useAuth();
+  if (user?.role !== "admin") {
+    return <NotFound />;
+  }
+  return <Component />;
+}
+
 function AuthenticatedRoutes() {
   return (
     <Layout>
@@ -74,13 +84,14 @@ function AuthenticatedRoutes() {
           <Route path="/interview/:id/results" component={InterviewResults} />
           <Route path="/interview/:id" component={InterviewResults} />
           <Route path="/resume" component={ResumePage} />
+          <Route path="/career-ops" component={CareerOpsPage} />
           <Route path="/personality" component={PersonalityPage} />
           <Route path="/placement" component={PlacementPage} />
-          <Route path="/admin" component={AdminPage} />
-          <Route path="/admin/students" component={AdminStudentsPage} />
-          <Route path="/admin/assign" component={AdminAssignPage} />
-          <Route path="/admin/scheduler" component={AdminScheduler} />
-          <Route path="/admin/analytics" component={AdminAnalyticsPage} />
+          <Route path="/admin">{() => <AdminGuard component={AdminPage} />}</Route>
+          <Route path="/admin/students">{() => <AdminGuard component={AdminStudentsPage} />}</Route>
+          <Route path="/admin/assign">{() => <AdminGuard component={AdminAssignPage} />}</Route>
+          <Route path="/admin/scheduler">{() => <AdminGuard component={AdminScheduler} />}</Route>
+          <Route path="/admin/analytics">{() => <AdminGuard component={AdminAnalyticsPage} />}</Route>
           <Route path="/ai-status" component={AIStatusPage} />
           <Route path="/settings" component={Settings} />
           <Route component={NotFound} />
@@ -105,23 +116,27 @@ function Router() {
   }
 
   return (
-    <Switch>
-      {!isAuthenticated ? (
-        <>
-          <Route path="/landing" component={Landing} />
-          <Route path="/" component={Landing} />
-          <Route path="/login" component={Login} />
-          <Route path="/shared/report/:shareToken" component={SharedReport} />
-        </>
-      ) : (
-        <>
-          <Route path="/landing" component={Landing} />
-          <Route path="/shared/report/:shareToken" component={SharedReport} />
-          <Route path="/*?" component={AuthenticatedRoutes} />
-        </>
-      )}
-      <Route component={NotFound} />
-    </Switch>
+    <Suspense fallback={<PageLoader />}>
+      <Switch>
+        {!isAuthenticated ? (
+          <>
+            <Route path="/landing" component={Landing} />
+            <Route path="/" component={Landing} />
+            <Route path="/login" component={Login} />
+            <Route path="/privacy" component={PrivacyPage} />
+            <Route path="/shared/report/:shareToken" component={SharedReport} />
+          </>
+        ) : (
+          <>
+            <Route path="/landing" component={Landing} />
+            <Route path="/privacy" component={PrivacyPage} />
+            <Route path="/shared/report/:shareToken" component={SharedReport} />
+            <Route path="/*?" component={AuthenticatedRoutes} />
+          </>
+        )}
+        <Route component={NotFound} />
+      </Switch>
+    </Suspense>
   );
 }
 

@@ -82,21 +82,21 @@ export default function AdminAssignPage() {
     <div className="space-y-8 max-w-[1600px] mx-auto pb-20">
       <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-6 mb-2">
         <div>
-          <h1 className="text-5xl font-black tracking-tight mb-3 bg-gradient-to-r from-foreground to-foreground/70 bg-clip-text text-transparent">
+          <h1 className="text-4xl font-bold tracking-tight mb-2 text-foreground">
             Assign Interview
           </h1>
-          <p className="text-muted-foreground text-lg max-w-2xl">
+          <p className="text-muted-foreground text-base max-w-2xl">
             Configure custom interview workflows tailored to individual student needs and target placement goals.
           </p>
         </div>
-        <div className="flex items-center gap-3 bg-muted/30 p-1.5 rounded-2xl border border-border/50">
-          <div className="px-4 py-2 text-center border-r border-border/50">
-            <p className="text-[10px] uppercase font-black tracking-widest text-muted-foreground mb-1">Students</p>
-            <p className="text-2xl font-black leading-none">{students?.length || 0}</p>
+        <div className="flex items-center gap-3 bg-muted/40 p-1.5 rounded-2xl border border-border/60 tabular-nums">
+          <div className="px-4 py-2 text-center border-r border-border/60">
+            <p className="text-[10px] uppercase font-bold tracking-widest text-muted-foreground mb-1">Students</p>
+            <p className="text-2xl font-bold leading-none">{students?.length || 0}</p>
           </div>
           <div className="px-4 py-2 text-center">
-            <p className="text-[10px] uppercase font-black tracking-widest text-muted-foreground mb-1">Interview Types</p>
-            <p className="text-2xl font-black leading-none">7</p>
+            <p className="text-[10px] uppercase font-bold tracking-widest text-muted-foreground mb-1">Interview Types</p>
+            <p className="text-2xl font-bold leading-none">7</p>
           </div>
         </div>
       </div>

@@ -20,11 +20,15 @@ interface UseVoiceToTextReturn {
   testMicrophone: () => Promise<boolean>;
   getRecordedAudio: () => Promise<Blob | null>;
   setExternalStream: (stream: MediaStream | null) => void;
+  audioLevel: number;
+  isUserSpeaking: boolean;
 }
 
 export function useVoiceToText(): UseVoiceToTextReturn {
   const [transcript, setTranscriptState] = useState("");
   const [isListening, setIsListening] = useState(false);
+  const [audioLevel, setAudioLevel] = useState<number>(0);
+  const [isUserSpeaking, setIsUserSpeaking] = useState<boolean>(false);
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const audioChunksRef = useRef<Blob[]>([]);
   const mediaStreamRef = useRef<MediaStream | null>(null);
@@ -33,17 +37,27 @@ export function useVoiceToText(): UseVoiceToTextReturn {
   const [error, setError] = useState<string | null>(null);
   const [micTestResult, setMicTestResult] = useState<MicTestResult>("untested");
   const recognitionRef = useRef<SpeechRecognition | null>(null);
+  const speechLangRef = useRef<string>("en-IN");
   const lastProcessedIndexRef = useRef<number>(0);
   const finalTranscriptRef = useRef<string>("");
+  const currentSessionFinalRef = useRef<string>("");
   const autoRestartRef = useRef(false);
   const pausedRef = useRef(false);
   const restartDelayRef = useRef(300);
   const restartTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  // Tracks how many consecutive restarts have fired without any speech result in between.
-  // This prevents an infinite restart loop when the mic is connected but silent.
   const consecutiveEmptyRestartsRef = useRef(0);
-  const MAX_EMPTY_RESTARTS = 60; // after 60 silent restarts (~3+ min), still keep going but back off
-  const noSpeechRestartRef = useRef(false); // Flag for fast restart on no-speech
+  const MAX_EMPTY_RESTARTS = 60;
+  const noSpeechRestartRef = useRef(false);
+  const audioContextVADRef = useRef<AudioContext | null>(null);
+  const analyserRef = useRef<AnalyserNode | null>(null);
+  const vadIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const lastSpeechTimeRef = useRef<number>(0);
+  const whisperSyncingRef = useRef<boolean>(false);
+  const lastWhisperSyncRef = useRef<number>(0);
+  const attachedStreamRef = useRef<MediaStream | null>(null);
+  const vadSourceRef = useRef<MediaStreamAudioSourceNode | null>(null);
+  const recorderSessionIdRef = useRef<number>(0);
+  const isRecognitionActiveRef = useRef<boolean>(false);
 
   const TECH_TERM_MAP: Record<string, string> = {
     "re act": "React",
@@ -134,7 +148,7 @@ export function useVoiceToText(): UseVoiceToTextReturn {
     }
   };
 
-  const createAndStartRecognition = useCallback(() => {
+  const createAndStartRecognition = useCallback((forceRestart = false) => {
     if (!("webkitSpeechRecognition" in window) && !("SpeechRecognition" in window)) {
       setError("Speech recognition not supported in this browser. Please use Google Chrome.");
       setConnectionState("disconnected");
@@ -142,17 +156,29 @@ export function useVoiceToText(): UseVoiceToTextReturn {
       return;
     }
 
-    // Clean up existing instance (do NOT call .abort() on ended instances as it deadlocks Chrome IPC)
+    if (pausedRef.current || !autoRestartRef.current) {
+      return;
+    }
+
+    // Never abort a healthy, actively running SpeechRecognition instance unless explicitly forced
+    if (!forceRestart && recognitionRef.current && isRecognitionActiveRef.current) {
+      setIsListening(true);
+      return;
+    }
+
+    // Clean up existing instance safely using stop() before replacing (avoids Chrome IPC abort lockups)
     if (recognitionRef.current) {
       try {
         recognitionRef.current.onend = null;
         recognitionRef.current.onerror = null;
         recognitionRef.current.onresult = null;
         recognitionRef.current.onstart = null;
+        recognitionRef.current.stop();
       } catch (e) {
         // ignore
       }
       recognitionRef.current = null;
+      isRecognitionActiveRef.current = false;
     }
 
     const SpeechRecognition = (window as any).webkitSpeechRecognition || (window as any).SpeechRecognition;
@@ -160,23 +186,34 @@ export function useVoiceToText(): UseVoiceToTextReturn {
 
     recognition.continuous = true;
     recognition.interimResults = true;
-    recognition.lang = "en-IN";
+    recognition.lang = speechLangRef.current || "en-IN";
     if ("maxAlternatives" in recognition) {
       (recognition as any).maxAlternatives = 1;
     }
 
     recognition.onstart = () => {
+      isRecognitionActiveRef.current = true;
       setIsListening(true);
       setConnectionState("connected");
       setError(null);
-      // Reset backoff on successful start
       restartDelayRef.current = 300;
     };
 
+    recognition.onspeechstart = () => {
+      lastSpeechTimeRef.current = Date.now();
+      setIsUserSpeaking(true);
+    };
+
+    (recognition as any).onsoundstart = () => {
+      lastSpeechTimeRef.current = Date.now();
+      setIsUserSpeaking(true);
+    };
+
     recognition.onresult = (event: SpeechRecognitionEvent) => {
-      // Got actual speech data – reset the empty-restart counter
       consecutiveEmptyRestartsRef.current = 0;
       restartDelayRef.current = 300;
+      lastSpeechTimeRef.current = Date.now();
+      setIsUserSpeaking(true);
 
       let currentFinal = "";
       let currentInterim = "";
@@ -191,6 +228,7 @@ export function useVoiceToText(): UseVoiceToTextReturn {
         }
       }
 
+      currentSessionFinalRef.current = currentFinal;
       const combined = (finalTranscriptRef.current + " " + currentFinal + " " + currentInterim).replace(/\s+/g, ' ').trim();
       const fullTranscript = cleanupTranscript(combined);
       setTranscriptState(fullTranscript);
@@ -201,41 +239,37 @@ export function useVoiceToText(): UseVoiceToTextReturn {
       console.warn(`[VoiceToText] Speech recognition error: ${errType}`);
 
       if (errType === 'not-allowed' || errType === 'service-not-allowed') {
-        // Fatal: user denied mic permission
         autoRestartRef.current = false;
         pausedRef.current = false;
-        setError("Microphone access denied. Please click the camera/microphone icon in your browser address bar and allow mic access, then click 'Start Listening'.");
+        setError("Microphone access denied. Please click the camera/microphone icon in your browser address bar and allow mic access.");
         setConnectionState("disconnected");
         setIsListening(false);
       } else if (errType === 'audio-capture') {
-        // Fatal: no mic hardware
         autoRestartRef.current = false;
         pausedRef.current = false;
-        setError("No microphone detected. Please connect a microphone and click 'Start Listening'.");
+        setError("No microphone detected. Please connect a microphone.");
         setConnectionState("disconnected");
         setIsListening(false);
       } else if (errType === 'network') {
-        // Transient: network issue, will auto-restart via onend
-        setError("Speech recognition network issue. Reconnecting...");
+        // Fallback between en-IN and en-US
+        speechLangRef.current = speechLangRef.current === "en-IN" ? "en-US" : "en-IN";
+        console.warn(`[VoiceToText] Network error on speech endpoint, switching to ${speechLangRef.current}`);
         setConnectionState("reconnecting");
       } else if (errType === 'no-speech') {
-        // Chrome fires this after ~5-10s of silence. NOT an error – restart FAST.
-        // Use a minimal delay (100ms) instead of exponential backoff so mic recovers quickly.
         noSpeechRestartRef.current = true;
-        console.log("[VoiceToText] no-speech detected, will fast-restart in 100ms");
-      } else if (errType === 'aborted') {
-        // We called .abort() ourselves, ignore
-      } else {
-        setError(`Mic error: ${errType}. Reconnecting...`);
       }
     };
 
     recognition.onend = () => {
+      isRecognitionActiveRef.current = false;
       console.log(`[VoiceToText] recognition ended. autoRestart=${autoRestartRef.current}, paused=${pausedRef.current}`);
 
+      if (currentSessionFinalRef.current) {
+        finalTranscriptRef.current = (finalTranscriptRef.current + " " + currentSessionFinalRef.current).replace(/\s+/g, ' ').trim();
+        currentSessionFinalRef.current = "";
+      }
+
       if (pausedRef.current) {
-        // Paused for AI speech – don't restart until resumeListening is called
-        // Keep isListening FALSE so watchdog doesn't interfere
         setIsListening(false);
         return;
       }
@@ -244,23 +278,18 @@ export function useVoiceToText(): UseVoiceToTextReturn {
         consecutiveEmptyRestartsRef.current++;
         noSpeechRestartRef.current = false;
 
-        // CRITICAL: Keep isListening=true during fast-restart so:
-        //  1. UI doesn't flicker the "Start Listening" button
-        //  2. Watchdog doesn't fire a duplicate restart racing with this one
-        // We only set it false if we're truly stopping.
-        // setIsListening stays true – will be confirmed by onstart of new instance
-
         setConnectionState("reconnecting");
         clearRestartTimer();
+        const backoffDelay = Math.min(1200, 180 + Math.min(consecutiveEmptyRestartsRef.current, 5) * 120);
         restartTimerRef.current = setTimeout(() => {
+          restartTimerRef.current = null;
           if (autoRestartRef.current && !pausedRef.current) {
-            createAndStartRecognition();
+            createAndStartRecognition(true);
           } else {
-            // We were stopped while waiting – now truly set listening to false
             setIsListening(false);
             setConnectionState("disconnected");
           }
-        }, 50); // 50ms instant restart – Chrome needs a micro-tick between stop & start
+        }, backoffDelay);
       } else {
         setIsListening(false);
         setConnectionState("disconnected");
@@ -270,16 +299,35 @@ export function useVoiceToText(): UseVoiceToTextReturn {
     try {
       recognition.start();
       recognitionRef.current = recognition;
-    } catch (e: any) {
-      // "Failed to execute 'start' on SpeechRecognition: recognition has already started"
-      if (e?.message?.includes('already started')) {
-        console.warn("[VoiceToText] Recognition already running, ignoring duplicate start");
-        return;
+      isRecognitionActiveRef.current = true;
+      setIsListening(true);
+      setConnectionState("connected");
+      if (typeof window !== "undefined") {
+        (window as any).__skillnoxSpeech = recognition;
+        (window as any).__simulateCandidateSpeech = (text: string, isFinal = true) => {
+          if (recognition.onresult) {
+            const fakeEvent = {
+              results: [
+                Object.assign([{ transcript: text }], { isFinal })
+              ],
+              resultIndex: 0
+            };
+            recognition.onresult(fakeEvent as any);
+          }
+        };
       }
-      console.error("[VoiceToText] Failed to start recognition:", e);
-      setError("Failed to start microphone. Please refresh the page and try again.");
-      setConnectionState("disconnected");
-      setIsListening(false);
+    } catch (e: any) {
+      console.warn("[VoiceToText] Failed to start recognition:", e);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (typeof window !== "undefined") {
+      (window as any).__injectTranscript = (text: string) => {
+        finalTranscriptRef.current = text;
+        currentSessionFinalRef.current = "";
+        setTranscriptState(text);
+      };
     }
   }, []);
 
@@ -329,15 +377,54 @@ export function useVoiceToText(): UseVoiceToTextReturn {
           options.mimeType = 'audio/mp4';
         }
       }
+
+      const sessionId = ++recorderSessionIdRef.current;
       const recorder = new MediaRecorder(mediaStreamRef.current, options);
       recorder.ondataavailable = (event) => {
+        if (recorderSessionIdRef.current !== sessionId) return;
         if (event.data && event.data.size > 0) {
           audioChunksRef.current.push(event.data);
         }
       };
+      recorder.onerror = (err) => {
+        console.warn("[VoiceToText] MediaRecorder error:", err);
+      };
       recorder.start(500); // 500ms chunks
       mediaRecorderRef.current = recorder;
-      console.log("[VoiceToText] MediaRecorder started fresh with 32kbps Opus compression");
+      console.log(`[VoiceToText] MediaRecorder started fresh (session=${sessionId}, mime=${recorder.mimeType || 'default'})`);
+
+      // Always re-bind AudioContext AnalyserNode when mediaStreamRef changes or context closed
+      try {
+        if (!audioContextVADRef.current || audioContextVADRef.current.state === 'closed') {
+          const AudioContextClass = window.AudioContext || (window as any).webkitAudioContext;
+          audioContextVADRef.current = new AudioContextClass();
+          analyserRef.current = null;
+          vadSourceRef.current = null;
+          attachedStreamRef.current = null;
+        }
+        if (audioContextVADRef.current.state === 'suspended') {
+          await audioContextVADRef.current.resume().catch(() => {});
+        }
+        if (
+          mediaStreamRef.current &&
+          (attachedStreamRef.current !== mediaStreamRef.current || !analyserRef.current || analyserRef.current.context.state === 'closed')
+        ) {
+          if (vadSourceRef.current) {
+            try { vadSourceRef.current.disconnect(); } catch {}
+            vadSourceRef.current = null;
+          }
+          const source = audioContextVADRef.current.createMediaStreamSource(mediaStreamRef.current);
+          const analyser = audioContextVADRef.current.createAnalyser();
+          analyser.fftSize = 256;
+          source.connect(analyser);
+          vadSourceRef.current = source;
+          analyserRef.current = analyser;
+          attachedStreamRef.current = mediaStreamRef.current;
+          console.log("[VoiceToText] Re-bound AudioContext VAD AnalyserNode to active stream");
+        }
+      } catch (vadErr) {
+        console.warn("[VoiceToText] Analyser setup warning:", vadErr);
+      }
     } catch (e) {
       console.warn("[VoiceToText] Could not start MediaRecorder:", e);
     }
@@ -373,14 +460,13 @@ export function useVoiceToText(): UseVoiceToTextReturn {
 
     const mimeType = recorder.mimeType || "audio/webm";
 
-    // STOP the recorder cleanly — this guarantees Chrome fires the final
-    // 'dataavailable' event with ALL remaining buffered audio, followed by 'stop'.
-    // This is the ONLY reliable way to flush all audio data.
+    // STOP the recorder cleanly — guarantees final 'dataavailable' flushes before 'stop'.
     await new Promise<void>((resolve) => {
       let resolved = false;
       const done = () => {
         if (resolved) return;
         resolved = true;
+        recorder.ondataavailable = null;
         resolve();
       };
 
@@ -394,43 +480,47 @@ export function useVoiceToText(): UseVoiceToTextReturn {
         return;
       }
 
-      // Safety timeout — if 'stop' event never fires (Chrome glitch), resolve anyway
-      setTimeout(done, 300);
+      // Safety timeout — if 'stop' event stalls on older Chromium, resolve after flush window
+      setTimeout(done, 600);
     });
 
-    // At this point, all ondataavailable events have fired and chunks are complete
-    const chunks = audioChunksRef.current;
+    // Invalidate current session ID before cloning/clearing chunks so stale events never leak
+    recorderSessionIdRef.current++;
+    const chunks = [...audioChunksRef.current];
     console.log(`[VoiceToText] getRecordedAudio: ${chunks.length} chunks collected`);
 
+    // Clear chunks and null out old recorder reference
+    audioChunksRef.current = [];
+    mediaRecorderRef.current = null;
+
     if (chunks.length === 0) {
-      // No audio data — immediately start fresh recorder for next question
-      mediaRecorderRef.current = null;
-      audioChunksRef.current = [];
-      startMediaRecorder();
+      if (!pausedRef.current && autoRestartRef.current) {
+        await startMediaRecorder();
+      }
       return null;
     }
 
     const blob = new Blob(chunks, { type: mimeType });
     console.log(`[VoiceToText] getRecordedAudio: blob created (${blob.size} bytes, ${mimeType})`);
 
-    // Clear chunks and null out old recorder reference
-    audioChunksRef.current = [];
-    mediaRecorderRef.current = null;
-
-    // Immediately start a fresh MediaRecorder for the NEXT question
-    await startMediaRecorder();
+    // Restart MediaRecorder immediately only if actively listening (not paused for AI speech)
+    if (!pausedRef.current && autoRestartRef.current) {
+      await startMediaRecorder();
+    }
 
     return blob;
   }, [startMediaRecorder]);
 
-  const startListening = useCallback(() => {
+  const startListening = useCallback(async () => {
     setError(null);
     pausedRef.current = false;
     autoRestartRef.current = true;
     consecutiveEmptyRestartsRef.current = 0;
     restartDelayRef.current = 300;
     setConnectionState("connecting");
-    startMediaRecorder();
+    try {
+      await startMediaRecorder();
+    } catch (e) {}
     createAndStartRecognition();
   }, [createAndStartRecognition, startMediaRecorder]);
 
@@ -439,6 +529,10 @@ export function useVoiceToText(): UseVoiceToTextReturn {
     pausedRef.current = false;
     clearRestartTimer();
     stopMediaRecorder();
+    if (currentSessionFinalRef.current) {
+      finalTranscriptRef.current = (finalTranscriptRef.current + " " + currentSessionFinalRef.current).replace(/\s+/g, ' ').trim();
+      currentSessionFinalRef.current = "";
+    }
     if (recognitionRef.current) {
       try {
         recognitionRef.current.onend = null; // prevent auto-restart from firing
@@ -454,11 +548,16 @@ export function useVoiceToText(): UseVoiceToTextReturn {
 
   /**
    * Temporarily pause speech recognition (e.g. while AI is speaking).
-   * Does NOT clear autoRestartRef – call resumeListening() to restart.
+   * Stops pre-answer MediaRecorder so AI TTS audio never contaminates the next answer's WebM header.
    */
   const pauseListening = useCallback(() => {
     pausedRef.current = true;
     clearRestartTimer();
+    isRecognitionActiveRef.current = false;
+    if (currentSessionFinalRef.current) {
+      finalTranscriptRef.current = (finalTranscriptRef.current + " " + currentSessionFinalRef.current).replace(/\s+/g, ' ').trim();
+      currentSessionFinalRef.current = "";
+    }
     if (recognitionRef.current) {
       try {
         recognitionRef.current.stop();
@@ -466,24 +565,42 @@ export function useVoiceToText(): UseVoiceToTextReturn {
         // ignore
       }
     }
+    // Cleanly close active recorder chunks while AI speaks (keeps mediaStreamRef warm!)
+    if (mediaRecorderRef.current && mediaRecorderRef.current.state !== "inactive") {
+      try {
+        recorderSessionIdRef.current++;
+        mediaRecorderRef.current.ondataavailable = null;
+        mediaRecorderRef.current.stop();
+      } catch {}
+    }
+    mediaRecorderRef.current = null;
+    audioChunksRef.current = [];
+    setIsUserSpeaking(false);
+    setAudioLevel(0);
+    setIsListening(false);
   }, []);
 
   /**
-   * Resume speech recognition after a pause.
+   * Resume speech recognition after a pause with a fresh turn MediaRecorder (valid WebM byte 0).
    */
-  const resumeListening = useCallback(() => {
+  const resumeListening = useCallback(async () => {
     pausedRef.current = false;
     autoRestartRef.current = true;
     consecutiveEmptyRestartsRef.current = 0;
     restartDelayRef.current = 300;
+    lastSpeechTimeRef.current = Date.now();
+    setIsListening(true);
     setConnectionState("connecting");
-    startMediaRecorder();
+    try {
+      await startMediaRecorder();
+    } catch (e) {}
     createAndStartRecognition();
   }, [createAndStartRecognition, startMediaRecorder]);
 
   const clearTranscript = useCallback(() => {
     setTranscriptState("");
     finalTranscriptRef.current = "";
+    currentSessionFinalRef.current = "";
     lastProcessedIndexRef.current = 0;
     // NOTE: Audio chunks and MediaRecorder are managed by getRecordedAudio()
     // which does a proper stop-flush-restart cycle. Do NOT clear chunks here
@@ -511,6 +628,7 @@ export function useVoiceToText(): UseVoiceToTextReturn {
 
     setTranscriptState("");
     finalTranscriptRef.current = "";
+    currentSessionFinalRef.current = "";
     lastProcessedIndexRef.current = 0;
     consecutiveEmptyRestartsRef.current = 0;
     restartDelayRef.current = 300;
@@ -524,6 +642,7 @@ export function useVoiceToText(): UseVoiceToTextReturn {
   const setManualTranscript = useCallback((text: string) => {
     setTranscriptState(text);
     finalTranscriptRef.current = text;
+    currentSessionFinalRef.current = "";
   }, []);
 
   /**
@@ -607,13 +726,28 @@ export function useVoiceToText(): UseVoiceToTextReturn {
   useEffect(() => {
     const handleDeviceChange = () => {
       console.log("[VoiceToText] Audio device changed. Invalidating cached media stream so next recording uses new device.");
-      // Mark the current stream as stale so startMediaRecorder() will re-acquire
+      if (vadSourceRef.current) {
+        try { vadSourceRef.current.disconnect(); } catch {}
+        vadSourceRef.current = null;
+      }
+      analyserRef.current = null;
+      attachedStreamRef.current = null;
+      if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
+        try {
+          recorderSessionIdRef.current++;
+          mediaRecorderRef.current.ondataavailable = null;
+          mediaRecorderRef.current.stop();
+        } catch {}
+        mediaRecorderRef.current = null;
+      }
       if (mediaStreamRef.current) {
         mediaStreamRef.current.getAudioTracks().forEach(track => track.stop());
         mediaStreamRef.current = null;
       }
-      // Also clear external stream reference so it gets refreshed
       externalStreamRef.current = null;
+      if (autoRestartRef.current && !pausedRef.current) {
+        startMediaRecorder().catch(() => {});
+      }
     };
 
     navigator.mediaDevices.addEventListener('devicechange', handleDeviceChange);
@@ -676,11 +810,116 @@ export function useVoiceToText(): UseVoiceToTextReturn {
         } catch (e) {}
         mediaStreamRef.current = null;
       }
+      if (vadIntervalRef.current) {
+        clearInterval(vadIntervalRef.current);
+        vadIntervalRef.current = null;
+      }
+      if (audioContextVADRef.current && audioContextVADRef.current.state !== 'closed') {
+        try { audioContextVADRef.current.close(); } catch (e) {}
+        audioContextVADRef.current = null;
+      }
+      analyserRef.current = null;
     };
   }, []);
 
+  // Real-time Audio Level & Hardware VAD (Voice Activity Detection)
+  useEffect(() => {
+    if (!isListening) {
+      setAudioLevel(0);
+      setIsUserSpeaking(false);
+      return;
+    }
+
+    const interval = setInterval(() => {
+      if (analyserRef.current && isListening) {
+        try {
+          const dataArray = new Uint8Array(analyserRef.current.frequencyBinCount);
+          analyserRef.current.getByteFrequencyData(dataArray);
+          const sum = dataArray.reduce((acc, val) => acc + val, 0);
+          const avg = sum / dataArray.length;
+          const normalized = Math.min(100, Math.round((avg / 128) * 100));
+          setAudioLevel(normalized);
+
+          // Highly sensitive natural conversational threshold (level >= 2) with 2500ms natural speech pause hold
+          if (normalized >= 2) {
+            lastSpeechTimeRef.current = Date.now();
+            setIsUserSpeaking(true);
+          } else if (Date.now() - lastSpeechTimeRef.current > 2500) {
+            setIsUserSpeaking(false);
+          }
+        } catch (e) {}
+      }
+    }, 100);
+
+    return () => clearInterval(interval);
+  }, [isListening]);
+
+  // Continuous background Whisper slice sync (Guaranteed live captions even when Web Speech fails)
+  useEffect(() => {
+    if (!isListening) return;
+
+    const WHISPER_NOISE_PHRASES = new Set([
+      "thank you", "thank you.", "thanks", "thanks for watching", "thanks for watching.",
+      "you", "you.", "so", "so.", "bye", "bye.", "bye-bye", "..."
+    ]);
+
+    const syncInterval = setInterval(() => {
+      if (!isListening || pausedRef.current || whisperSyncingRef.current) return;
+      if (!audioChunksRef.current || audioChunksRef.current.length < 3) return;
+
+      const now = Date.now();
+      // If candidate has been speaking recently (< 3.5s ago) AND at least 2.4s passed since last sync
+      if (now - lastSpeechTimeRef.current < 3500 && now - lastWhisperSyncRef.current >= 2400) {
+        const mime = mediaRecorderRef.current?.mimeType || 'audio/webm';
+        const sliceBlob = new Blob([...audioChunksRef.current], { type: mime });
+        if (sliceBlob.size > 2000) {
+          whisperSyncingRef.current = true;
+          lastWhisperSyncRef.current = now;
+
+          fetch('/api/transcribe', {
+            method: 'POST',
+            body: sliceBlob,
+            headers: { 'Content-Type': mime },
+            credentials: 'include',
+            signal: AbortSignal.timeout(8000),
+          })
+            .then(res => res.ok ? res.json() : null)
+            .then(data => {
+              if (data?.text && data.text.trim()) {
+                const rawTrim = data.text.trim();
+                if (WHISPER_NOISE_PHRASES.has(rawTrim.toLowerCase())) {
+                  return;
+                }
+                const whisperText = cleanupTranscript(rawTrim);
+                const whisperWords = whisperText.split(/\s+/).filter(Boolean).length;
+                const currentWords = (finalTranscriptRef.current || "").split(/\s+/).filter(Boolean).length;
+
+                // If Whisper produced more words than client Web Speech, sync it immediately!
+                if (whisperWords >= currentWords || currentWords === 0) {
+                  console.log(`[VoiceToText] 🎙️ Live Whisper sync updated: "${whisperText.substring(0, 40)}..." (${whisperWords} words)`);
+                  finalTranscriptRef.current = whisperText;
+                  currentSessionFinalRef.current = "";
+                  setTranscriptState(whisperText);
+                }
+              }
+            })
+            .catch(() => {})
+            .finally(() => {
+              whisperSyncingRef.current = false;
+            });
+        }
+      }
+    }, 800);
+
+    return () => clearInterval(syncInterval);
+  }, [isListening]);
+
   const setExternalStream = useCallback((stream: MediaStream | null) => {
+    const prev = externalStreamRef.current;
     externalStreamRef.current = stream;
+    if (prev !== stream) {
+      attachedStreamRef.current = null;
+    }
     console.log(`[VoiceToText] External stream ${stream ? 'SET' : 'CLEARED'} (${stream?.getAudioTracks().length || 0} audio tracks)`);
   }, []);
 
@@ -701,6 +940,8 @@ export function useVoiceToText(): UseVoiceToTextReturn {
     testMicrophone,
     getRecordedAudio,
     setExternalStream,
+    audioLevel,
+    isUserSpeaking,
   };
 }
 

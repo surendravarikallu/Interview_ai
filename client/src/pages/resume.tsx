@@ -1,4 +1,5 @@
 import { useState, useCallback, useEffect } from "react";
+import { Link } from "wouter";
 import { useQuery, useMutation } from "@tanstack/react-query";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -330,14 +331,14 @@ export default function ResumePage() {
                   {/* 8-Section Progress Grid */}
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                     {[
-                      { key: "contact_info", name: "Contact Information", icon: FileText, color: "from-sky-500 to-blue-500" },
-                      { key: "summary", name: "Professional Summary", icon: BrainCircuit, color: "from-violet-500 to-purple-500" },
-                      { key: "experience", name: "Work Experience", icon: Briefcase, color: "from-emerald-500 to-teal-500" },
-                      { key: "projects", name: "Projects", icon: Code, color: "from-orange-500 to-amber-500" },
-                      { key: "skills", name: "Skills & Keywords", icon: Cpu, color: "from-pink-500 to-rose-500" },
-                      { key: "education", name: "Education", icon: GraduationCap, color: "from-indigo-500 to-blue-500" },
-                      { key: "formatting", name: "Formatting", icon: FileText, color: "from-cyan-500 to-sky-500" },
-                      { key: "readability", name: "Readability", icon: Eye, color: "from-lime-500 to-emerald-500" },
+                      { key: "contact_info", name: "Contact Information", icon: FileText, color: "bg-sky-500" },
+                      { key: "summary", name: "Professional Summary", icon: BrainCircuit, color: "bg-primary" },
+                      { key: "experience", name: "Work Experience", icon: Briefcase, color: "bg-emerald-500" },
+                      { key: "projects", name: "Projects", icon: Code, color: "bg-amber-500" },
+                      { key: "skills", name: "Skills & Keywords", icon: Cpu, color: "bg-rose-500" },
+                      { key: "education", name: "Education", icon: GraduationCap, color: "bg-blue-600" },
+                      { key: "formatting", name: "Formatting", icon: FileText, color: "bg-teal-500" },
+                      { key: "readability", name: "Readability", icon: Eye, color: "bg-emerald-600" },
                     ].map((sec) => {
                       const data = atsEvaluation.sections?.[sec.key];
                       if (!data) return null;
@@ -502,10 +503,10 @@ export default function ResumePage() {
                       <div className="px-6 pb-6 space-y-4">
                         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                           {[
-                            { name: "Open Source", key: "open_source", data: parsedData.hiringAgentEvaluation.scores?.open_source, color: "from-blue-500 to-indigo-500", icon: Code },
-                            { name: "Self Projects", key: "self_projects", data: parsedData.hiringAgentEvaluation.scores?.self_projects, color: "from-purple-500 to-pink-500", icon: Target },
-                            { name: "Production Experience", key: "production", data: parsedData.hiringAgentEvaluation.scores?.production, color: "from-emerald-500 to-teal-500", icon: Briefcase },
-                            { name: "Technical Skills", key: "technical_skills", data: parsedData.hiringAgentEvaluation.scores?.technical_skills, color: "from-amber-500 to-yellow-500", icon: GraduationCap },
+                            { name: "Open Source", key: "open_source", data: parsedData.hiringAgentEvaluation.scores?.open_source, color: "bg-blue-600", icon: Code },
+                            { name: "Self Projects", key: "self_projects", data: parsedData.hiringAgentEvaluation.scores?.self_projects, color: "bg-primary", icon: Target },
+                            { name: "Production Experience", key: "production", data: parsedData.hiringAgentEvaluation.scores?.production, color: "bg-emerald-600", icon: Briefcase },
+                            { name: "Technical Skills", key: "technical_skills", data: parsedData.hiringAgentEvaluation.scores?.technical_skills, color: "bg-amber-500", icon: GraduationCap },
                           ].map((cat) => {
                             if (!cat.data) return null;
                             const pct = Math.round((cat.data.score / cat.data.max) * 100);
@@ -517,10 +518,10 @@ export default function ResumePage() {
                                     <Icon className="w-4 h-4 text-primary" />
                                     <span className="font-bold text-sm">{cat.name}</span>
                                   </div>
-                                  <span className="text-xs font-black text-primary">{cat.data.score}/{cat.data.max}</span>
+                                  <span className="text-xs font-bold tabular-nums text-primary">{cat.data.score}/{cat.data.max}</span>
                                 </div>
                                 <div className="h-1.5 w-full bg-muted rounded-full overflow-hidden">
-                                  <div className={cn("h-full rounded-full bg-gradient-to-r transition-all", cat.color)} style={{ width: `${pct}%` }} />
+                                  <div className={cn("h-full rounded-full transition-all", cat.color)} style={{ width: `${pct}%` }} />
                                 </div>
                                 <p className="text-xs text-muted-foreground/80 italic">&ldquo;{cat.data.evidence}&rdquo;</p>
                               </div>
@@ -568,15 +569,15 @@ export default function ResumePage() {
                 </div>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                   {[
-                    { name: "Clean Tech", desc: "Single-column, minimal design optimized for tech roles", link: "https://docs.google.com/document/d/1RhPbrVR3wXHFhrd05azZDTcmit3YqiHx/copy", color: "from-blue-500 to-sky-500" },
-                    { name: "Impact-Driven", desc: "Emphasis on metrics, achievements, and quantified results", link: "https://docs.google.com/document/d/1f6bk9UjuAjKpCLNfTrm1BbWn5d1Z9oZT/copy", color: "from-emerald-500 to-teal-500" },
-                    { name: "Academic Focus", desc: "Best for fresh graduates with strong education section", link: "https://docs.google.com/document/d/1oTbzPmHXqwG7E9tR7v1VCG_RkLqpTf4E/copy", color: "from-purple-500 to-violet-500" },
-                    { name: "Hybrid", desc: "Balanced projects + experience for career switchers", link: "https://docs.google.com/document/d/1MBCiENMiTuZRlJMhM5rN7XWp2GhL0Kx8/copy", color: "from-orange-500 to-amber-500" },
+                    { name: "Clean Tech", desc: "Single-column, minimal design optimized for tech roles", link: "https://docs.google.com/document/d/1RhPbrVR3wXHFhrd05azZDTcmit3YqiHx/copy", color: "bg-primary" },
+                    { name: "Impact-Driven", desc: "Emphasis on metrics, achievements, and quantified results", link: "https://docs.google.com/document/d/1f6bk9UjuAjKpCLNfTrm1BbWn5d1Z9oZT/copy", color: "bg-emerald-600" },
+                    { name: "Academic Focus", desc: "Best for fresh graduates with strong education section", link: "https://docs.google.com/document/d/1oTbzPmHXqwG7E9tR7v1VCG_RkLqpTf4E/copy", color: "bg-sky-600" },
+                    { name: "Hybrid", desc: "Balanced projects + experience for career switchers", link: "https://docs.google.com/document/d/1MBCiENMiTuZRlJMhM5rN7XWp2GhL0Kx8/copy", color: "bg-amber-600" },
                   ].map((tmpl) => (
                     <a key={tmpl.name} href={tmpl.link} target="_blank" rel="noopener noreferrer"
                       className="p-4 rounded-2xl bg-muted/30 border border-border/40 hover:border-primary/30 transition-all group space-y-2 block"
                     >
-                      <div className={cn("w-full h-2 rounded-full bg-gradient-to-r", tmpl.color)} />
+                      <div className={cn("w-full h-1.5 rounded-full", tmpl.color)} />
                       <h4 className="font-bold text-sm group-hover:text-primary transition-colors">{tmpl.name}</h4>
                       <p className="text-xs text-muted-foreground">{tmpl.desc}</p>
                       <span className="text-[10px] font-black uppercase tracking-widest text-primary flex items-center gap-1">
@@ -633,9 +634,17 @@ export default function ResumePage() {
                 </CardTitle>
                 <p className="text-xs text-muted-foreground mt-1 uppercase tracking-widest font-black opacity-60">Target Analysis</p>
               </div>
-              <Button size="icon" variant="outline" className="rounded-xl border-border bg-muted/50" onClick={() => setShowJdForm(!showJdForm)}>
-                {showJdForm ? <X className="w-4 h-4" /> : <Plus className="w-4 h-4" />}
-              </Button>
+              <div className="flex items-center gap-2">
+                <Link href="/career-ops">
+                  <Button variant="secondary" size="sm" className="rounded-xl gap-1.5 text-[11px] font-bold">
+                    <Sparkles className="w-3.5 h-3.5 text-primary" />
+                    Career-Ops Tailor
+                  </Button>
+                </Link>
+                <Button size="icon" variant="outline" className="rounded-xl border-border bg-muted/50" onClick={() => setShowJdForm(!showJdForm)}>
+                  {showJdForm ? <X className="w-4 h-4" /> : <Plus className="w-4 h-4" />}
+                </Button>
+              </div>
             </CardHeader>
 
             <CardContent className="p-0 space-y-6">
@@ -749,9 +758,8 @@ export default function ResumePage() {
               {resume.fileUrl ? (
                 <iframe
                   src={resume.fileUrl}
-                  className="w-full h-full min-h-[70vh] border-0"
+                  className="w-full h-full min-h-[70vh] border-0 bg-muted"
                   title="Resume PDF Viewer"
-                  style={{ background: '#525659' }}
                 />
               ) : (
                 <div className="p-8 text-center space-y-4">

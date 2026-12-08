@@ -144,8 +144,11 @@ export default function AIStatusPage() {
   return (
     <div className="max-w-4xl mx-auto space-y-6 p-6">
       <div className="flex items-center justify-between">
-        <h1 className="text-3xl font-bold">AI Model Status</h1>
-        <Button onClick={checkStatus} disabled={loading} variant="outline">
+        <div>
+          <h1 className="text-3xl font-bold tracking-tight">AI Model Status</h1>
+          <p className="text-sm text-muted-foreground mt-0.5">Live Python FastAPI &amp; Cloud LLM Pool diagnostics</p>
+        </div>
+        <Button onClick={checkStatus} disabled={loading} variant="outline" className="rounded-xl">
           <RefreshCw className={`w-4 h-4 mr-2 ${loading ? 'animate-spin' : ''}`} />
           Refresh
         </Button>
@@ -227,7 +230,7 @@ export default function AIStatusPage() {
                     cd python-ai && python services/api_service.py
                   </code>
                   <p className="text-xs text-muted-foreground">
-                    The service should start on http://localhost:8000
+                    The service should start on http://localhost:8060
                   </p>
                 </div>
               )}
@@ -272,7 +275,7 @@ export default function AIStatusPage() {
               <div className="flex justify-between">
                 <span className="text-muted-foreground">Python Service URL:</span>
                 <code className="text-xs bg-muted px-2 py-1 rounded">
-                  http://localhost:8000
+                  http://localhost:8060
                 </code>
               </div>
               <div className="flex justify-between">

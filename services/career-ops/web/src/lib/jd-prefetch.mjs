@@ -1,0 +1,100 @@
+/**
+ * Read a posting's JD on the server before an evaluate worker starts.
+ *
+ * The evaluate worker has no Bash (it reads an untrusted posting, so it cannot
+ * be allowed to write), and its only way to read the web is WebFetch, which
+ * converts a page to text and drops <script> content. Template-driven career
+ * boards keep the job body in script data. Read the native known ATS source
+ * first, then use fetch-jd's guarded page-only fallback for JSON-LD or closure.
+ * Plain or unreadable boards still fall through to the worker's WebFetch.
+ */
+
+// A stub is not a posting. Same intent as MIN_JD_TEXT_CHARS in browser-extract.mjs.
+export const MIN_PREFETCH_JD_CHARS = 400;
+
+/** Does a prefetched JD carry the cut notice from lib/jd-page-fetch.mjs? Such text is not the whole posting. */
+export function isTruncatedJd(text) {
+  return typeof text === "string" && /\[Job description truncated here:/.test(text);
+}
+
+/** The posting URL when `input` is one; null for report numbers and local refs. */
+export function postingUrlFrom(input) {
+  if (typeof input !== "string") return null;
+  const value = input.trim();
+  if (!/^https?:\/\//i.test(value)) return null;
+  try { new URL(value); } catch { return null; }
+  return value;
+}
+
+const MAX_NATIVE_PACKET_BYTES = 128 * 1024;
+const NATIVE_TEXT_CAP = 20_000;
+
+/** Recognize only a native packet for this exact input; never forward its raw metadata. */
+function nativePacket(stdout, url) {
+  if (typeof stdout !== "string" || Buffer.byteLength(stdout) > MAX_NATIVE_PACKET_BYTES) return null;
+  try {
+    const packet = JSON.parse(stdout);
+    return packet?.version === 2 && packet.originalURL === url && packet.textCap === NATIVE_TEXT_CAP ? packet : null;
+  } catch {
+    return null;
+  }
+}
+
+/** @returns {Prefetch|null} Valid native text, an explicit stop, or a miss. */
+function nativePrefetch(packet) {
+  const jd = packet?.result;
+  if (!jd || typeof packet.sourcePostingURL !== "string" || jd.url !== packet.sourcePostingURL) return null;
+  if (jd.closed === true && typeof jd.evidence === "string" && jd.evidence.trim().length > 0 && jd.evidence.length <= 200) {
+    return { text: null, closedEvidence: jd.evidence };
+  }
+  if (typeof jd.title !== "string" || jd.title.length > 1000 || typeof jd.text !== "string") return null;
+  const text = jd.text.trim();
+  // The reader appends an ellipsis beyond the cap only when it cuts text.
+  if (jd.text.length > NATIVE_TEXT_CAP) return { text: "[Job description truncated here: native ATS read reached the text limit.]", closedEvidence: null };
+  return text.length >= MIN_PREFETCH_JD_CHARS
+    ? { text: [jd.title.trim(), text].filter(Boolean).join("\n\n"), closedEvidence: null }
+    : null;
+}
+
+/**
+ * @typedef {{text: string|null, closedEvidence: string|null}} Prefetch
+ */
+
+/**
+ * @param {unknown} input - the run input (a posting URL for evaluate runs)
+ * @param {(script: string, args: string[], opts?: {signal?: AbortSignal, input?: string, maxBuffer?: number}) => Promise<{code: number, stdout: string, timedOut?: boolean, spawnFailed?: boolean}>} run
+ * @param {AbortSignal} [signal] the request's abort signal; an abort kills the child and is a miss
+ * @returns {Promise<Prefetch>} `text` is the JD, or null when the worker should
+ *   WebFetch; `closedEvidence` is set when the page's own data says the posting
+ *   closed (fetch-jd exit 3), which the worker must not score past.
+ */
+export async function prefetchJd(input, run, signal) {
+  const miss = { text: null, closedEvidence: null };
+  const url = postingUrlFrom(input);
+  if (!url || signal?.aborted) return miss;
+  try {
+    const host = new URL(url).hostname.toLowerCase().replace(/\.+$/, "");
+    if (host === "linkedin.com" || host.endsWith(".linkedin.com")) return miss;
+    // Cap the whole native+page stage to the same budget as one legacy CLI call.
+    const timeout = AbortSignal.timeout(30_000);
+    const prefetchSignal = signal ? AbortSignal.any([signal, timeout]) : timeout;
+    const native = await run("read-known-jd", ["--request", "-"], { signal: prefetchSignal, input: JSON.stringify({ url }), maxBuffer: MAX_NATIVE_PACKET_BYTES });
+    if (prefetchSignal.aborted) return miss;
+    const packet = native.code === 0 && !native.timedOut && !native.spawnFailed ? nativePacket(native.stdout, url) : null;
+    const prefetched = nativePrefetch(packet);
+    if (prefetched) return prefetched;
+    // A valid miss already ran native resolution; read just the page rather
+    // than repeat the same API. A missing/incompatible helper keeps old installs working.
+    const result = await run("fetch-jd", packet ? [url, "--page-only"] : [url], { signal: prefetchSignal });
+    if (result.timedOut || result.spawnFailed) return miss;
+    const out = String(result.stdout ?? "").trim();
+    if (result.code === 3) {
+      const m = /^CLOSED_POSTING ([\s\S]{1,200})$/.exec(out);
+      return m ? { text: null, closedEvidence: m[1] } : miss;
+    }
+    if (result.code !== 0) return miss;
+    return { text: out.length >= MIN_PREFETCH_JD_CHARS ? out : null, closedEvidence: null };
+  } catch {
+    return miss;
+  }
+}

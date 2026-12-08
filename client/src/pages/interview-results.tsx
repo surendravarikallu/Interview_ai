@@ -1,6 +1,6 @@
 import { useParams, Link } from "wouter";
 import { useQuery, useMutation } from "@tanstack/react-query";
-import { useState } from "react";
+import { useState, useEffect, useRef } from "react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -95,17 +95,37 @@ export default function InterviewResults() {
     },
   });
 
+  const repairTriggeredRef = useRef(false);
+
   const { data: interview, isLoading: loadingInterview } = useQuery<Interview>({
     queryKey: ['/api/interviews', id],
     refetchInterval: (query) => {
       const data = query.state.data as Interview | undefined;
       if (!data) return false;
-      if (data.status === 'in_progress' || (data.status === 'completed' && (data.overallScore === null || data.overallScore === 0))) {
+      if (data.status === 'in_progress' || (data.status === 'completed' && (data.overallScore === null || data.overallScore === undefined))) {
         return 2500;
       }
       return false;
     },
   });
+
+  useEffect(() => {
+    if (
+      id &&
+      !repairTriggeredRef.current &&
+      (interview?.status === 'in_progress' ||
+        (interview?.status === 'completed' && (interview.overallScore === null || interview.overallScore === undefined)))
+    ) {
+      repairTriggeredRef.current = true;
+      apiRequest('POST', `/api/interviews/${id}/complete`, {})
+        .then(() => queryClient.invalidateQueries({ queryKey: ['/api/interviews', id] }))
+        .catch(() => {
+          setTimeout(() => {
+            repairTriggeredRef.current = false;
+          }, 4000);
+        });
+    }
+  }, [id, interview?.status, interview?.overallScore]);
 
   const { data: questions, isLoading: loadingQuestions } = useQuery<InterviewQuestion[]>({
     queryKey: ['/api/interviews', id, 'questions'],
@@ -143,7 +163,7 @@ export default function InterviewResults() {
   if (interview.status === 'in_progress' || interview.overallScore === null) {
     return (
       <div className="max-w-2xl mx-auto py-24 text-center space-y-6">
-        <div className="w-16 h-16 rounded-3xl bg-indigo-500/10 border border-indigo-500/20 mx-auto flex items-center justify-center text-indigo-400">
+        <div className="w-16 h-16 rounded-2xl bg-primary/10 border border-primary/20 mx-auto flex items-center justify-center text-primary">
           <Brain className="w-8 h-8 animate-pulse text-primary" />
         </div>
         <div className="space-y-2">
@@ -236,7 +256,7 @@ export default function InterviewResults() {
               {interview.type} Socratic Evaluation
             </h1>
             {interview.company && (
-              <Badge className="bg-indigo-600/20 text-cyan-400 border-indigo-500/30 font-mono text-xs">
+              <Badge className="bg-primary/10 text-primary border-primary/25 font-mono text-xs">
                 {interview.company} Track
               </Badge>
             )}
@@ -262,7 +282,7 @@ export default function InterviewResults() {
       </div>
 
       {/* Recruiter Verified Portfolio Sharing */}
-      <Card className="border border-indigo-500/20 bg-card/80 backdrop-blur-xl p-6 rounded-2xl shadow-lg" data-html2canvas-ignore="true">
+      <Card className="border border-border bg-card p-6 rounded-2xl shadow-sm" data-html2canvas-ignore="true">
         <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
           <div className="space-y-1">
             <h3 className="font-heading font-bold text-sm flex items-center gap-2 text-foreground">
@@ -286,7 +306,7 @@ export default function InterviewResults() {
 
         {(interview as any).isShared && (interview as any).shareToken && (
           <div className="mt-4 p-3 bg-slate-900/80 border border-slate-800 rounded-xl flex items-center gap-3 flex-wrap">
-            <div className="flex-1 text-xs font-mono text-cyan-400 select-all truncate">
+            <div className="flex-1 text-xs font-mono text-primary select-all truncate">
               {window.location.origin}/shared/report/{(interview as any).shareToken}
             </div>
             <Button
@@ -307,21 +327,21 @@ export default function InterviewResults() {
       {/* Printable / Downloadable Scorecard Container */}
       <div id="report-content" className="space-y-8">
         {/* Core Score Banner */}
-        <Card className="rounded-[2.5rem] border border-border/80 bg-slate-950/90 backdrop-blur-xl p-8 relative overflow-hidden shadow-2xl">
+        <Card className="rounded-3xl border border-slate-800 bg-slate-950 p-8 relative overflow-hidden shadow-lg">
           <div className="flex flex-col md:flex-row items-center justify-between gap-8 relative z-10">
             <div className="space-y-2 text-center md:text-left">
-              <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-indigo-500/10 text-cyan-400 text-[10px] font-mono font-bold uppercase tracking-wider">
+              <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-blue-500/15 text-blue-300 text-[10px] font-mono font-bold uppercase tracking-wider">
                 <Award className="w-3.5 h-3.5" /> Skillnox Socratic Placement Audit
               </div>
               <div className="flex items-baseline justify-center md:justify-start gap-3">
-                <span className="font-heading text-5xl sm:text-6xl font-black text-foreground">
+                <span className="font-heading text-5xl sm:text-6xl font-bold tabular-nums text-white">
                   {overall}%
                 </span>
                 <Badge
                   className={cn(
                     "text-xs font-mono uppercase tracking-wider px-3 py-1",
                     overall >= 80 ? "bg-emerald-600 text-white" :
-                    overall >= 70 ? "bg-indigo-600 text-white" :
+                    overall >= 70 ? "bg-blue-600 text-white" :
                     overall >= 50 ? "bg-amber-600 text-white" : "bg-destructive text-white"
                   )}
                 >
@@ -330,20 +350,20 @@ export default function InterviewResults() {
                    overall >= 50 ? 'Requires Drill Mentorship ★' : 'Action Required'}
                 </Badge>
               </div>
-              <p className="text-xs text-muted-foreground font-mono">
+              <p className="text-xs text-slate-400 font-mono">
                 Evaluated against Bloom's Cognitive Taxonomy and Recruiter Benchmarks.
               </p>
             </div>
 
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-6">
-              <ScoreRing score={interview.technicalScore} label="Technical" color="text-indigo-400" sublabel="Bloom Depth" />
-              <ScoreRing score={interview.communicationScore} label="Communication" color="text-cyan-400" sublabel="STAR Clarity" />
-              <ScoreRing score={interview.emotionScore} label="Composure" color="text-pink-400" sublabel="Stress Poise" />
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-6 tabular-nums">
+              <ScoreRing score={interview.technicalScore} label="Technical" color="text-blue-400" sublabel="Bloom Depth" />
+              <ScoreRing score={interview.communicationScore} label="Communication" color="text-sky-400" sublabel="STAR Clarity" />
+              <ScoreRing score={interview.emotionScore} label="Composure" color="text-amber-400" sublabel="Stress Poise" />
               <ScoreRing score={interview.voiceScore} label="Acoustic" color="text-emerald-400" sublabel="Cadence" />
             </div>
           </div>
           <div data-html2canvas-ignore="true">
-            <BorderBeam size={340} duration={14} colorFrom="#6366F1" colorTo="#06B6D4" />
+            <BorderBeam size={340} duration={14} colorFrom="#2563EB" colorTo="#10B981" />
           </div>
         </Card>
 
@@ -375,10 +395,17 @@ export default function InterviewResults() {
                   <span>Steady vocal tone and confident speech pacing under technical questioning.</span>
                 </div>
               )}
-              <div className="flex items-start gap-2.5 text-xs">
-                <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
-                <span>Zero tab-switching or proxy anomalies detected during session.</span>
-              </div>
+              {(interview.integrityScore ?? 100) >= 95 ? (
+                <div className="flex items-start gap-2.5 text-xs">
+                  <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
+                  <span>Zero tab-switching or proxy anomalies detected during session.</span>
+                </div>
+              ) : (
+                <div className="flex items-start gap-2.5 text-xs">
+                  <AlertCircle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+                  <span>Session proctoring recorded an integrity score of {Math.round(interview.integrityScore ?? 0)}%.</span>
+                </div>
+              )}
             </CardContent>
           </Card>
 
@@ -429,7 +456,7 @@ export default function InterviewResults() {
                       </div>
                       <p className="font-heading font-bold text-sm md:text-base text-foreground">{question.question}</p>
                     </div>
-                    {question.score !== null ? (
+                    {question.score !== null && question.score !== undefined ? (
                       <Badge 
                         className={cn(
                           "text-xs font-mono font-bold shrink-0",
@@ -438,23 +465,27 @@ export default function InterviewResults() {
                       >
                         {Math.round(question.score)}%
                       </Badge>
-                    ) : (
+                    ) : question.userAnswer && question.userAnswer.trim() ? (
                       <Badge variant="secondary" className="animate-pulse text-xs font-mono">
                         Analyzing...
+                      </Badge>
+                    ) : (
+                      <Badge variant="outline" className="text-xs font-mono text-muted-foreground">
+                        Not Reached
                       </Badge>
                     )}
                   </div>
                   
                   {question.userAnswer && (
-                    <div className="p-3.5 rounded-xl bg-slate-900/70 border border-slate-800 text-xs space-y-1">
-                      <span className="font-mono text-[10px] text-cyan-400 font-bold uppercase tracking-wider">Candidate Spoken Response:</span>
-                      <p className="text-slate-200 leading-relaxed italic">&ldquo;{question.userAnswer}&rdquo;</p>
+                    <div className="p-3.5 rounded-xl bg-muted/50 border border-border text-xs space-y-1">
+                      <span className="font-mono text-[10px] text-primary font-bold uppercase tracking-wider">Candidate Spoken Response:</span>
+                      <p className="text-foreground leading-relaxed italic">&ldquo;{question.userAnswer}&rdquo;</p>
                     </div>
                   )}
 
                   {question.feedback && (
-                    <div className="p-3.5 rounded-xl bg-indigo-500/10 border border-indigo-500/20 text-xs space-y-1">
-                      <span className="font-mono text-[10px] text-indigo-400 font-bold uppercase tracking-wider flex items-center gap-1">
+                    <div className="p-3.5 rounded-xl bg-primary/5 border border-primary/20 text-xs space-y-1">
+                      <span className="font-mono text-[10px] text-primary font-bold uppercase tracking-wider flex items-center gap-1">
                         <Sparkles className="w-3 h-3" /> Socratic AI Rubric Feedback:
                       </span>
                       <p className="text-foreground leading-relaxed">{question.feedback.split('\n\nHow to answer:')[0]}</p>
@@ -469,7 +500,7 @@ export default function InterviewResults() {
 
       <div className="flex justify-center gap-4 pt-4" data-html2canvas-ignore="true">
         <Link href="/interview/start">
-          <Button size="lg" className="rounded-xl px-8 h-12 bg-indigo-600 hover:bg-indigo-500 text-white font-bold text-xs shadow-lg shadow-indigo-600/25">
+          <Button size="lg" className="rounded-xl px-8 h-12 bg-primary hover:bg-primary/90 text-primary-foreground font-bold text-xs shadow-sm">
             Practice Another Socratic Interview →
           </Button>
         </Link>

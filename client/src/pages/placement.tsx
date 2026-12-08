@@ -1,4 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
+import { Link } from "wouter";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -22,13 +23,13 @@ import { BorderBeam } from "@/components/ui/border-beam";
 import type { PlacementProbability, Interview } from "@shared/schema";
 import { cn } from "@/lib/utils";
 
-function ProbabilityCard({ 
-  days, 
-  probability, 
-  isHighlighted 
-}: { 
-  days: number; 
-  probability: number | null; 
+function ProbabilityCard({
+  days,
+  probability,
+  isHighlighted
+}: {
+  days: number;
+  probability: number | null;
   isHighlighted?: boolean;
 }) {
   const displayValue = probability !== null ? Math.round(probability) : 0;
@@ -94,10 +95,12 @@ export default function PlacementPage() {
             <Target className="w-10 h-10 text-primary" />
           </div>
           <div className="space-y-2">
-            <h2 className="text-3xl font-black tracking-tight">Intelligence Deficit</h2>
-            <p className="text-muted-foreground max-w-sm mx-auto font-medium">Complete at least 3 AI sessions to generate your predictive placement trajectory.</p>
+            <h2 className="text-3xl font-black tracking-tight">Placement Forecast Pending</h2>
+            <p className="text-muted-foreground max-w-sm mx-auto font-medium">Complete your mock interview sessions to unlock personalized placement probability forecasting.</p>
           </div>
-          <Button className="rounded-2xl h-14 px-8 font-black uppercase tracking-widest text-xs">Start Session</Button>
+          <Link href="/interview/start">
+            <Button className="rounded-2xl h-14 px-8 font-black uppercase tracking-widest text-xs">Start Mock Interview</Button>
+          </Link>
           <BorderBeam />
         </Card>
       </div>
@@ -145,7 +148,7 @@ export default function PlacementPage() {
               {[
                 { label: "Technical Proficiency", val: factors.technical, color: "from-blue-500 to-cyan-400" },
                 { label: "Communication Flow", val: factors.communication, color: "from-emerald-500 to-teal-400" },
-                { label: "Resume Portfolio", val: factors.resume, color: "from-purple-500 to-pink-400" },
+                { label: "Resume Portfolio", val: factors.resume, color: "from-sky-600 to-blue-500" },
                 { label: "Market Resonance", val: factors.market, color: "from-orange-500 to-red-400" }
               ].map((f, i) => (
                 <div key={i} className="space-y-3">
@@ -154,7 +157,7 @@ export default function PlacementPage() {
                     <span className="text-sm font-black">{Math.round(f.val || 0)}%</span>
                   </div>
                   <div className="h-2.5 w-full bg-muted/50 rounded-full overflow-hidden border border-border">
-                    <motion.div 
+                    <motion.div
                       className={cn("h-full bg-gradient-to-r", f.color)}
                       initial={{ width: 0 }}
                       animate={{ width: `${f.val || 0}%` }}
@@ -199,7 +202,7 @@ export default function PlacementPage() {
               </div>
               <div className="space-y-1 border-l border-border">
                 <p className="text-2xl font-black tracking-tighter text-emerald-500">
-                  {completedInterviews.length > 0 
+                  {completedInterviews.length > 0
                     ? Math.round(completedInterviews.reduce((acc, i) => acc + (i.overallScore || 0), 0) / completedInterviews.length)
                     : 0}%
                 </p>

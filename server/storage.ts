@@ -2,6 +2,7 @@ import {
   users,
   resumes,
   jobDescriptions,
+  careerApplications,
   interviews,
   interviewQuestions,
   personalityAssessments,
@@ -16,6 +17,8 @@ import {
   type InsertResume,
   type JobDescription,
   type InsertJobDescription,
+  type CareerApplication,
+  type InsertCareerApplication,
   type Interview,
   type InsertInterview,
   type InterviewQuestion,
@@ -57,6 +60,13 @@ export interface IStorage {
   getJobDescription(id: string): Promise<JobDescription | undefined>;
   createJobDescription(jd: InsertJobDescription): Promise<JobDescription>;
   updateJobDescription(id: string, data: Partial<InsertJobDescription>): Promise<JobDescription>;
+
+  // Career-Ops Applications operations
+  getCareerApplicationsByUserId(userId: string): Promise<CareerApplication[]>;
+  getCareerApplication(id: string): Promise<CareerApplication | undefined>;
+  createCareerApplication(app: InsertCareerApplication): Promise<CareerApplication>;
+  updateCareerApplication(id: string, data: Partial<InsertCareerApplication>): Promise<CareerApplication>;
+  deleteCareerApplication(id: string): Promise<void>;
 
   // Interview operations
   getInterviewsByUserId(userId: string, limit?: number, offset?: number): Promise<Interview[]>;
@@ -179,6 +189,9 @@ export class DatabaseStorage implements IStorage {
   }
 
   async deleteUser(id: string): Promise<void> {
+    // Release referencing rows without CASCADE before deleting user cleanly
+    await db.update(systemLogs).set({ userId: null }).where(eq(systemLogs.userId, id));
+    await db.delete(careerApplications).where(eq(careerApplications.userId, id));
     await db.delete(users).where(eq(users.id, id));
   }
 
@@ -226,6 +239,41 @@ export class DatabaseStorage implements IStorage {
   async updateJobDescription(id: string, data: Partial<InsertJobDescription>): Promise<JobDescription> {
     const [updated] = await db.update(jobDescriptions).set(data).where(eq(jobDescriptions.id, id)).returning();
     return updated;
+  }
+
+  // Career-Ops Applications operations
+  async getCareerApplicationsByUserId(userId: string): Promise<CareerApplication[]> {
+    return await db
+      .select()
+      .from(careerApplications)
+      .where(eq(careerApplications.userId, userId))
+      .orderBy(desc(careerApplications.createdAt));
+  }
+
+  async getCareerApplication(id: string): Promise<CareerApplication | undefined> {
+    const [row] = await db
+      .select()
+      .from(careerApplications)
+      .where(eq(careerApplications.id, id));
+    return row;
+  }
+
+  async createCareerApplication(appData: InsertCareerApplication): Promise<CareerApplication> {
+    const [created] = await db.insert(careerApplications).values(appData).returning();
+    return created;
+  }
+
+  async updateCareerApplication(id: string, data: Partial<InsertCareerApplication>): Promise<CareerApplication> {
+    const [updated] = await db
+      .update(careerApplications)
+      .set({ ...data, updatedAt: new Date() })
+      .where(eq(careerApplications.id, id))
+      .returning();
+    return updated;
+  }
+
+  async deleteCareerApplication(id: string): Promise<void> {
+    await db.delete(careerApplications).where(eq(careerApplications.id, id));
   }
 
   // Interview operations

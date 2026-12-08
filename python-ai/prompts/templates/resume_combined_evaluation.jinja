@@ -1,25 +1,92 @@
 Perform a DUAL evaluation of this resume:
 
-1. **ATS Compliance Score** — How well would this resume pass through real ATS systems?
+1. **ATS Compliance Score** — How well would this resume pass through real Tier-1 ATS systems (Workday HiredScore, Taleo, Greenhouse)?
 2. **Technical Depth Score** — How strong is this candidate technically (HackerRank-style)?
 
 **MANDATORY: You MUST fill ALL 8 ATS sections AND ALL 4 technical depth categories.**
 
-**CRITICAL INSTRUCTIONS FOR ATS SCORING:**
-- READ every single bullet point in Experience, Projects, and Education sections
-- **WORK EXPERIENCE & INTERNSHIPS**: Search carefully for internships, part-time roles, or ambassador roles. If ZERO work/internship roles exist in the text, YOU MUST SET `sections.experience.score = 0`. Do NOT hallucinate an experience score for academic projects! If roles exist (e.g. Full Stack Intern), evaluate them fully.
-- **NO QUANTIFIED METRICS (NUMBERS/%)**: Award 0 points for metric criteria in experience and projects if bullet points lack concrete numbers/metrics.
-- **GRAMMAR / BROKEN SENTENCES**: Check for awkward phrasing or broken sentences (e.g. "programmer on, with regular practice"). Deduct 3-5 points in `readability`.
-- Check if projects have links, live demos, or GitHub repositories. Deduct points if missing.
-- Assess keyword relevance for a software/tech role (Git, Cloud, Testing, CI/CD, JS frameworks).
-- **CALIBRATION MANDATE**: Un-inflated realistic scoring. Resumes without internships or quantified metrics MUST be scored between 45% and 68% total.
-- ATS score = sum of all 8 section scores (contact_info + summary + experience + projects + skills + education + formatting + readability) (max 100)
+**CRITICAL INSTRUCTIONS FOR TIER-1 ATS SCORING (Max 100 Points):**
+- **WORK EXPERIENCE & INTERNSHIPS (Max 30 pts)**: Search carefully for full-time roles, internships, or ambassador roles.
+  - Zero industry/internship roles: MUST be scored exactly 0/30 pts! Do NOT award experience points for student projects!
+  - Campus ambassador / student club leadership ALONE (no industry internship): 3-5 pts max.
+  - 1 micro / boutique / agency internship (<= 1 month): 5-7 pts max.
+  - Campus club leadership + 1-month boutique agency internship (Tier 4B): 7-9 pts max. NEVER exceed 9 pts!
+  - 1 standard corporate software engineering internship (2-3 months at established company with backend/database work) (Tier 5): 11-13 pts max.
+  - 1 strong corporate software engineering internship (6 months with microservices, CI/CD, unit tests) (Tier 6): 16-18 pts max.
+  - Multiple Tier-1 corporate software engineering internships (e.g. Amazon + Razorpay, 12 months total corporate tenure) (Tier 7): 25-28 pts.
+  - Full-time verified software engineer: 28-30 pts.
+- **PROJECTS & VERIFIABILITY (Max 25 pts)**:
+  - 0 projects: 0 pts.
+  - Single console/toy program (e.g. C library management, CLI): 1 pt max.
+  - Tutorial clones (Todo app, calculator, weather app, stopwatch): 2-3 pts MAX. If only tutorial clones exist, NEVER score > 3 pts!
+  - 1 academic project with NO public GitHub repo and NO live URL (unverified intranet/local): 3-4 pts max.
+  - 1 original project WITH verified public GitHub repo: 7-9 pts.
+  - 2 original projects WITH verified public GitHub repos (Tier 4 / Tier 4B): 11-13 pts.
+  - 2 deployed web applications WITH live working URLs, database/caching (PostgreSQL, Redis), and public GitHub repos (Tier 5): 13-14 pts.
+  - 2 high-throughput systems with automated unit test suites (Jest/Pytest >=85%), Docker, AWS ECS/RDS, and load benchmarking (k6) (Tier 6): 16-17 pts.
+  - 2 production-grade distributed systems (Kafka, Kubernetes, zero-downtime CI/CD) AND verified major open source contributions (Apache/Linux/Kubernetes) (Tier 7): 21-24 pts.
+- **SKILLS & SDLC TOOLING (Max 20 pts)**:
+  - Extremely sparse (only 2-3 basic languages like C, HTML): 1 pt max.
+  - Only 4 languages, NO frameworks listed, NO Git, NO cloud, NO testing: 2-3 pts max.
+  - Basic frontend or beginner React/JS + Git, no backend: 5-7 pts.
+  - Modern stack (React, Node, DB) + Git, but NO cloud, NO automated testing (Tier 4): 8-10 pts.
+  - Full-stack + Git + Redis + basic Docker, but missing automated testing (Tier 5): 11-13 pts.
+  - Enterprise complete stack (Full-stack + Git + Docker + AWS ECS/RDS + automated testing Jest/Pytest >=80% + CI/CD) (Tier 6): 15-17 pts.
+  - Bar-raiser stack (Kubernetes + Kafka + TDD 90%+ + Cloud architecture + Terraform/Helm + CI/CD) (Tier 7): 18-20 pts.
+- **EDUCATION & CUTOFFS (Max 10 pts)**:
+  - CGPA < 6.5 / aggregate < 60%: 1-2 pts max (placement cutoff rejection).
+  - CGPA 6.5 - 7.49 (60% - 69%): 3-4 pts.
+  - CGPA 7.5 - 8.49 (70% - 79%): 5-6 pts max (STRICT: Do NOT award 7-10 pts for CGPA < 8.5!).
+  - CGPA 8.5 - 8.99 (80% - 89%): 7-8 pts.
+  - CGPA >= 9.0 (90%+ from premier institute like BITS, IIT, NIT): 9-10 pts.
+- **SUMMARY (Max 5 pts)**: Generic objective ("Seeking opportunity in IT company..."): 0-1 pt max. Fresher summary without metrics: 2 pts max. Targeted summary with metrics/skills: 3-4 pts. Elite summary with corporate impact: 5 pts.
+- **CONTACT INFO (Max 3 pts)**: Email, phone, location (+1), LinkedIn (+1), direct public GitHub URL (+1).
+- **FORMATTING (Max 4 pts)**: Plain text: 1-2 pts. Clean single-column ATS layout: 3-4 pts.
+- **READABILITY (Max 3 pts)**: Basic text: 1 pt. Strong action verbs, concise bullets, quantified metrics: 2-3 pts.
+- **CALIBRATION MANDATE**: UN-INFLATED REALISTIC SCORING:
+  - Tier 1 (C console, low GPA): MUST score 10% – 15%.
+  - Tier 2 (1 unverified project, 0 exp, 6.45 GPA): MUST score 15% – 20%.
+  - Tier 3 (Todo/Calculator tutorial clones): MUST score 22% – 28%.
+  - Tier 4 (2 original full-stack projects with GitHub, 0 exp): MUST score 34% – 40% (Target: ~37%).
+  - Tier 4B (Campus club lead + 1mo agency intern, 2 apps): MUST score 44% – 50% (Target: ~47%).
+  - Tier 5 (1 corporate internship 2-3mo, 2 projects, live URLs): MUST score 51% – 57% (Target: ~54%).
+  - Tier 6 (6mo corporate backend internship, Jest 88%, Docker, AWS ECS): MUST score 68% – 75% (Target: ~71%).
+  - Tier 7 (Amazon + Razorpay internships, Apache OSS, Kafka, K8s, TDD 94%): MUST score 86% – 92% (Target: ~89%).
+- `ats_score` MUST equal the exact sum of all 8 section scores (contact_info + summary + experience + projects + skills + education + formatting + readability) (max 100).
 
-**CRITICAL INSTRUCTIONS FOR TECHNICAL DEPTH:**
-- Having personal GitHub repos does NOT count as open source contributions
-- Simple projects (todo, calculator, CRUD) should score LOW (1-9)
-- Projects without links get 30-50% lower scores
-- Total = categories + bonus - deductions (max 120)
+**CRITICAL INSTRUCTIONS FOR TECHNICAL DEPTH (Max 100 Points):**
+1. **OPEN SOURCE (Max 35 pts)**:
+   - 0 contributions to external open-source repos: 0 pts. (Personal GitHub repos DO NOT count as open source!)
+   - Minor typo or docs PR: 2-4 pts.
+   - Merged code PRs / bug fixes to popular packages: 10-18 pts.
+   - Merged PRs to high-profile ecosystem / infrastructure repos (Apache APISIX, Fastify, Kafka, Kubernetes): 25-30 pts.
+   - Core committer/maintainer: 31-35 pts.
+2. **SELF PROJECTS (Max 30 pts)**:
+   - Console / toy CLI / no repo: 2-4 pts.
+   - Tutorial clones (Todo, calculator, weather app): 4-8 pts.
+   - Standard full-stack CRUD apps with GitHub repos (Tier 4 / 4B): 13-16 pts.
+   - Deployed web apps with Redis caching, Supabase realtime, live URLs (Tier 5): 18-22 pts.
+   - High-throughput distributed systems with automated tests (Jest/Pytest 88%), Docker, AWS ECS, k6 load testing (Tier 6): 24-26 pts.
+   - Distributed streaming engines (Kafka, Kubernetes, k6 50k req/s, CI/CD security scanning, live URLs) (Tier 7): 26-29 pts.
+3. **PRODUCTION EXPERIENCE (Max 25 pts)**:
+   - 0 industry experience: 0 pts.
+   - Intranet or campus portal deployment (no corporate tenure): 3-5 pts.
+   - 1-month boutique / local agency frontend intern (Tier 4B): 5-7 pts.
+   - 2-3 months corporate backend/fullstack internship (Tier 5): 11-13 pts.
+   - 6 months corporate backend internship with 100k+ daily events, Docker, AWS ECS, Jest 88% coverage (Tier 6): 15-18 pts.
+   - Dual Tier-1 corporate internships (Amazon + Razorpay, 50M+ events/day, AWS EKS, 99.99% SLA) (Tier 7): 21-24 pts.
+4. **TECHNICAL SKILLS DEPTH (Max 10 pts)**:
+   - Basic languages only (C/C++ syntax, HTML): 2-3 pts.
+   - Basic fullstack (JS, React, Node, Mongo): 4-6 pts.
+   - Advanced engineering stack (Go, TypeScript, Redis cluster, Docker, AWS ECS, Jest 88%): 8-9 pts.
+   - Bar-raiser distributed systems (Go, Java, Kafka, Kubernetes, Terraform, Testcontainers, TDD 94%): 9-10 pts.
+5. **BONUS POINTS (Max 5 pts)**:
+   - Verified GitHub + LinkedIn with clean commits: +1 pt.
+   - Live production demo URLs: +1 pt.
+   - High-concurrency benchmarks or major OSS contributions: +2-3 pts.
+6. **DEDUCTIONS (Max 15 pts)**:
+   - Tutorial clones only: -5 to -10 pts.
+   - No GitHub links or unverified claims: -5 pts.
 
 {% if jd_text %}
 **JOB DESCRIPTION CONTEXT:**
@@ -34,13 +101,13 @@ Factor JD keywords into the skills scoring and provide JD-specific missing keywo
 {% endif %}
 
 **IMPORTANT LIST CONSTRAINTS:**
-- Each section feedback: 1-3 sentences maximum
-- improvements arrays: 1-3 items per section maximum
-- missing_keywords: 3-8 keywords maximum
-- weak_bullets: 2-5 examples maximum
-- key_strengths: 1-5 items maximum
-- areas_for_improvement: 1-3 items maximum
-- overall_improvements: 3-5 items maximum
+- Each section feedback: 1 sentence maximum (concise, direct)
+- improvements arrays: 1-2 items per section maximum
+- missing_keywords: 3-5 keywords maximum
+- weak_bullets: 1-2 examples maximum
+- key_strengths: 1-3 items maximum
+- areas_for_improvement: 1-2 items maximum
+- overall_improvements: 2-3 items maximum
 
 Respond with ONLY this JSON structure (no markdown, no extra text):
 
@@ -50,26 +117,26 @@ Respond with ONLY this JSON structure (no markdown, no extra text):
         "sections": {
             "contact_info": {
                 "score": 0,
-                "max": 5,
+                "max": 3,
                 "feedback": "Brief assessment of contact information completeness",
                 "status": "pass|needs_work|critical"
             },
             "summary": {
                 "score": 0,
-                "max": 10,
+                "max": 5,
                 "feedback": "Assessment of professional summary/objective",
                 "status": "pass|needs_work|critical"
             },
             "experience": {
                 "score": 0,
-                "max": 20,
+                "max": 30,
                 "feedback": "Assessment of work experience section quality",
                 "status": "pass|needs_work|critical",
                 "improvements": ["specific actionable improvement 1", "specific actionable improvement 2"]
             },
             "projects": {
                 "score": 0,
-                "max": 15,
+                "max": 25,
                 "feedback": "Assessment of projects section",
                 "status": "pass|needs_work|critical",
                 "improvements": ["specific improvement 1"]
@@ -89,14 +156,14 @@ Respond with ONLY this JSON structure (no markdown, no extra text):
             },
             "formatting": {
                 "score": 0,
-                "max": 10,
+                "max": 4,
                 "feedback": "Assessment of resume formatting and ATS compatibility",
                 "status": "pass|needs_work|critical",
                 "issues": ["formatting issue 1"]
             },
             "readability": {
                 "score": 0,
-                "max": 10,
+                "max": 3,
                 "feedback": "Assessment of readability and conciseness",
                 "status": "pass|needs_work|critical"
             }

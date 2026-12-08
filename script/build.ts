@@ -1,6 +1,7 @@
 import { build as esbuild } from "esbuild";
 import { build as viteBuild } from "vite";
-import { rm, readFile } from "fs/promises";
+import { rm, readFile, mkdir, cp, rename, readdir, stat, unlink } from "fs/promises";
+import path from "path";
 
 // server deps to bundle to reduce openat(2) syscalls
 // which helps cold start times
@@ -33,12 +34,23 @@ const allowlist = [
 ];
 
 async function buildAll() {
-  await rm("dist", { recursive: true, force: true });
+  const stagingDir = path.resolve("dist_staging");
+  const stagingPublic = path.join(stagingDir, "public");
+  const targetDir = path.resolve("dist");
+  const targetPublic = path.join(targetDir, "public");
 
-  console.log("building client...");
-  await viteBuild();
+  await rm(stagingDir, { recursive: true, force: true });
+  await mkdir(stagingPublic, { recursive: true });
 
-  console.log("building server...");
+  console.log("building client (staging without interrupting live dist/)...");
+  await viteBuild({
+    build: {
+      outDir: stagingPublic,
+      emptyOutDir: true,
+    },
+  });
+
+  console.log("building server (staging)...");
   const pkg = JSON.parse(await readFile("package.json", "utf-8"));
   const allDeps = [
     ...Object.keys(pkg.dependencies || {}),
@@ -51,7 +63,7 @@ async function buildAll() {
     platform: "node",
     bundle: true,
     format: "cjs",
-    outfile: "dist/index.cjs",
+    outfile: path.join(stagingDir, "index.cjs"),
     define: {
       "process.env.NODE_ENV": '"production"',
     },
@@ -59,6 +71,48 @@ async function buildAll() {
     external: externals,
     logLevel: "info",
   });
+
+  // Zero-downtime deploy copy order:
+  // 1) Copy all hashed assets & non-index static files first so no index.html ever references missing chunks
+  await mkdir(targetPublic, { recursive: true });
+  const stagedEntries = await readdir(stagingPublic, { withFileTypes: true });
+  for (const entry of stagedEntries) {
+    if (entry.name === "index.html") continue;
+    await cp(path.join(stagingPublic, entry.name), path.join(targetPublic, entry.name), {
+      recursive: true,
+      force: true,
+    });
+  }
+
+  // 2) Atomically swap index.html last after all hashed chunks are already on disk
+  const tmpIndex = path.join(targetPublic, "index.html.next");
+  await cp(path.join(stagingPublic, "index.html"), tmpIndex, { force: true });
+  await rename(tmpIndex, path.join(targetPublic, "index.html"));
+
+  // 3) Prune orphaned hashed assets older than 7 days while keeping recent active-tab assets intact
+  const targetAssetsDir = path.join(targetPublic, "assets");
+  const stagedAssetsDir = path.join(stagingPublic, "assets");
+  try {
+    const newAssetSet = new Set(await readdir(stagedAssetsDir));
+    const oldAssetEntries = await readdir(targetAssetsDir);
+    const cutoffMs = Date.now() - 7 * 24 * 60 * 60 * 1000;
+    for (const fname of oldAssetEntries) {
+      if (newAssetSet.has(fname)) continue;
+      try {
+        const fpath = path.join(targetAssetsDir, fname);
+        const st = await stat(fpath);
+        if (st.mtimeMs < cutoffMs) {
+          await unlink(fpath);
+        }
+      } catch {}
+    }
+  } catch {}
+
+  const tmpServerFile = path.join(targetDir, "index.cjs.next");
+  await cp(path.join(stagingDir, "index.cjs"), tmpServerFile, { force: true });
+  await rename(tmpServerFile, path.join(targetDir, "index.cjs"));
+
+  await rm(stagingDir, { recursive: true, force: true });
 }
 
 buildAll().catch((err) => {

@@ -46,12 +46,12 @@ export default function InterviewsPage() {
     switch (type) {
       case 'technical': return 'bg-blue-100 text-blue-800 dark:bg-blue-900 dark:text-blue-200';
       case 'hr': return 'bg-green-100 text-green-800 dark:bg-green-900 dark:text-green-200';
-      case 'behavioral': return 'bg-purple-100 text-purple-800 dark:bg-purple-900 dark:text-purple-200';
+      case 'behavioral': return 'bg-sky-100 text-sky-800 dark:bg-sky-900 dark:text-sky-200';
       case 'company': return 'bg-orange-100 text-orange-800 dark:bg-orange-900 dark:text-orange-200';
-      case 'gd': return 'bg-pink-100 text-pink-800 dark:bg-pink-900 dark:text-pink-200';
+      case 'gd': return 'bg-amber-100 text-amber-800 dark:bg-amber-900 dark:text-amber-200';
       case 'project': return 'bg-yellow-100 text-yellow-800 dark:bg-yellow-900 dark:text-yellow-200';
-      case 'resume_based': return 'bg-orange-100 text-orange-800 dark:bg-orange-900 dark:text-orange-200';
-      case 'system_design': return 'bg-indigo-100 text-indigo-800 dark:bg-indigo-900 dark:text-indigo-200';
+      case 'resume_based': return 'bg-emerald-100 text-emerald-800 dark:bg-emerald-900 dark:text-emerald-200';
+      case 'system_design': return 'bg-blue-100 text-blue-800 dark:bg-blue-900 dark:text-blue-200';
       default: return 'bg-gray-100 text-gray-800 dark:bg-gray-800 dark:text-gray-200';
     }
   };
@@ -193,8 +193,8 @@ export default function InterviewsPage() {
             </div>
           ) : (
             <div className="text-center py-16 px-4">
-              <div className="w-20 h-20 bg-gradient-to-br from-primary/20 via-purple-500/10 to-primary/5 border border-primary/20 rounded-3xl flex items-center justify-center mx-auto mb-6 shadow-xl">
-                <Brain className="w-10 h-10 text-primary" />
+              <div className="w-16 h-16 bg-primary/10 border border-primary/20 rounded-2xl flex items-center justify-center mx-auto mb-6">
+                <Brain className="w-8 h-8 text-primary" />
               </div>
               <h3 className="text-xl font-bold mb-2">
                 {searchQuery ? 'No matching interviews found' : 'No Interviews Scheduled Yet'}

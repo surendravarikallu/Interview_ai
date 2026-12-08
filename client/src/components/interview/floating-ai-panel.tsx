@@ -124,7 +124,7 @@ export function FloatingAIPanel({
                         {[...Array(20)].map((_, i) => (
                             <motion.div
                                 key={i}
-                                className="w-1 bg-gradient-to-t from-indigo-500 to-purple-500 rounded-full"
+                                className="w-1 bg-primary/85 rounded-full"
                                 animate={{
                                     height: ["20%", "100%", "20%"],
                                 }}

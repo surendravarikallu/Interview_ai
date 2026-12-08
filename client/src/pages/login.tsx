@@ -31,7 +31,7 @@ export default function Login() {
 
       const data = await response.json();
       if (!response.ok) throw new Error(data.message || "Authentication failed");
-      if (data.token) localStorage.setItem("token", data.token);
+      localStorage.removeItem("token");
 
       toast({ title: "Welcome back!", description: "Access granted to Skillnox Intelligence." });
       window.location.href = "/";
@@ -44,14 +44,13 @@ export default function Login() {
 
   return (
     <div className="min-h-screen flex flex-col items-center justify-center bg-background relative overflow-hidden p-6">
-      {/* Background Ambience */}
-      <div className="absolute top-0 left-0 w-full h-full bg-[radial-gradient(circle_at_50%_50%,_rgba(99,102,241,0.05)_0%,_transparent_50%)]" />
-      <div className="absolute -top-24 -left-24 w-96 h-96 bg-primary/10 rounded-full blur-[120px] animate-pulse" />
-      <div className="absolute -bottom-24 -right-24 w-96 h-96 bg-purple-500/10 rounded-full blur-[120px] animate-pulse" />
+      {/* Subtle architectural radial glow */}
+      <div className="absolute inset-0 tech-radial-bg pointer-events-none" />
 
       <motion.button
-        initial={{ opacity: 0, x: -20 }}
+        initial={{ opacity: 0, x: -12 }}
         animate={{ opacity: 1, x: 0 }}
+        transition={{ duration: 0.25, ease: [0.16, 1, 0.3, 1] }}
         onClick={() => (window.location.href = "/")}
         className="absolute top-8 left-8 flex items-center gap-2 text-sm font-semibold text-muted-foreground hover:text-foreground transition-colors group z-20"
       >
@@ -60,26 +59,25 @@ export default function Login() {
       </motion.button>
 
       <motion.div
-        initial={{ opacity: 0, scale: 0.95, y: 20 }}
+        initial={{ opacity: 0, scale: 0.98, y: 12 }}
         animate={{ opacity: 1, scale: 1, y: 0 }}
-        transition={{ duration: 0.5, ease: "easeOut" }}
+        transition={{ duration: 0.3, ease: [0.16, 1, 0.3, 1] }}
         className="w-full max-w-md relative z-10"
       >
-        <Card className="rounded-[2.5rem] glass-card overflow-hidden border-border relative">
-          <CardHeader className="space-y-6 pt-12 pb-8 text-center">
+        <Card className="rounded-3xl surface-raised overflow-hidden border-border relative shadow-lg">
+          <CardHeader className="space-y-5 pt-10 pb-6 text-center">
             <div className="flex items-center justify-center">
-              <div className="w-16 h-16 rounded-2xl bg-primary/10 border border-primary/20 flex items-center justify-center shadow-inner relative group">
-                <Brain className="w-8 h-8 text-primary group-hover:scale-110 transition-transform" />
-                <div className="absolute inset-0 bg-primary/20 blur-xl opacity-0 group-hover:opacity-100 transition-opacity rounded-full" />
+              <div className="w-14 h-14 rounded-2xl bg-primary text-primary-foreground flex items-center justify-center shadow-sm">
+                <Brain className="w-7 h-7" />
               </div>
             </div>
-            <div className="space-y-2">
-              <CardTitle className="text-3xl font-black tracking-tight">Welcome Back</CardTitle>
-              <CardDescription className="text-sm font-medium">Sign in to your Skillnox account</CardDescription>
+            <div className="space-y-1.5">
+              <CardTitle className="text-2xl font-bold tracking-tight">Sign in to Skillnox AI</CardTitle>
+              <CardDescription className="text-sm">Campus Placement &amp; Career Operations Portal</CardDescription>
             </div>
           </CardHeader>
-          
-          <CardContent className="px-10 pb-12">
+
+          <CardContent className="px-8 pb-10">
             <form onSubmit={handleSubmit} className="space-y-6">
               <div className="space-y-4 text-left">
                 <div className="space-y-2">
@@ -87,9 +85,9 @@ export default function Login() {
                   <Input
                     id="identifier"
                     type="text"
-                    placeholder="Email or Roll Number (e.g. 23JK1A0535)"
+                    placeholder="Email or Roll No. (e.g. 23JK1A0535)"
                     required
-                    className="h-14 bg-muted/30 border-border rounded-2xl focus:ring-primary focus:border-primary px-6 font-medium"
+                    className="h-12 bg-muted/30 border-border rounded-xl focus:ring-primary focus:border-primary px-4 font-medium"
                     value={formData.identifier}
                     onChange={(e) => setFormData({ ...formData, identifier: e.target.value })}
                   />
@@ -102,7 +100,7 @@ export default function Login() {
                       type={showPassword ? "text" : "password"}
                       placeholder="Enter your password"
                       required
-                      className="h-14 bg-muted/30 border-border rounded-2xl focus:ring-primary focus:border-primary pl-6 pr-14 font-medium"
+                      className="h-12 bg-muted/30 border-border rounded-xl focus:ring-primary focus:border-primary pl-4 pr-12 font-medium"
                       value={formData.password}
                       onChange={(e) => setFormData({ ...formData, password: e.target.value })}
                     />
@@ -123,7 +121,7 @@ export default function Login() {
                 </div>
               </div>
 
-              <Button type="submit" className="w-full h-14 rounded-2xl bg-indigo-600 hover:bg-indigo-500 text-white text-sm font-bold shadow-lg shadow-indigo-600/25 transition-all active:scale-[0.98]" disabled={isLoading}>
+              <Button type="submit" className="w-full h-12 rounded-xl bg-primary hover:bg-primary/90 text-primary-foreground text-sm font-bold shadow-sm transition-colors" disabled={isLoading}>
                 {isLoading ? (
                   <div className="flex items-center gap-2">
                     <Loader2 className="w-4 h-4 animate-spin" />

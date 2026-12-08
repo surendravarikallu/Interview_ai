@@ -16,19 +16,25 @@ export function serveStatic(app: Express) {
     immutable: true,
   }));
 
-  // Other static files (favicon, etc.) get short cache
+  // Other static files (favicon, manifest, etc.) get short cache, but NEVER index.html
   app.use(express.static(distPath, {
     maxAge: "1h",
+    index: false,
   }));
 
-  // Do not fall through to index.html for missing /assets requests
+  // Do not fall through to index.html for missing /assets or /api requests
   app.all("/assets/*", (_req, res) => {
     res.status(404).send("Asset not found");
   });
+  app.all("/api/*", (_req, res) => {
+    res.status(404).json({ message: "API endpoint not found" });
+  });
 
-  // fall through to index.html for client-side routing
+  // fall through to index.html for client-side routing — never cache HTML shell
   app.use("*", (_req, res) => {
-    res.setHeader("Cache-Control", "no-cache");
+    res.setHeader("Cache-Control", "no-cache, no-store, must-revalidate");
+    res.setHeader("Pragma", "no-cache");
+    res.setHeader("Expires", "0");
     res.sendFile(path.resolve(distPath, "index.html"));
   });
 }

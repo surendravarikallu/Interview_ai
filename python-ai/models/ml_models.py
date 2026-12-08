@@ -150,9 +150,10 @@ class SkillGapAnalyzer:
         text_lower = text.lower()
         found_skills = []
 
-        for category, skills in self.skill_categories.items():
+        import re
+        for _category, skills in self.skill_categories.items():
             for skill in skills:
-                if skill in text_lower:
+                if re.search(rf"(?<![a-z0-9+#.]){re.escape(skill)}(?![a-z0-9+#])", text_lower):
                     found_skills.append(skill)
 
         return list(set(found_skills))
@@ -211,13 +212,14 @@ class ResumeScorer:
         word_count = len(resume_text.split())
 
         # Grammar and professionalism
-        grammar_score = 60
+        grammar_score = 10
         action_words_found = sum(1 for w in self.quality_keywords['grammar'] if w in text_lower)
-        grammar_score += min(25, action_words_found * 5)
+        grammar_score += min(50, action_words_found * 5)
         if word_count > 200:
-            grammar_score += 5
+            grammar_score += 15
         if word_count > 400:
-            grammar_score += 5
+            grammar_score += 15
+        grammar_score = min(100, grammar_score)
 
         # Structure score
         structure_score = 0
@@ -227,9 +229,9 @@ class ResumeScorer:
         structure_score = min(100, structure_score)
 
         # Technical depth
-        technical_score = 40
+        technical_score = 0
         tech_found = sum(1 for w in self.quality_keywords['technical_depth'] if w in text_lower)
-        technical_score += min(50, tech_found * 10)
+        technical_score += min(100, tech_found * 10)
         technical_score = min(100, technical_score)
 
         # Overall weighted score

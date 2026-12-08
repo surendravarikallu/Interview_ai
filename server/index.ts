@@ -11,6 +11,9 @@ import { setupInterviewWebSocket } from "./websocket";
 import { evaluationQueue } from "./evaluation-queue";
 import { storage } from "./storage";
 import { createFullInterviewWithQuestions } from "./questionGenerator";
+import { db, pool } from "./db";
+import { scheduledCampaigns } from "@shared/schema";
+import { and, eq } from "drizzle-orm";
 
 const app = express();
 app.set("trust proxy", 1);
@@ -24,14 +27,15 @@ declare module "http" {
 
 app.use(
   express.json({
-    limit: '50mb',
+    limit: '2mb',
     verify: (req, _res, buf) => {
       req.rawBody = buf;
     },
   }),
 );
 
-app.use(express.urlencoded({ limit: '50mb', extended: true }));
+app.use(express.raw({ type: ['audio/*', 'application/octet-stream'], limit: '25mb' }));
+app.use(express.urlencoded({ limit: '2mb', extended: true }));
 app.use(cookieParser());
 
 // Enable gzip compression for all responses
@@ -68,24 +72,11 @@ export function log(message: string, source = "express") {
 app.use((req, res, next) => {
   const start = Date.now();
   const path = req.path;
-  let capturedJsonResponse: Record<string, any> | undefined = undefined;
-
-  const originalResJson = res.json;
-  res.json = function (bodyJson, ...args) {
-    capturedJsonResponse = bodyJson;
-    return originalResJson.apply(res, [bodyJson, ...args]);
-  };
 
   res.on("finish", () => {
     const duration = Date.now() - start;
     if (path.startsWith("/api")) {
-      let logLine = `${req.method} ${path} ${res.statusCode} in ${duration}ms`;
-      if (capturedJsonResponse) {
-        const jsonStr = JSON.stringify(capturedJsonResponse);
-        logLine += ` :: ${jsonStr.length > 500 ? jsonStr.slice(0, 500) + '...' : jsonStr}`;
-      }
-
-      log(logLine);
+      log(`${req.method} ${path} ${res.statusCode} in ${duration}ms`);
     }
   });
 
@@ -94,7 +85,7 @@ app.use((req, res, next) => {
 
 (async () => {
   await registerRoutes(httpServer, app);
-  setupInterviewWebSocket(httpServer);
+  const wss = setupInterviewWebSocket(httpServer);
 
   app.use((err: any, _req: Request, res: Response, _next: NextFunction) => {
     const status = err.status || err.statusCode || 500;
@@ -119,6 +110,9 @@ app.use((req, res, next) => {
   const port = parseInt(process.env.PORT || "5070", 10);
   httpServer.listen(port, () => {
     log(`serving on port ${port}`);
+    if (typeof process.send === "function") {
+      process.send("ready");
+    }
   });
 
   let campaignWorkerInterval: NodeJS.Timeout;
@@ -135,39 +129,44 @@ app.use((req, res, next) => {
         );
 
         for (const campaign of pendingCampaigns) {
-          log(`[CampaignScheduler] Executing campaign: ${campaign.title} (${campaign.id})`);
-          
-          await storage.updateScheduledCampaign(campaign.id, { status: 'active' });
+          const [claimedCampaign] = await db
+            .update(scheduledCampaigns)
+            .set({ status: 'active' })
+            .where(and(eq(scheduledCampaigns.id, campaign.id), eq(scheduledCampaigns.status, 'pending')))
+            .returning();
+          if (!claimedCampaign) continue;
+
+          log(`[CampaignScheduler] Executing campaign: ${claimedCampaign.title} (${claimedCampaign.id})`);
 
           try {
             const allUsers = await storage.getAllUsers();
             const targetUsers = allUsers.filter(u => {
               if (u.role !== 'student') return false;
-              if (campaign.branch && u.department !== campaign.branch) return false;
+              if (claimedCampaign.branch && u.department !== claimedCampaign.branch) return false;
               return true;
             });
 
-            log(`[CampaignScheduler] Targeting ${targetUsers.length} students for branch: ${campaign.branch || 'All'}`);
+            log(`[CampaignScheduler] Targeting ${targetUsers.length} students for branch: ${claimedCampaign.branch || 'All'}`);
 
             for (const student of targetUsers) {
               log(`[CampaignScheduler] Automatically enrolling student ${student.firstName} ${student.lastName} (${student.id})`);
               await createFullInterviewWithQuestions({
                 userId: student.id,
-                types: campaign.company ? ['company'] : ['communication', 'technical', 'hr'],
-                difficulty: campaign.difficulty as any,
-                type: campaign.company ? 'company' : 'technical',
-                company: campaign.company || null,
-                simulationMode: campaign.simulationMode || 'combined',
+                types: claimedCampaign.company ? ['company'] : ['communication', 'technical', 'hr'],
+                difficulty: claimedCampaign.difficulty as any,
+                type: claimedCampaign.company ? 'company' : 'technical',
+                company: claimedCampaign.company || null,
+                simulationMode: claimedCampaign.simulationMode || 'combined',
                 trendingEnabled: true,
                 status: 'pending',
               });
             }
 
-            await storage.updateScheduledCampaign(campaign.id, { status: 'completed' });
-            log(`[CampaignScheduler] Completed campaign: ${campaign.title}`);
+            await storage.updateScheduledCampaign(claimedCampaign.id, { status: 'completed' });
+            log(`[CampaignScheduler] Completed campaign: ${claimedCampaign.title}`);
           } catch (err: any) {
-            console.error(`[CampaignScheduler] Failed executing campaign ${campaign.id}:`, err);
-            await storage.updateScheduledCampaign(campaign.id, { status: 'pending' });
+            console.error(`[CampaignScheduler] Failed executing campaign ${claimedCampaign.id}:`, err);
+            await storage.updateScheduledCampaign(claimedCampaign.id, { status: 'pending' });
           }
         }
       } catch (err) {
@@ -185,23 +184,57 @@ app.use((req, res, next) => {
     log(`Skipping campaign scheduler on worker instance ${instanceId}`);
   }
 
-  const gracefulShutdown = () => {
+  let shuttingDown = false;
+  const gracefulShutdown = async () => {
+    if (shuttingDown) return;
+    shuttingDown = true;
     log("Shutting down server gracefully...");
     evaluationQueue.shutdown();
     if (campaignWorkerInterval) {
       clearInterval(campaignWorkerInterval);
     }
-    httpServer.close(() => {
-      log("Http server closed.");
-      process.exit(0);
-    });
-    
-    setTimeout(() => {
+
+    const forceTimer = setTimeout(() => {
       console.error("Force exit after timeout.");
       process.exit(1);
     }, 10000);
+    forceTimer.unref();
+
+    // Notify connected WebSocket interview sessions with Service Restart (1012) so clients reconnect immediately
+    try {
+      wss.clients.forEach((client) => {
+        try {
+          if (client.readyState === client.OPEN) {
+            client.close(1012, "Server reloading cleanly; reconnecting");
+          } else {
+            client.terminate();
+          }
+        } catch {}
+      });
+      wss.close();
+    } catch {}
+
+    httpServer.close(async () => {
+      log("Http server closed.");
+      try {
+        await pool.end();
+        log("Database pool closed.");
+      } catch {}
+      process.exit(0);
+    });
+
+    // Drop idle HTTP keep-alive connections promptly so reload finishes inside PM2 kill_timeout
+    try {
+      (httpServer as any).closeIdleConnections?.();
+    } catch {}
   };
 
   process.on("SIGTERM", gracefulShutdown);
   process.on("SIGINT", gracefulShutdown);
+  // Windows PM2 graceful reload support via shutdown_with_message IPC
+  process.on("message", (msg) => {
+    if (msg === "shutdown") {
+      gracefulShutdown();
+    }
+  });
 })();

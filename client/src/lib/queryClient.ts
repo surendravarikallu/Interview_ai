@@ -19,12 +19,7 @@ export async function apiRequest(
   url: string,
   data?: unknown | undefined,
 ): Promise<Response> {
-  const token = localStorage.getItem("token");
   const headers: Record<string, string> = data ? { "Content-Type": "application/json" } : {};
-
-  if (token) {
-    headers["Authorization"] = `Bearer ${token}`;
-  }
 
   const res = await fetch(url, {
     method,
@@ -43,20 +38,11 @@ export const getQueryFn: <T>(options: {
 }) => QueryFunction<T> =
   ({ on401: unauthorizedBehavior }) =>
     async ({ queryKey }) => {
-      const token = localStorage.getItem("token");
-      const headers: Record<string, string> = {};
-
-      if (token) {
-        headers["Authorization"] = `Bearer ${token}`;
-      }
-
       const res = await fetch(queryKey.join("/") as string, {
         credentials: "include",
-        headers,
       });
 
       if (unauthorizedBehavior === "returnNull" && res.status === 401) {
-        localStorage.removeItem("token");
         return null;
       }
 
@@ -76,7 +62,7 @@ export const queryClient = new QueryClient({
       refetchOnMount: true, // Refetch on component mount if stale
     },
     mutations: {
-      retry: 1,
+      retry: false,
     },
   },
 });

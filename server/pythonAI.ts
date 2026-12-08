@@ -4,133 +4,131 @@
  */
 
 const PYTHON_AI_SERVICE_URL = process.env.PYTHON_AI_SERVICE_URL || 'http://localhost:8060';
+const PYTHON_AI_STANDBY_URL = process.env.PYTHON_AI_STANDBY_URL || 'http://127.0.0.1:8061';
 const AI_SERVICE_API_KEY = process.env.AI_SERVICE_API_KEY || '';
+
+function getPythonServiceCandidates(): string[] {
+  const configured = (process.env.PYTHON_AI_SERVICE_URLS || '')
+    .split(',')
+    .map(s => s.trim())
+    .filter(Boolean);
+  return Array.from(new Set([PYTHON_AI_SERVICE_URL, ...configured, PYTHON_AI_STANDBY_URL].filter(Boolean)));
+}
 
 function sanitizeGeneratedQuestion(question?: string | null): string | null {
   if (!question) return null;
 
-  // Remove common prefixes and filler text - more aggressive cleaning
   let cleaned = question
-    // Remove opening phrases (case insensitive, with variations)
-    .replace(/^(sure|certainly|absolutely|okay|yes|well|alright)[,!.\s-]*/gi, '')
-    .replace(/^(here('?s| is|'re)\b.*?:)/gi, '')
-    .replace(/^(additionally|also|furthermore|moreover|plus|and)[,!.\s-]*/gi, '')
-    // Remove interviewer context notes (more patterns)
-    .replace(/the interviewer is looking for[^.]*\./gi, '')
-    .replace(/interviewer.*?looking for[^.]*\./gi, '')
-    .replace(/looking for experience with[^.]*\./gi, '')
-    .replace(/looking for[^.]*\./gi, '')
-    // Remove "technical interview question" type prefixes
-    .replace(/^(here's|here is)\s+(a|an|the)\s+(technical|hr|behavioral|interview)\s+question[:\s]*/gi, '')
-    .replace(/^(this is|this's)\s+(a|an|the)\s+(technical|hr|behavioral|interview)\s+question[:\s]*/gi, '')
-    // Remove closing phrases
-    .replace(/good luck!?.*$/gi, '')
-    .replace(/note:.*$/gi, '')
-    .replace(/this.*?question.*?$/gi, '')
-    .replace(/finally[,.]\s*/gi, '')
-    .replace(/also[,.]\s*/gi, '')
-    // Remove multiple spaces and clean up
+    .replace(/^(sure|certainly|absolutely|okay|yes|alright)[,!.\s]+/gi, '')
+    .replace(/^(well)[,!\s]+/gi, '')
+    .replace(/^(here('?s| is|'re)\b[^:]*:)/gi, '')
+    .replace(/^(additionally|furthermore|moreover)[,!\s]+/gi, '')
+    .replace(/\bthe interviewer is looking for[^.]*\./gi, '')
+    .replace(/^(here's|here is|this is)\s+(a|an|the)\s+(technical|hr|behavioral|interview)\s+question[:\s]*/gi, '')
+    .replace(/\bgood luck!?\s*$/gi, '')
+    .replace(/(?:^|\s)note:\s.*$/gi, '')
     .replace(/\s+/g, ' ')
     .trim();
 
-  // If the cleaned text is empty or too short, return null
   if (cleaned.length < 10) return null;
 
-  // Break into sentences and find the actual question
+  // Preserve technical tokens like Node.js, e.g., i.e. when splitting sentences
   const sentences = cleaned
-    .split(/(?<=[?.!])\s+/)
+    .split(/(?<!\b(?:e\.g|i\.e|vs|etc|Node|Next|Express|React|Vue|Angular|ASP|Dr|Mr|Ms))(?<=[?!]|\.(?!\s*[a-z0-9]))\s+/i)
     .map(s => s.trim())
-    .filter(s => s.length > 10 && !s.match(/^(also|finally|additionally|plus|and)[,.\s]/i)); // Filter out very short fragments and filler starts
+    .filter(s => s.length > 8);
 
-  if (sentences.length === 0) return null;
+  if (sentences.length === 0) return cleaned;
 
-  // Prioritize sentences ending with '?'
-  const questionSentence = sentences.find(s => s.endsWith('?') && s.length > 15);
-  if (questionSentence) {
-    // If question has multiple parts, try to extract just the main question
-    const questionParts = questionSentence.split(/\.\s+(?=[A-Z])/); // Split on sentence boundaries
-    const mainQuestion = questionParts.find(p => p.includes('?') && p.length > 15) || questionParts[0];
-    return mainQuestion.trim();
+  const qIdx = sentences.findIndex(s => s.endsWith('?') && s.length > 15);
+  if (qIdx >= 0) {
+    // Include up to 1 concise setup sentence before the question if brief
+    if (qIdx > 0 && sentences[qIdx - 1].length <= 160 && !sentences[qIdx].includes(sentences[qIdx - 1])) {
+      return `${sentences[qIdx - 1]} ${sentences[qIdx]}`.trim();
+    }
+    return sentences[qIdx].trim();
   }
 
-  // If no question mark, take the first substantial sentence that looks like a question
-  const firstSubstantial = sentences.find(s =>
-    s.length > 20 &&
-    (s.toLowerCase().includes('how') ||
-      s.toLowerCase().includes('what') ||
-      s.toLowerCase().includes('why') ||
-      s.toLowerCase().includes('explain') ||
-      s.toLowerCase().includes('describe') ||
-      s.toLowerCase().includes('write') ||
-      s.toLowerCase().includes('implement'))
-  );
-
-  if (firstSubstantial) {
-    return firstSubstantial.trim();
-  }
-
-  // Fallback: return first sentence if it's substantial
-  return sentences[0]?.trim() || null;
+  return sentences[0]?.trim() || cleaned;
 }
 
-async function callPythonService(endpoint: string, method: 'GET' | 'POST', body?: any, file?: { data: Buffer; filename: string; contentType: string }): Promise<any> {
-  const url = `${PYTHON_AI_SERVICE_URL}${endpoint}`;
+async function callPythonService(
+  endpoint: string,
+  method: 'GET' | 'POST',
+  body?: any,
+  file?: { data: Buffer; filename: string; contentType: string },
+  timeoutMs: number = 60000
+): Promise<any> {
+  const baseUrls = getPythonServiceCandidates();
 
-  try {
-    let options: RequestInit = {
-      method,
-      headers: {},
-    };
-
+  const buildRequestOptions = (): RequestInit => {
+    const options: RequestInit = { method, headers: {} };
     if (AI_SERVICE_API_KEY) {
       (options.headers as Record<string, string>)['X-API-Key'] = AI_SERVICE_API_KEY;
     }
-
     if (file) {
-      // For file uploads - use FormData (available in Node.js 18+)
       // @ts-ignore - FormData is available in Node.js 18+
       const formData = new FormData();
       // @ts-ignore
       const blob = new Blob([file.data], { type: file.contentType });
       formData.append('file', blob, file.filename);
-
       if (body && body.transcript) {
         formData.append('transcript', body.transcript);
       }
-
       options.body = formData;
-      // Don't set Content-Type header - let fetch set it with boundary
     } else if (body) {
       (options.headers as Record<string, string>)['Content-Type'] = 'application/json';
       options.body = JSON.stringify(body);
     }
+    return options;
+  };
 
-    const response = await fetch(url, {
-      ...options,
-      signal: AbortSignal.timeout(60000), // 60 second timeout
-    });
+  for (let i = 0; i < baseUrls.length; i++) {
+    const baseUrl = baseUrls[i].replace(/\/$/, '');
+    const url = `${baseUrl}${endpoint}`;
+    const hasStandby = i < baseUrls.length - 1;
+    // Try primary normally; fail over immediately to blue-green standby only on transport/502/503 error
+    const perAttemptTimeout = i === 0 ? timeoutMs : Math.min(timeoutMs, 15000);
 
-    if (!response.ok) {
-      const errorText = await response.text();
-      console.error(`Python AI service error: ${response.status} - ${errorText}`);
+    try {
+      const response = await fetch(url, {
+        ...buildRequestOptions(),
+        signal: AbortSignal.timeout(perAttemptTimeout),
+      });
+
+      if (!response.ok) {
+        if ((response.status === 502 || response.status === 503 || response.status === 504) && hasStandby) {
+          console.warn(`[PythonAI] Upstream ${baseUrl} returned ${response.status}, trying standby...`);
+          continue;
+        }
+        const errorText = await response.text();
+        console.error(`Python AI service error: ${response.status} - ${errorText}`);
+        console.error(`Failed endpoint: ${url}`);
+        return null;
+      }
+
+      return await response.json();
+    } catch (error) {
+      const isConnectOrTimeoutErr = error instanceof Error && (
+        error.name === 'TimeoutError' ||
+        error.name === 'AbortError' ||
+        error.message.includes('fetch failed') ||
+        (error as any)?.cause?.code === 'ECONNREFUSED' ||
+        (error as any)?.cause?.code === 'ECONNRESET'
+      );
+      if (isConnectOrTimeoutErr && hasStandby) {
+        console.warn(`[PythonAI] Upstream ${baseUrl} unavailable/timed out, failing over to standby...`);
+        continue;
+      }
+      console.error(`Error calling Python AI service: ${error}`);
       console.error(`Failed endpoint: ${url}`);
-      // Return default values on error
+      if (error instanceof Error) {
+        console.error(`Error message: ${error.message}`);
+      }
       return null;
     }
-
-    const data = await response.json();
-    return data;
-  } catch (error) {
-    console.error(`Error calling Python AI service: ${error}`);
-    console.error(`Failed endpoint: ${url}`);
-    // Log more details about the error
-    if (error instanceof Error) {
-      console.error(`Error message: ${error.message}`);
-      console.error(`Error stack: ${error.stack}`);
-    }
-    // Return null to indicate error, caller should handle fallback
-    return null;
   }
+  return null;
 }
 
 export async function parseResume(resumeText: string) {
@@ -287,35 +285,52 @@ export async function generateFollowUpQuestion(
  * Returns raw audio bytes (WAV or MP3).
  */
 export async function textToSpeech(text: string): Promise<Buffer | null> {
-  const url = `${PYTHON_AI_SERVICE_URL}/api/tts`;
-  try {
-    const headers: Record<string, string> = {
-      'Content-Type': 'application/json',
-    };
-    if (AI_SERVICE_API_KEY) {
-      headers['X-API-Key'] = AI_SERVICE_API_KEY;
-    }
+  const baseUrls = getPythonServiceCandidates();
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+  };
+  if (AI_SERVICE_API_KEY) {
+    headers['X-API-Key'] = AI_SERVICE_API_KEY;
+  }
 
-    const response = await fetch(url, {
-      method: 'POST',
-      headers,
-      body: JSON.stringify({ text }),
-      signal: AbortSignal.timeout(20000),
-    });
+  for (let i = 0; i < baseUrls.length; i++) {
+    const url = `${baseUrls[i].replace(/\/$/, '')}/api/tts`;
+    const hasStandby = i < baseUrls.length - 1;
+    try {
+      const response = await fetch(url, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ text }),
+        signal: AbortSignal.timeout(20000),
+      });
 
-    if (!response.ok) {
-      console.error(`[TTS] Python TTS error: ${response.status}`);
+      if (!response.ok) {
+        if ((response.status === 502 || response.status === 503 || response.status === 504) && hasStandby) {
+          continue;
+        }
+        console.error(`[TTS] Python TTS error: ${response.status}`);
+        return null;
+      }
+
+      const ct = (response.headers.get('content-type') || '').toLowerCase();
+      if (ct.includes('application/json')) {
+        return null;
+      }
+
+      const arrayBuffer = await response.arrayBuffer();
+      const buffer = Buffer.from(arrayBuffer);
+      console.log(`[TTS] Generated audio: ${buffer.length} bytes for text: "${text.substring(0, 40)}..."`);
+      return buffer;
+    } catch (error) {
+      if (hasStandby) {
+        console.warn(`[TTS] Upstream ${url} failed, trying standby...`);
+        continue;
+      }
+      console.error(`[TTS] Error calling TTS service:`, error);
       return null;
     }
-
-    const arrayBuffer = await response.arrayBuffer();
-    const buffer = Buffer.from(arrayBuffer);
-    console.log(`[TTS] Generated audio: ${buffer.length} bytes for text: "${text.substring(0, 40)}..."`);
-    return buffer;
-  } catch (error) {
-    console.error(`[TTS] Error calling TTS service:`, error);
-    return null;
   }
+  return null;
 }
 
 // ---------------------------------------------------------------------------
@@ -334,6 +349,7 @@ interface GroqKeySlot {
 class GroqKeyPoolManager {
   private slots: GroqKeySlot[] = [];
   private readonly maxConcurrentPerKey = 2; // Strict cap to prevent 429 concurrency blocks
+  private rrIndex = 0;
   private queue: Array<{
     resolve: (slot: GroqKeySlot | null) => void;
     timer: NodeJS.Timeout;
@@ -356,12 +372,16 @@ class GroqKeyPoolManager {
     console.log(`[GroqKeyPool] Initialized with ${this.slots.length} keys (Total concurrent lanes: ${this.slots.length * this.maxConcurrentPerKey})`);
   }
 
-  private getAvailableSlot(): GroqKeySlot | null {
+  private getAvailableSlot(excludeKeys?: Set<string>): GroqKeySlot | null {
+    if (this.slots.length === 0) return null;
     const now = Date.now();
     let bestSlot: GroqKeySlot | null = null;
     let minCalls = Infinity;
 
-    for (const slot of this.slots) {
+    for (let offset = 0; offset < this.slots.length; offset++) {
+      const idx = (this.rrIndex + offset) % this.slots.length;
+      const slot = this.slots[idx];
+      if (excludeKeys && excludeKeys.has(slot.key)) continue;
       if (slot.cooldownUntil <= now && slot.activeCalls < this.maxConcurrentPerKey) {
         if (slot.activeCalls < minCalls) {
           minCalls = slot.activeCalls;
@@ -369,16 +389,19 @@ class GroqKeyPoolManager {
         }
       }
     }
+    if (bestSlot) {
+      this.rrIndex = (this.slots.indexOf(bestSlot) + 1) % this.slots.length;
+    }
     return bestSlot;
   }
 
-  public async acquireSlot(timeoutMs = 3500): Promise<GroqKeySlot | null> {
+  public async acquireSlot(timeoutMs = 3500, excludeKeys?: Set<string>): Promise<GroqKeySlot | null> {
     if (this.slots.length === 0) {
       this.refreshKeys();
     }
     if (this.slots.length === 0) return null;
 
-    const immediate = this.getAvailableSlot();
+    const immediate = this.getAvailableSlot(excludeKeys);
     if (immediate) {
       immediate.activeCalls++;
       return immediate;
@@ -404,12 +427,18 @@ class GroqKeyPoolManager {
     });
   }
 
-  public releaseSlot(slot: GroqKeySlot, wasRateLimited = false) {
+  public releaseSlot(slot: GroqKeySlot, outcome: boolean | 'ok' | 'rate_limit' | 'transient_error' | 'auth_error' = 'ok') {
     slot.activeCalls = Math.max(0, slot.activeCalls - 1);
-    if (wasRateLimited) {
+    const kind = outcome === true ? 'rate_limit' : (outcome === false ? 'ok' : outcome);
+    if (kind === 'rate_limit') {
       slot.total429++;
-      slot.cooldownUntil = Date.now() + 15000; // 15s cooldown
+      slot.cooldownUntil = Date.now() + 15000;
       console.warn(`[GroqKeyPool] Key ${slot.key.slice(0, 10)}... rate limited. In cooldown for 15s`);
+    } else if (kind === 'auth_error') {
+      slot.cooldownUntil = Date.now() + 300000;
+      console.warn(`[GroqKeyPool] Key ${slot.key.slice(0, 10)}... auth rejected. In cooldown for 5m`);
+    } else if (kind === 'transient_error') {
+      slot.cooldownUntil = Date.now() + 5000;
     } else {
       slot.totalSuccess++;
     }
@@ -430,21 +459,66 @@ class GroqKeyPoolManager {
 
 const groqPool = new GroqKeyPoolManager();
 
+const WHISPER_SILENCE_ARTIFACTS = new Set([
+  'thank you',
+  'thank you.',
+  'thanks',
+  'thanks.',
+  'thanks for watching',
+  'thanks for watching.',
+  'thank you for watching',
+  'thank you for watching.',
+  'you',
+  'you.',
+  'so',
+  'so.',
+  'bye',
+  'bye.',
+  'bye-bye',
+  'bye bye',
+  '...',
+]);
+
+function isWhisperSilenceHallucination(data: any, rawText: string): boolean {
+  const normalized = rawText.trim().toLowerCase().replace(/[!?]+$/g, '');
+  if (!normalized || normalized.length <= 1) return true;
+
+  const segments = Array.isArray(data?.segments) ? data.segments : [];
+  if (segments.length > 0) {
+    const allHighNoSpeech = segments.every((s: any) => typeof s?.no_speech_prob === 'number' && s.no_speech_prob > 0.78);
+    const allLowLogProb = segments.every((s: any) => typeof s?.avg_logprob === 'number' && s.avg_logprob < -1.25);
+    if (allHighNoSpeech && (normalized.length < 40 || allLowLogProb)) {
+      return true;
+    }
+    if (WHISPER_SILENCE_ARTIFACTS.has(normalized)) {
+      return segments.some((s: any) => typeof s?.no_speech_prob === 'number' && s.no_speech_prob > 0.25);
+    }
+    return false;
+  }
+
+  return WHISPER_SILENCE_ARTIFACTS.has(normalized);
+}
+
 /**
  * Server-side Speech-to-Text using Groq Cloud Whisper with Burst Queue & Multi-Key Failover.
  */
-async function transcribeWithGroqDirect(audioData: Buffer, contentType: string): Promise<string> {
-  const model = process.env.GROQ_STT_MODEL || 'whisper-large-v3-turbo';
+async function transcribeWithGroqDirect(audioData: Buffer, contentType: string): Promise<{ ok: boolean; text: string }> {
+  if (!audioData || audioData.length < 256) {
+    return { ok: true, text: '' };
+  }
 
-  // Retry across healthy slots up to 3 times
+  const model = process.env.GROQ_STT_MODEL || 'whisper-large-v3-turbo';
+  const triedKeys = new Set<string>();
+
   for (let attempt = 0; attempt < 3; attempt++) {
-    const slot = await groqPool.acquireSlot(3000);
+    const slot = await groqPool.acquireSlot(2500, triedKeys);
     if (!slot) {
-      console.warn(`[STT Direct Groq] Queue wait exceeded or all keys in cooldown (Attempt ${attempt + 1}/3)`);
+      console.warn(`[STT Direct Groq] No healthy untried keys available (Attempt ${attempt + 1}/3)`);
       break;
     }
+    triedKeys.add(slot.key);
 
-    let rateLimited = false;
+    let releaseOutcome: 'ok' | 'rate_limit' | 'transient_error' | 'auth_error' = 'transient_error';
     try {
       let filename = 'recording.webm';
       if (contentType.includes('wav')) filename = 'recording.wav';
@@ -465,34 +539,47 @@ async function transcribeWithGroqDirect(audioData: Buffer, contentType: string):
           'Authorization': `Bearer ${slot.key}`
         },
         body: formData,
-        signal: AbortSignal.timeout(15000)
+        signal: AbortSignal.timeout(6000)
       });
 
       if (response.ok) {
         const data = await response.json() as any;
         const text = (data.text || '').trim();
-        groqPool.releaseSlot(slot, false);
-        if (text) {
-          return text;
+        releaseOutcome = 'ok';
+        groqPool.releaseSlot(slot, 'ok');
+        if (!text || isWhisperSilenceHallucination(data, text)) {
+          if (text) {
+            console.log(`[STT Direct Groq] Filtered silence hallucination: "${text}"`);
+          }
+          return { ok: true, text: '' };
         }
-        console.warn(`[STT Direct Groq] Key ${slot.key.slice(0, 8)} returned empty transcript`);
-        return '';
+        return { ok: true, text };
       } else if (response.status === 429) {
-        rateLimited = true;
-        groqPool.releaseSlot(slot, true);
+        releaseOutcome = 'rate_limit';
+        groqPool.releaseSlot(slot, 'rate_limit');
         console.warn(`[STT Direct Groq] Key ${slot.key.slice(0, 8)} hit 429 rate limit. Failing over...`);
+      } else if (response.status === 401 || response.status === 403) {
+        releaseOutcome = 'auth_error';
+        groqPool.releaseSlot(slot, 'auth_error');
+        console.warn(`[STT Direct Groq] Key ${slot.key.slice(0, 8)} auth error (${response.status}).`);
+      } else if (response.status === 400) {
+        const errText = await response.text();
+        releaseOutcome = 'ok';
+        groqPool.releaseSlot(slot, 'ok');
+        console.warn(`[STT Direct Groq] Key ${slot.key.slice(0, 8)} status 400 (skipping retries): ${errText.slice(0, 120)}`);
+        return { ok: false, text: '' };
       } else {
         const errText = await response.text();
-        groqPool.releaseSlot(slot, false);
+        groqPool.releaseSlot(slot, 'transient_error');
         console.warn(`[STT Direct Groq] Key ${slot.key.slice(0, 8)} status ${response.status}: ${errText.slice(0, 100)}`);
       }
     } catch (err: any) {
-      groqPool.releaseSlot(slot, rateLimited);
+      groqPool.releaseSlot(slot, releaseOutcome);
       console.warn(`[STT Direct Groq] Key ${slot.key.slice(0, 8)} request error: ${err?.message || err}`);
     }
   }
 
-  return '';
+  return { ok: false, text: '' };
 }
 
 export async function transcribeAudio(
@@ -500,48 +587,67 @@ export async function transcribeAudio(
   contentType: string = 'audio/webm',
   clientTranscript?: string
 ): Promise<string> {
-  // 1. Primary: Direct Groq Cloud Whisper STT with Burst Queue (~0.25s ultra-fast)
-  const directResult = await transcribeWithGroqDirect(audioData, contentType);
-  if (directResult && directResult.trim().length > 0) {
-    return directResult.trim();
+  if (!audioData || audioData.length < 256) {
+    return (clientTranscript || '').trim();
   }
 
-  // 2. Circuit Breaker: If client transcript is available (from Web Speech API), use it immediately!
-  // Guarantees zero dropped answers and zero latency at peak load
+  // 1. Primary: Direct Groq Cloud Whisper STT
+  const directResult = await transcribeWithGroqDirect(audioData, contentType);
+  if (directResult.ok) {
+    if (directResult.text.trim().length > 0) {
+      return directResult.text.trim();
+    }
+    // Groq confirmed silence; only return clientTranscript if user spoke clearly via Web Speech
+    return (clientTranscript || '').trim();
+  }
+
+  // 2. Circuit Breaker: Client Web Speech fallback
   if (clientTranscript && clientTranscript.trim().length > 0) {
     console.log(`[STT] Using client Web Speech transcript fallback (${clientTranscript.length} chars)`);
     return clientTranscript.trim();
   }
 
-  // 3. Secondary Fallback: Python AI Microservice
-  console.log(`[STT] Groq Direct returned empty, trying Python AI fallback for ${audioData.length} bytes...`);
-  const url = `${PYTHON_AI_SERVICE_URL}/api/transcribe`;
-  try {
-    const formData = new FormData();
-    const blob = new Blob([audioData], { type: contentType });
-    formData.append('file', blob, 'recording.webm');
+  // 3. Secondary Fallback: Python AI Local Faster-Whisper across primary/standby candidates
+  console.log(`[STT] Groq Direct unavailable, trying Python AI local fallback for ${audioData.length} bytes...`);
+  const baseUrls = getPythonServiceCandidates();
+  for (let i = 0; i < baseUrls.length; i++) {
+    const url = `${baseUrls[i].replace(/\/$/, '')}/api/transcribe`;
+    const hasStandby = i < baseUrls.length - 1;
+    try {
+      const formData = new FormData();
+      const blob = new Blob([audioData], { type: contentType });
+      formData.append('file', blob, 'recording.webm');
+      formData.append('skip_groq', 'true');
 
-    const headers: Record<string, string> = {};
-    if (AI_SERVICE_API_KEY) {
-      headers['X-API-Key'] = AI_SERVICE_API_KEY;
-    }
+      const headers: Record<string, string> = {};
+      if (AI_SERVICE_API_KEY) {
+        headers['X-API-Key'] = AI_SERVICE_API_KEY;
+      }
 
-    const response = await fetch(url, {
-      method: 'POST',
-      headers,
-      body: formData,
-      signal: AbortSignal.timeout(20000),
-    });
+      const response = await fetch(url, {
+        method: 'POST',
+        headers,
+        body: formData,
+        signal: AbortSignal.timeout(25000),
+      });
 
-    if (response.ok) {
+      if (!response.ok) {
+        if ((response.status === 502 || response.status === 503 || response.status === 504) && hasStandby) {
+          continue;
+        }
+        break;
+      }
+
       const data = await response.json() as { success: boolean; text: string };
       const pyText = (data.text || '').trim();
-      if (pyText) {
+      if (pyText && !isWhisperSilenceHallucination(data, pyText)) {
         return pyText;
       }
+      break;
+    } catch (error) {
+      if (hasStandby) continue;
+      console.error(`[STT] Error calling Python STT service:`, error);
     }
-  } catch (error) {
-    console.error(`[STT] Error calling Python STT service:`, error);
   }
 
   return clientTranscript || '';
@@ -583,6 +689,100 @@ export async function generateInterviewFeedback(data: {
   }
 }
 
+export interface AgentTopicTurnState {
+  currentTopic: string;
+  topicTurnCount: number;
+  consecutiveStruggles: number;
+  topicsCovered: string[];
+  recentTurnScores: Array<{ topic: string; score: number; decision: string }>;
+}
+
+export function extractTopicStateFromSkillGraph(skillGraph: any, defaultTopic = "Core Technical Concepts"): AgentTopicTurnState {
+  const meta = skillGraph && typeof skillGraph === 'object' ? skillGraph._meta : null;
+  return {
+    currentTopic: typeof meta?.currentTopic === 'string' && meta.currentTopic.trim() ? meta.currentTopic : defaultTopic,
+    topicTurnCount: typeof meta?.topicTurnCount === 'number' && meta.topicTurnCount >= 1 ? meta.topicTurnCount : 1,
+    consecutiveStruggles: typeof meta?.consecutiveStruggles === 'number' && meta.consecutiveStruggles >= 0 ? meta.consecutiveStruggles : 0,
+    topicsCovered: Array.isArray(meta?.topicsCovered) ? meta.topicsCovered.map(String) : [],
+    recentTurnScores: Array.isArray(meta?.recentTurnScores) ? meta.recentTurnScores.slice(-8) : [],
+  };
+}
+
+export function advanceTopicState(
+  prevState: AgentTopicTurnState,
+  turnResponse: Pick<AgentInterviewTurnResponse, 'decision' | 'score' | 'next_topic'>,
+  candidateAnswer: string
+): AgentTopicTurnState {
+  const prevTopic = prevState.currentTopic || "Core Technical Concepts";
+  const nextTopic = (turnResponse.next_topic || prevTopic).trim();
+  const switchedTopic =
+    turnResponse.decision === "ADVANCE" ||
+    nextTopic.toLowerCase() !== prevTopic.trim().toLowerCase();
+
+  const updatedCovered = [...prevState.topicsCovered];
+  if (switchedTopic && prevTopic && !updatedCovered.some(t => t.toLowerCase() === prevTopic.toLowerCase())) {
+    updatedCovered.push(prevTopic);
+  }
+
+  const trimmed = (candidateAnswer || "").trim().toLowerCase();
+  const isStruggleAnswer =
+    turnResponse.score < 50 ||
+    /\b(don'?t know|dont know|do not know|unable to answer|can'?t answer|cannot answer|skip|move on|next question|no idea)\b/.test(trimmed);
+
+  const recentTurnScores = [
+    ...prevState.recentTurnScores,
+    { topic: prevTopic, score: turnResponse.score, decision: turnResponse.decision },
+  ].slice(-8);
+
+  return {
+    currentTopic: nextTopic || prevTopic,
+    topicTurnCount: switchedTopic ? 1 : prevState.topicTurnCount + 1,
+    consecutiveStruggles: switchedTopic ? 0 : (isStruggleAnswer ? prevState.consecutiveStruggles + 1 : 0),
+    topicsCovered: updatedCovered.slice(-20),
+    recentTurnScores,
+  };
+}
+
+function inferConciseTopicLabel(questionText: string, round: string): string {
+  const lower = questionText.toLowerCase();
+  const rLower = round.toLowerCase();
+  if (rLower === 'hr' || rLower === 'behavioral') {
+    if (/\b(conflict|disagree|difficult|team)\b/.test(lower)) return 'Conflict & Collaboration';
+    if (/\b(lead|initiative|mentor|ownership)\b/.test(lower)) return 'Leadership & Ownership';
+    if (/\b(fail|mistake|challenge|weakness|learn)\b/.test(lower)) return 'Resilience & Growth';
+    return 'Behavioral & Teamwork';
+  }
+  if (rLower === 'communication') return 'Communication & Articulation';
+  if (/\b(sql|database|dbms|index|acid|normali[sz]|join|transaction|postgres|mysql|mongo)\b/.test(lower)) return 'Databases & SQL';
+  if (/\b(oop|class|object|inheritance|polymorphism|encapsulation|abstraction|solid)\b/.test(lower)) return 'Object-Oriented Design';
+  if (/\b(process|thread|deadlock|mutex|semaphore|os|operating system|memory|paging)\b/.test(lower)) return 'Operating Systems & Concurrency';
+  if (/\b(http|https|tcp|udp|dns|tls|network|socket|cors|rest|graphql|api)\b/.test(lower)) return 'Networking & APIs';
+  if (/\b(react|dom|state|hook|frontend|browser|css|javascript|typescript)\b/.test(lower)) return 'Frontend & Web Architecture';
+  if (/\b(node|express|async|event loop|backend|microservice|cache|redis|queue)\b/.test(lower)) return 'Backend & Distributed Systems';
+  if (/\b(array|tree|graph|sort|search|dynamic programming|hash|complexity|big o|algorithm|data structure)\b/.test(lower)) return 'Data Structures & Algorithms';
+  if (/\b(system design|scalab|load balanc|sharding|throughput|latency)\b/.test(lower)) return 'System Design & Scalability';
+  if (/\b(auth|jwt|oauth|security|xss|csrf|sql injection|encrypt)\b/.test(lower)) return 'Application Security';
+  if (/\b(project|experience|architecture|built|deploy)\b/.test(lower)) return 'Project Architecture';
+  const words = questionText.replace(/[?.,!]+/g, '').trim().split(/\s+/).slice(0, 5).join(' ');
+  return words ? `Topic: ${words}` : `${round} Concepts`;
+}
+
+export function buildRemainingPlannedTopics(
+  unansweredRows: Array<{ question?: string | null; round?: string | null }>,
+  skipFirst = true
+): Array<{ topic: string; round: string; question: string }> {
+  const rows = skipFirst ? unansweredRows.slice(1) : unansweredRows;
+  const seenLabels = new Set<string>();
+  return rows.slice(0, 5).map((q, idx) => {
+    const round = String(q.round || 'technical');
+    const text = String(q.question || '').trim();
+    const baseLabel = inferConciseTopicLabel(text, round);
+    const label = seenLabels.has(baseLabel) ? `${baseLabel} (${idx + 1})` : baseLabel;
+    seenLabels.add(baseLabel);
+    return { topic: label, round, question: text };
+  }).filter(item => item.question.length > 0);
+}
+
 export interface AgentInterviewTurnPayload {
   interview_id: string;
   candidate_answer: string;
@@ -593,10 +793,17 @@ export interface AgentInterviewTurnPayload {
   skill_graph?: any;
   conversation_history?: Array<{ interviewer: string; candidate: string }>;
   resume_context?: string;
+  max_turns?: number;
+  topic_turn_count?: number;
+  consecutive_struggles?: number;
+  topics_covered?: string[];
+  recent_turn_scores?: Array<{ topic: string; score: number; decision: string }>;
+  remaining_planned_topics?: Array<{ topic: string; round: string; question: string }>;
+  interview_types?: string[];
 }
 
 export interface AgentInterviewTurnResponse {
-  decision: 'PROBE' | 'HINT' | 'ADVANCE' | 'WRAPUP';
+  decision: 'PROBE' | 'HINT' | 'ADVANCE' | 'WRAPUP' | 'CONCLUSION';
   reasoning: string;
   score: number;
   evidence_quote: string;
@@ -607,7 +814,7 @@ export interface AgentInterviewTurnResponse {
 
 export async function agentInterviewTurn(payload: AgentInterviewTurnPayload): Promise<AgentInterviewTurnResponse | null> {
   try {
-    const result = await callPythonService('/api/agent/interview-turn', 'POST', payload);
+    const result = await callPythonService('/api/agent/interview-turn', 'POST', payload, undefined, 18000);
     return result?.data || null;
   } catch (error) {
     console.error('[Agentic Turn] Error calling Python AI agent turn:', error);

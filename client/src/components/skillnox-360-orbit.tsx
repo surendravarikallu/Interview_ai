@@ -31,9 +31,9 @@ const STAGES: StageInfo[] = [
     id: "match",
     name: "Search & Match",
     badge: "1. SOURCE",
-    color: "#06B6D4", // Cyan
-    glowColor: "rgba(6, 182, 212, 0.4)",
-    textColor: "text-cyan-400",
+    color: "#0ea5e9", // Sky
+    glowColor: "rgba(14, 165, 233, 0.35)",
+    textColor: "text-sky-400",
     desc: "AI ranks batch resumes against company JDs with skill fit percentages",
     x: 330,
     y: 72,
@@ -55,9 +55,9 @@ const STAGES: StageInfo[] = [
     id: "mastermind",
     name: "MasterMind",
     badge: "3. INTERVIEW",
-    color: "#6366F1", // Indigo
-    glowColor: "rgba(99, 102, 241, 0.45)",
-    textColor: "text-indigo-400",
+    color: "#2563eb", // Cobalt
+    glowColor: "rgba(37, 99, 235, 0.4)",
+    textColor: "text-blue-400",
     desc: "Autonomous two-way Socratic voice interview powered by Groq sub-80ms engine",
     x: 115,
     y: 114,
@@ -67,9 +67,9 @@ const STAGES: StageInfo[] = [
     id: "proctor",
     name: "Proctor",
     badge: "4. VERIFY",
-    color: "#EC4899", // Pink
-    glowColor: "rgba(236, 72, 153, 0.45)",
-    textColor: "text-pink-400",
+    color: "#e11d48", // Crimson Rose
+    glowColor: "rgba(225, 29, 72, 0.35)",
+    textColor: "text-rose-400",
     desc: "Gaze tracking, tab-switch telemetry & anti-proxy verification for 100% integrity",
     x: 40,
     y: 72,
@@ -79,8 +79,8 @@ const STAGES: StageInfo[] = [
     id: "tutor",
     name: "Tutor",
     badge: "5. UPSKILL",
-    color: "#F59E0B", // Amber
-    glowColor: "rgba(245, 158, 11, 0.45)",
+    color: "#d97706", // Amber
+    glowColor: "rgba(217, 119, 6, 0.35)",
     textColor: "text-amber-400",
     desc: "Bloom's taxonomy gap drills and personalized mentorship on weak topics",
     x: 115,

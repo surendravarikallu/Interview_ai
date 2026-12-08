@@ -126,10 +126,15 @@ export default function AdminPage() {
       interviews: s.interviewCount || 0,
     }));
 
+    const csvCell = (val: unknown) => {
+      const s = String(val ?? "");
+      const safe = /^[=+\-@\t\r]/.test(s) ? `'${s}` : s;
+      return `"${safe.replace(/"/g, '""')}"`;
+    };
     const csv = [
       ['Name', 'Email', 'Department', 'Interviews'],
       ...data.map(row => [row.name, row.email, row.department, row.interviews])
-    ].map(row => row.join(',')).join('\n');
+    ].map(row => row.map(csvCell).join(',')).join('\n');
 
     const blob = new Blob([csv], { type: 'text/csv' });
     const url = URL.createObjectURL(blob);
@@ -145,11 +150,11 @@ export default function AdminPage() {
       {/* Admin Header Section */}
       <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-6">
         <div>
-          <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-indigo-500/10 border border-indigo-500/20 text-cyan-400 text-[10px] font-mono font-bold uppercase tracking-wider mb-3">
+          <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-primary/10 border border-primary/20 text-primary text-[10px] font-mono font-bold uppercase tracking-wider mb-3">
             <Activity className="w-3 h-3" />
-            T&P Placement Cell Command Center
+            T&amp;P Placement Cell Command Center
           </div>
-          <h1 className="font-heading text-3xl md:text-4xl font-black tracking-tight mb-2 text-foreground">
+          <h1 className="font-heading text-3xl md:text-4xl font-bold tracking-tight mb-2 text-foreground">
             Campus Drive Intelligence
           </h1>
           <p className="text-muted-foreground text-sm max-w-2xl">
@@ -187,7 +192,7 @@ export default function AdminPage() {
       <Card className="rounded-2xl border border-border/80 bg-slate-950 p-6 shadow-xl relative overflow-hidden">
         <div className="flex flex-col md:flex-row items-center justify-between gap-6 relative z-10">
           <div className="flex items-center gap-4">
-            <div className="w-12 h-12 rounded-2xl bg-indigo-500/20 border border-indigo-500/30 flex items-center justify-center text-cyan-400 shrink-0">
+            <div className="w-12 h-12 rounded-2xl bg-primary/20 border border-primary/30 flex items-center justify-center text-blue-400 shrink-0">
               <ShieldCheck className="w-6 h-6" />
             </div>
             <div>
@@ -198,15 +203,15 @@ export default function AdminPage() {
                 <span className="text-slate-600">•</span>
                 <span className="text-xs font-mono text-slate-400">70%+ Faculty Evaluation Hours Saved</span>
               </div>
-              <p className="font-heading font-bold text-sm text-foreground mt-0.5">
-                All mock interview sessions run against Groq LPU sub-80ms engine with anti-proxy gaze & window verification.
+              <p className="font-heading font-bold text-sm text-white mt-0.5">
+                All mock interview sessions run against Groq LPU sub-80ms engine with anti-proxy gaze &amp; window verification.
               </p>
             </div>
           </div>
-          <div className="flex items-center gap-6 shrink-0">
+          <div className="flex items-center gap-6 shrink-0 tabular-nums">
             <div className="text-right">
               <span className="text-xs font-mono text-slate-400">ENGINE LATENCY</span>
-              <p className="font-mono text-sm font-bold text-cyan-400">78ms (Groq LPU)</p>
+              <p className="font-mono text-sm font-bold text-blue-400">78ms (Groq LPU)</p>
             </div>
             <div className="h-8 w-[1px] bg-slate-800 hidden sm:block" />
             <div className="text-right">
@@ -215,7 +220,7 @@ export default function AdminPage() {
             </div>
           </div>
         </div>
-        <BorderBeam size={280} duration={14} colorFrom="#6366F1" colorTo="#06B6D4" />
+        <BorderBeam size={280} duration={14} colorFrom="#2563EB" colorTo="#10B981" />
       </Card>
 
       {/* Stats Quick Grid */}
@@ -224,18 +229,18 @@ export default function AdminPage() {
           [...Array(6)].map((_, i) => <Skeleton key={i} className="h-28 rounded-2xl" />)
         ) : (
           [
-            { title: "Total Students", value: stats?.totalStudents || 0, isPercent: false, icon: Users, color: "text-blue-400", border: "border-blue-500/20" },
-            { title: "Interviews Run", value: stats?.totalInterviews || 0, isPercent: false, icon: Brain, color: "text-indigo-400", border: "border-indigo-500/20" },
-            { title: "Avg Technical", value: stats?.avgTechnicalScore || 0, isPercent: true, icon: Zap, color: "text-cyan-400", border: "border-cyan-500/20" },
-            { title: "Avg HR Poise", value: stats?.avgHrScore || 0, isPercent: true, icon: Users, color: "text-emerald-400", border: "border-emerald-500/20" },
-            { title: "Avg GD Dynamics", value: stats?.avgGdScore || 0, isPercent: true, icon: Activity, color: "text-pink-400", border: "border-pink-500/20" },
-            { title: "Placement Index", value: stats?.avgPlacementProb || 0, isPercent: true, icon: Target, color: "text-amber-400", border: "border-amber-500/20" },
+            { title: "Total Students", value: stats?.totalStudents || 0, isPercent: false, icon: Users, color: "text-blue-600 dark:text-blue-400", border: "border-border" },
+            { title: "Interviews Run", value: stats?.totalInterviews || 0, isPercent: false, icon: Brain, color: "text-primary", border: "border-border" },
+            { title: "Avg Technical", value: stats?.avgTechnicalScore || 0, isPercent: true, icon: Zap, color: "text-sky-600 dark:text-sky-400", border: "border-border" },
+            { title: "Avg HR Poise", value: stats?.avgHrScore || 0, isPercent: true, icon: Users, color: "text-emerald-600 dark:text-emerald-400", border: "border-border" },
+            { title: "Avg GD Dynamics", value: stats?.avgGdScore || 0, isPercent: true, icon: Activity, color: "text-rose-600 dark:text-rose-400", border: "border-border" },
+            { title: "Placement Index", value: stats?.avgPlacementProb || 0, isPercent: true, icon: Target, color: "text-amber-600 dark:text-amber-400", border: "border-border" },
           ].map((item) => (
-            <Card key={item.title} className={cn("rounded-2xl border bg-card/80 backdrop-blur-xl p-4 shadow-md", item.border)}>
+            <Card key={item.title} className={cn("rounded-2xl border bg-card p-4 shadow-sm", item.border)}>
               <div className="flex items-start justify-between">
                 <div>
                   <p className="text-[10px] font-mono font-bold uppercase tracking-wider text-muted-foreground">{item.title}</p>
-                  <p className="font-heading text-2xl font-black mt-1 text-foreground">
+                  <p className="font-heading text-2xl font-bold tabular-nums mt-1 text-foreground">
                     {item.isPercent ? `${Math.round(item.value)}%` : item.value}
                   </p>
                 </div>
@@ -292,7 +297,7 @@ export default function AdminPage() {
                             <div className="relative">
                               <Avatar className="w-9 h-9 border border-border/80">
                                 <AvatarImage src={student.profileImageUrl || undefined} />
-                                <AvatarFallback className="font-bold text-xs bg-indigo-500/10 text-indigo-400">
+                                <AvatarFallback className="font-bold text-xs bg-primary/10 text-primary">
                                   {student.firstName?.[0] || 'S'}
                                 </AvatarFallback>
                               </Avatar>
@@ -303,7 +308,7 @@ export default function AdminPage() {
                               )}
                             </div>
                             <div>
-                              <p className="font-bold text-xs group-hover:text-cyan-400 transition-colors">
+                              <p className="font-bold text-xs group-hover:text-primary transition-colors">
                                 {`${student.firstName || ''} ${student.lastName || ''}`.trim() || 'Candidate'}
                               </p>
                               <p className="text-[11px] text-muted-foreground font-mono truncate max-w-[180px]">{student.email}</p>
@@ -316,10 +321,10 @@ export default function AdminPage() {
                           </Badge>
                         </TableCell>
                         <TableCell className="text-center">
-                          <span className="font-mono text-xs font-bold">{student.interviewCount || 0}</span>
+                          <span className="font-mono tabular-nums text-xs font-bold">{student.interviewCount || 0}</span>
                         </TableCell>
                         <TableCell className="text-right pr-6">
-                          <Button onClick={() => setLocation('/admin/students')} variant="ghost" size="icon" className="h-8 w-8 rounded-lg hover:bg-indigo-600 hover:text-white transition-all" title="View Student Audits">
+                          <Button onClick={() => setLocation('/admin/students')} variant="ghost" size="icon" className="h-8 w-8 rounded-lg hover:bg-primary hover:text-primary-foreground transition-colors" title="View Student Audits">
                             <ArrowUpRight className="w-4 h-4" />
                           </Button>
                         </TableCell>
@@ -384,7 +389,7 @@ export default function AdminPage() {
             <div className="space-y-2 text-xs font-mono">
               <div className="flex items-center justify-between p-2.5 rounded-xl bg-slate-900 border border-slate-800">
                 <span className="text-slate-400">Groq LPU (Audio + LLM)</span>
-                <span className="text-cyan-400 font-bold">Sub-80ms</span>
+                <span className="text-blue-400 font-bold">Sub-80ms</span>
               </div>
               <div className="flex items-center justify-between p-2.5 rounded-xl bg-slate-900 border border-slate-800">
                 <span className="text-slate-400">Anti-Proxy Proctor Engine</span>
@@ -392,7 +397,7 @@ export default function AdminPage() {
               </div>
               <div className="flex items-center justify-between p-2.5 rounded-xl bg-slate-900 border border-slate-800">
                 <span className="text-slate-400">Bloom's Rubric Generator</span>
-                <span className="text-indigo-400 font-bold">Synchronized</span>
+                <span className="text-blue-400 font-bold">Synchronized</span>
               </div>
             </div>
 

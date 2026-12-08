@@ -118,7 +118,7 @@ export function CodingInstructionsModal({
           <Button
             type="button"
             onClick={onAgree}
-            className="w-full sm:w-auto rounded-xl bg-gradient-to-r from-indigo-600 to-indigo-500 hover:from-indigo-500 hover:to-indigo-400 font-bold text-white shadow-xl shadow-indigo-600/30 text-xs px-6 h-11"
+            className="w-full sm:w-auto rounded-xl bg-primary hover:bg-primary/90 font-semibold text-primary-foreground shadow-sm text-xs px-6 h-11 transition-colors duration-200"
           >
             I Understand &amp; Begin Coding Test →
           </Button>

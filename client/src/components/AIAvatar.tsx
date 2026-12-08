@@ -25,9 +25,9 @@ export function AIAvatar({ gender = 'male', isSpeaking = false, isListening = fa
 
   // Generate avatar based on gender (using initials for now, can be replaced with actual avatars)
   const avatarInitial = gender === 'male' ? 'AI' : 'AI';
-  const avatarColor = gender === 'male' 
-    ? 'bg-blue-500' 
-    : 'bg-pink-500';
+  const avatarColor = gender === 'male'
+    ? 'bg-primary'
+    : 'bg-emerald-600';
 
   return (
     <div className={cn("relative", className)}>
@@ -47,11 +47,11 @@ export function AIAvatar({ gender = 'male', isSpeaking = false, isListening = fa
       
       {/* Speaking indicator */}
       {isSpeaking && (
-        <div className="absolute -bottom-2 left-1/2 transform -translate-x-1/2">
-          <div className="flex gap-1">
-            <div className="w-2 h-2 bg-primary rounded-full animate-bounce" style={{ animationDelay: '0ms' }} />
-            <div className="w-2 h-2 bg-primary rounded-full animate-bounce" style={{ animationDelay: '150ms' }} />
-            <div className="w-2 h-2 bg-primary rounded-full animate-bounce" style={{ animationDelay: '300ms' }} />
+        <div className="absolute -bottom-2 left-1/2 -translate-x-1/2">
+          <div className="flex items-end gap-1 h-4">
+            <div className="w-1.5 h-3 bg-primary rounded-full animate-mi-voice" style={{ animationDelay: '0ms' }} />
+            <div className="w-1.5 h-4 bg-primary rounded-full animate-mi-voice" style={{ animationDelay: '150ms' }} />
+            <div className="w-1.5 h-3 bg-primary rounded-full animate-mi-voice" style={{ animationDelay: '300ms' }} />
           </div>
         </div>
       )}

@@ -9,6 +9,7 @@ import numpy as np
 import librosa
 import re
 import os
+import threading
 import requests
 from typing import Dict, List, Optional
 
@@ -135,32 +136,25 @@ class AudioTranscriber:
     """Audio transcription using Faster Whisper large-v3-turbo"""
 
     def __init__(self, model_size=DEFAULT_WHISPER_MODEL, device="cpu"):
-        """
-        Initialize audio transcriber with Whisper.
-
-        Model sizes and accuracy:
-        - tiny.en (39M): ~70% accuracy, very fast
-        - base.en (74M): ~85% accuracy, fast
-        - small.en (244M): ~90% accuracy, moderate speed
-        - medium.en (769M): ~95% accuracy, slow
-        - large-v3-turbo (1.5G): ~96% accuracy, optimized speed (RECOMMENDED)
-        """
         self.device = device
         self.model_size = model_size
         self.model = None
+        self._load_lock = threading.Lock()
 
     def _load_model(self):
-        if self.model is None:
+        if self.model is not None:
+            return
+        with self._load_lock:
+            if self.model is not None:
+                return
             try:
                 from faster_whisper import WhisperModel
-                # Use int8 quantization for CPU to save memory
                 compute_type = "float16" if self.device == "cuda" else "int8"
                 print(f"Loading Whisper model: {self.model_size} with compute_type={compute_type}")
                 self.model = WhisperModel(self.model_size, device=self.device, compute_type=compute_type)
                 print("[OK] Whisper model loaded successfully")
             except Exception as e:
                 print(f"Error loading Whisper model: {e}")
-                # Fallback to smaller model if large-v3-turbo fails
                 if self.model_size == "large-v3-turbo":
                     print("Falling back to small.en...")
                     try:
@@ -171,34 +165,36 @@ class AudioTranscriber:
                     except Exception as e2:
                         print(f"Fallback also failed: {e2}")
 
-    def transcribe(self, audio_array: np.ndarray) -> str:
-        """Transcribe audio array to text using NVIDIA API or Faster-Whisper large-v3-turbo"""
-        nvidia_key = os.environ.get("NVIDIA_API_KEY")
-        
-        # If NVIDIA API Key exists, use high-speed cloud speech-to-text API if available
+    def transcribe(self, audio_array: np.ndarray, sr: int = 16000) -> str:
+        """Transcribe audio array to text using NVIDIA NIM Canary or Faster-Whisper."""
+        keys_str = os.environ.get("NVIDIA_API_KEYS", "")
+        nvidia_keys = [k.strip() for k in keys_str.split(",") if k.strip()] if keys_str else []
+        if not nvidia_keys and os.environ.get("NVIDIA_API_KEY", "").strip():
+            nvidia_keys = [os.environ.get("NVIDIA_API_KEY", "").strip()]
+        nvidia_key = nvidia_keys[0] if nvidia_keys else ""
+
         if nvidia_key:
             try:
                 import io, wave
-                # Convert float32 numpy audio array to 16kHz PCM WAV bytes
                 if audio_array.dtype != np.float32:
                     audio_array = audio_array.astype(np.float32)
-                
-                pcm16 = (audio_array * 32767).astype(np.int16)
+
+                pcm16 = (np.clip(audio_array, -1.0, 1.0) * 32767.0).astype(np.int16)
                 wav_io = io.BytesIO()
                 with wave.open(wav_io, 'wb') as wf:
                     wf.setnchannels(1)
                     wf.setsampwidth(2)
-                    wf.setframerate(22050)
+                    wf.setframerate(int(sr) if sr else 16000)
                     wf.writeframes(pcm16.tobytes())
                 wav_bytes = wav_io.getvalue()
-                
-                # High-accuracy Cloud Speech Recognition endpoint
+
+                import httpx
                 url = "https://integrate.api.nvidia.com/v1/audio/transcriptions"
                 headers = {"Authorization": f"Bearer {nvidia_key}"}
                 files = {"file": ("speech.wav", wav_bytes, "audio/wav")}
                 data = {"model": "nvidia/canary-1b"}
-                
-                resp = requests.post(url, headers=headers, files=files, data=data, timeout=15)
+
+                resp = httpx.post(url, headers=headers, files=files, data=data, timeout=12.0)
                 if resp.status_code == 200:
                     text = resp.json().get("text", "").strip()
                     if text:
@@ -206,7 +202,6 @@ class AudioTranscriber:
             except Exception as e:
                 print(f"[WARN] Cloud Speech-to-Text API call failed: {e}. Falling back to local Faster-Whisper...")
 
-        # Fallback to local Faster-Whisper (large-v3-turbo)
         self._load_model()
         if self.model is None:
             return ""
@@ -215,9 +210,10 @@ class AudioTranscriber:
             if audio_array.dtype != np.float32:
                 audio_array = audio_array.astype(np.float32)
 
-            segments, info = self.model.transcribe(
+            beam = 5 if self.device == "cuda" else 2
+            segments, _info = self.model.transcribe(
                 audio_array,
-                beam_size=10,
+                beam_size=beam,
                 vad_filter=True,
                 vad_parameters=dict(
                     min_silence_duration_ms=300,
@@ -247,8 +243,8 @@ class LLMVoiceAnalyzer:
 
     # Common filler words in English (especially Indian English interviews)
     FILLER_WORDS = [
-        'um', 'uh', 'er', 'ah', 'like', 'you know', 'actually', 'basically',
-        'so', 'right', 'okay', 'well', 'I mean', 'sort of', 'kind of',
+        'um', 'uh', 'er', 'ah', 'you know', 'actually', 'basically',
+        'i mean', 'sort of', 'kind of',
     ]
 
     def __init__(self):
@@ -258,7 +254,7 @@ class LLMVoiceAnalyzer:
         else:
             single = os.environ.get("NVIDIA_API_KEY", "").strip()
             self.nvidia_keys = [single] if single else []
-        self.nvidia_model = os.environ.get("NVIDIA_MODEL", "meta/llama-3.2-11b-vision-instruct")
+        self.nvidia_model = os.environ.get("NVIDIA_MODEL", "nvidia/nemotron-3.5-bolt-e4b")
 
     def analyze(self, acoustic_features: Dict, transcript: str = "") -> Dict:
         """Analyze voice quality from acoustic features and transcript."""
@@ -332,13 +328,16 @@ class LLMVoiceAnalyzer:
         return result
 
     def _count_fillers(self, transcript: str):
-        """Count filler words in transcript"""
+        """Count true standalone filler words using word boundaries (no technical substring false positives)."""
         if not transcript:
             return 0, 0.0, 0
 
         text_lower = transcript.lower()
         word_count = len(transcript.split())
-        filler_count = sum(text_lower.count(filler) for filler in self.FILLER_WORDS)
+        filler_count = sum(
+            len(re.findall(rf"\b{re.escape(filler)}\b", text_lower))
+            for filler in self.FILLER_WORDS
+        )
         filler_ratio = (filler_count / word_count * 100) if word_count > 0 else 0
 
         return filler_count, filler_ratio, word_count
@@ -362,10 +361,11 @@ class LLMVoiceAnalyzer:
             f"Pace: [score]\nClarity: [score]"
         )
 
-        # Iterate through NVIDIA NIM key pool
+        # Iterate through NVIDIA NIM key pool via httpx
+        import httpx
         for key in self.nvidia_keys:
             try:
-                resp = requests.post(
+                resp = httpx.post(
                     "https://integrate.api.nvidia.com/v1/chat/completions",
                     headers={
                         "Authorization": f"Bearer {key}",
@@ -380,7 +380,7 @@ class LLMVoiceAnalyzer:
                         "temperature": 0.2,
                         "max_tokens": 150
                     },
-                    timeout=10
+                    timeout=10.0
                 )
                 if resp.status_code == 200:
                     data = resp.json()
@@ -394,6 +394,87 @@ class LLMVoiceAnalyzer:
                 print(f"[WARN] NVIDIA voice scoring error on key: {e}")
                 continue
 
+        return None
+
+    async def analyze_async(self, features: Dict, transcript: str = "", http_client=None) -> Dict:
+        """Async voice scoring using shared httpx.AsyncClient with rule-based acoustic fallback."""
+        llm_scores = await self._score_with_llm_async(features, transcript, http_client=http_client) if self.nvidia_keys else None
+        if llm_scores:
+            fluency = llm_scores.get('fluency', 50)
+            grammar = llm_scores.get('grammar', 50)
+            tone = llm_scores.get('tone', 50)
+            pace = llm_scores.get('pace', 50)
+            clarity = llm_scores.get('clarity', 50)
+            filler_score = 70.0
+        else:
+            return self._score_with_acoustics(features, transcript)
+
+        overall = (
+            fluency * 0.25 + grammar * 0.15 + tone * 0.20 +
+            pace * 0.20 + clarity * 0.20
+        )
+        return {
+            'fluency': round(float(fluency), 1),
+            'grammar': round(float(grammar), 1),
+            'tone': round(float(tone), 1),
+            'pace': round(float(pace), 1),
+            'filler_words': round(float(filler_score), 1),
+            'clarity': round(float(clarity), 1),
+            'overall_voice_score': round(float(overall), 1),
+            'acoustic_features': features,
+        }
+
+    async def _score_with_llm_async(self, features: Dict, transcript: str, http_client=None) -> Optional[Dict]:
+        import httpx
+        prompt = (
+            f"Analyze this interview candidate's voice quality based on the following acoustic data and transcript.\n\n"
+            f"Transcript: \"{transcript[:1500]}\"\n\n"
+            f"Acoustic Metrics:\n"
+            f"- Speaking rate: {features.get('speaking_rate_spm', 0):.0f} syllables/min\n"
+            f"- Silence ratio: {features.get('silence_ratio', 0):.1%}\n"
+            f"- Pause count: {features.get('pause_count', 0)}\n"
+            f"- Pitch variation: {features.get('pitch_std_hz', 0):.1f} Hz std\n"
+            f"- Energy consistency: {features.get('energy_consistency', 0):.1%}\n\n"
+            f"Rate each aspect 0-100 in EXACTLY this format:\n"
+            f"Fluency: [score]\nGrammar: [score]\nTone: [score]\n"
+            f"Pace: [score]\nClarity: [score]"
+        )
+        client = http_client or httpx.AsyncClient(timeout=10.0)
+        owns_client = http_client is None
+        try:
+            for key in self.nvidia_keys:
+                try:
+                    resp = await client.post(
+                        "https://integrate.api.nvidia.com/v1/chat/completions",
+                        headers={
+                            "Authorization": f"Bearer {key}",
+                            "Content-Type": "application/json"
+                        },
+                        json={
+                            "model": self.nvidia_model,
+                            "messages": [
+                                {"role": "system", "content": "You are a professional voice and speech quality evaluator for interview candidates. Score strictly 0-100."},
+                                {"role": "user", "content": prompt}
+                            ],
+                            "temperature": 0.2,
+                            "max_tokens": 150
+                        },
+                        timeout=10.0
+                    )
+                    if resp.status_code == 200:
+                        data = resp.json()
+                        text = data["choices"][0]["message"]["content"]
+                        parsed = self._parse_scores(text)
+                        if parsed:
+                            return parsed
+                    elif resp.status_code == 429:
+                        continue
+                except Exception as e:
+                    print(f"[WARN] NVIDIA async voice scoring error on key: {e}")
+                    continue
+        finally:
+            if owns_client:
+                await client.aclose()
         return None
 
     def _parse_scores(self, text: str) -> Dict:
@@ -413,10 +494,10 @@ class LLMVoiceAnalyzer:
 class VoiceAnalysisService:
     """Complete voice analysis service — combines STT + acoustic analysis + LLM scoring"""
 
-    def __init__(self, model_path=None, device='cpu'):
+    def __init__(self, model_path=None, device='cpu', transcriber=None):
         self.device = device
         self.feature_extractor = AudioFeatureExtractor()
-        self.transcriber = AudioTranscriber(
+        self.transcriber = transcriber or AudioTranscriber(
             model_size=DEFAULT_WHISPER_MODEL,
             device="cuda" if torch.cuda.is_available() else "cpu"
         )
@@ -438,7 +519,7 @@ class VoiceAnalysisService:
         # LLM-powered voice scoring
         return self.voice_analyzer.analyze(features, transcript or "")
 
-    def analyze_audio_array(self, audio_array: np.ndarray, sr: int = 22050, transcript: str = None) -> Dict:
+    def analyze_audio_array(self, audio_array: np.ndarray, sr: int = 16000, transcript: str = None) -> Dict:
         """Analyze audio from numpy array"""
         # Extract real acoustic features
         features = self.feature_extractor.extract_from_array(audio_array, sr)
@@ -446,10 +527,24 @@ class VoiceAnalysisService:
         # Auto-transcribe if needed
         if not transcript:
             try:
-                y_16k = librosa.resample(audio_array, orig_sr=sr, target_sr=16000)
+                y_16k = audio_array if sr == 16000 else librosa.resample(audio_array, orig_sr=sr, target_sr=16000)
                 transcript = self.transcriber.transcribe(y_16k)
             except Exception as e:
                 print(f"Auto-transcription failed: {e}")
 
         # LLM-powered voice scoring
         return self.voice_analyzer.analyze(features, transcript or "")
+
+    async def analyze_audio_array_async(self, audio_array: np.ndarray, sr: int = 16000, transcript: str = None, http_client=None) -> Dict:
+        """Non-blocking voice analysis: offloads CPU acoustic extraction and awaits async NVIDIA LLM scoring."""
+        import asyncio
+        features = await asyncio.to_thread(self.feature_extractor.extract_from_array, audio_array, sr)
+        if not transcript:
+            try:
+                def _tx():
+                    y_16k = audio_array if sr == 16000 else librosa.resample(audio_array, orig_sr=sr, target_sr=16000)
+                    return self.transcriber.transcribe(y_16k)
+                transcript = await asyncio.to_thread(_tx)
+            except Exception as e:
+                print(f"Auto-transcription failed: {e}")
+        return await self.voice_analyzer.analyze_async(features, transcript or "", http_client=http_client)

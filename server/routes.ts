@@ -2,6 +2,7 @@ import type { Express } from "express";
 import type { Server } from "http";
 import { randomUUID } from "crypto";
 import path from "path";
+import { pathToFileURL } from "url";
 import fs from "fs";
 import express from "express";
 
@@ -9,7 +10,7 @@ import { storage } from "./storage";
 import { sendEmail } from "./email";
 import { buildScheduledEmail, buildResultsEmail, buildAccountCreatedEmail } from "./email-templates";
 import { isAuthenticated, isAdmin, isStudent, hasRole, registerHandler, loginHandler, logoutHandler, comparePassword, hashPassword } from "./auth";
-import { eq } from "drizzle-orm";
+import { eq, and, isNull, desc, sql, or, ne, gt } from "drizzle-orm";
 import multer from "multer";
 import { z } from "zod";
 import { db } from "./db";
@@ -18,6 +19,8 @@ import {
   insertJobDescriptionSchema,
   COMPANIES,
   interviews,
+  resumes,
+  interviewQuestions,
   type User
 } from "@shared/schema";
 import * as pythonAI from "./pythonAI";
@@ -44,6 +47,22 @@ import {
 
 import mammoth from "mammoth";
 import { PDFParse } from "pdf-parse";
+import {
+  evaluateJdWithCareerOps,
+  fetchJobDescriptionFromUrl,
+  tailorCvAndRescore,
+  resolveSafeWorkspacePath,
+  startCareerOpsPipelineJob,
+  getCareerOpsJob,
+  getCareerOpsEngineInfo,
+  cleanupCareerOpsApplicationFiles,
+  checkPostingLivenessAndEmployer,
+  generateTailoredCoverLetter,
+  getStudentUpskillRoadmap,
+  searchEmployerBoards,
+  fetchEmployerBoardJobs,
+  warmEmployerBoardsCache,
+} from "./careerOpsService";
 
 
 // Use pdfjs-dist directly (more stable than recent pdf-parse ESM/CJS exports)
@@ -54,8 +73,13 @@ let pdfJsPromise: Promise<any> | null = null;
 
 async function getPdfJs() {
   if (!pdfJsPromise) {
-    // Use legacy build for broader Node compatibility
-    pdfJsPromise = import("pdfjs-dist/legacy/build/pdf.mjs");
+    // Prefer pdfjs-dist bundled alongside pdf-parse so API and worker versions stay identical (5.4.296)
+    const nestedPdfJs = path.resolve(process.cwd(), "node_modules/pdf-parse/node_modules/pdfjs-dist/legacy/build/pdf.mjs");
+    if (fs.existsSync(nestedPdfJs)) {
+      pdfJsPromise = import(pathToFileURL(nestedPdfJs).href);
+    } else {
+      pdfJsPromise = import("pdfjs-dist/legacy/build/pdf.mjs");
+    }
   }
   return pdfJsPromise;
 }
@@ -85,6 +109,45 @@ const upload = multer({
       cb(null, true);
     } else {
       cb(new Error("INVALID_FILE_TYPE: Only valid PDF and Word documents (.pdf, .docx, .doc) matching their MIME types are allowed."));
+    }
+  }
+});
+
+const csvUpload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 5 * 1024 * 1024 },
+  fileFilter: (_req, file, cb) => {
+    const allowedMimeToExt: Record<string, string[]> = {
+      "text/csv": [".csv"],
+      "application/csv": [".csv"],
+      "application/vnd.ms-excel": [".csv"],
+      "text/plain": [".csv", ".txt"],
+    };
+    const ext = path.extname(file.originalname).toLowerCase();
+    const validExts = allowedMimeToExt[file.mimetype];
+    if ((validExts && validExts.includes(ext)) || (!file.mimetype && (ext === ".csv" || ext === ".txt"))) {
+      cb(null, true);
+    } else {
+      cb(new Error("INVALID_FILE_TYPE: Only CSV or plain text student lists (.csv, .txt) are allowed."));
+    }
+  }
+});
+
+const imageUpload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 5 * 1024 * 1024 },
+  fileFilter: (_req, file, cb) => {
+    const allowedMimeToExt: Record<string, string[]> = {
+      "image/jpeg": [".jpg", ".jpeg"],
+      "image/png": [".png"],
+      "image/webp": [".webp"],
+    };
+    const ext = path.extname(file.originalname).toLowerCase();
+    const validExts = allowedMimeToExt[file.mimetype];
+    if (validExts && validExts.includes(ext)) {
+      cb(null, true);
+    } else {
+      cb(new Error("INVALID_FILE_TYPE: Only JPEG, PNG, or WebP images are allowed."));
     }
   }
 });
@@ -155,37 +218,50 @@ async function extractTextFromFile(file: Express.Multer.File): Promise<string> {
     const isPdf = file.mimetype === 'application/pdf' || file.originalname.toLowerCase().endsWith('.pdf');
     if (isPdf) {
       // Primary Layer: PDFParse (pdf-parse v2)
+      let primaryParser: PDFParse | null = null;
       try {
-        const parser = new PDFParse({ data: file.buffer });
-        const parsed = await parser.getText();
+        primaryParser = new PDFParse({ data: file.buffer });
+        const parsed = await primaryParser.getText();
         if (parsed && parsed.text && parsed.text.trim().length > 15) {
           console.log(`[PDF Extraction] Successfully extracted ${parsed.text.trim().length} characters via PDFParse`);
           return parsed.text.trim();
         }
       } catch (pdfParseErr) {
         console.warn("[PDF Extraction] PDFParse failed, trying pdfjs-dist fallback:", pdfParseErr);
+      } finally {
+        if (primaryParser && typeof (primaryParser as any).destroy === "function") {
+          await (primaryParser as any).destroy().catch(() => {});
+        }
       }
 
       // Secondary Layer: pdfjs-dist fallback
       try {
         const pdfjs = await getPdfJs();
+        const nestedFonts = path.resolve(process.cwd(), "node_modules/pdf-parse/node_modules/pdfjs-dist/standard_fonts/");
+        const fontsDir = fs.existsSync(nestedFonts)
+          ? nestedFonts
+          : path.resolve(process.cwd(), "node_modules/pdfjs-dist/standard_fonts/");
         const loadingTask = pdfjs.getDocument({
           data: new Uint8Array(file.buffer),
-          standardFontDataUrl: path.resolve(process.cwd(), "node_modules/pdfjs-dist/standard_fonts/").replace(/[/\\]+$/, "") + "/"
+          standardFontDataUrl: fontsDir.replace(/[/\\]+$/, "") + "/"
         });
         const pdf = await loadingTask.promise;
-        let fullText = "";
-        const totalPages = pdf.numPages || 0;
-        for (let i = 1; i <= totalPages; i++) {
-          const page = await pdf.getPage(i);
-          const textContent = await page.getTextContent();
-          const pageText = textContent.items.map((item: any) => item.str || "").join(" ");
-          fullText += pageText + "\n";
-        }
-        const cleaned = fullText.trim();
-        if (cleaned.length > 15) {
-          console.log(`[PDF Extraction] Successfully extracted ${cleaned.length} characters via pdfjs-dist`);
-          return cleaned;
+        try {
+          let fullText = "";
+          const totalPages = pdf.numPages || 0;
+          for (let i = 1; i <= totalPages; i++) {
+            const page = await pdf.getPage(i);
+            const textContent = await page.getTextContent();
+            const pageText = textContent.items.map((item: any) => item.str || "").join(" ");
+            fullText += pageText + "\n";
+          }
+          const cleaned = fullText.trim();
+          if (cleaned.length > 15) {
+            console.log(`[PDF Extraction] Successfully extracted ${cleaned.length} characters via pdfjs-dist`);
+            return cleaned;
+          }
+        } finally {
+          await pdf.destroy?.().catch(() => {});
         }
       } catch (pdfError) {
         console.error("[PDF Extraction] pdfjs-dist parsing failed:", pdfError);
@@ -634,9 +710,25 @@ function analyzeResumeFeatures(content: string): ResumeFeatures {
   const hasSummarySection = /summary|objective|profile summary/i.test(lower);
   const hasCoursework = lower.includes('coursework') || lower.includes('courses') || lower.includes('curriculum');
   const hasMetrics = detectQuantifiedImpact(normalized);
+  const projectSectionMatch = normalized.match(
+    /(?:^|\n)\s*(?:TECHNICAL\s+)?PROJECTS\b[\s\S]*?(?=\n\s*(?:EDUCATION|CERTIFICATIONS?|WORK EXPERIENCE|EXPERIENCE|CAMPUS LEADERSHIP|AWARDS|SKILLS|TECHNICAL SKILLS|HONORS)\b|$)/i
+  );
+  let detectedProjectEntries = 0;
+  if (projectSectionMatch) {
+    const lines = projectSectionMatch[0].split(/\r?\n/).slice(1);
+    detectedProjectEntries = lines.filter((line) => {
+      const t = line.trim();
+      if (!t || t.length > 140) return false;
+      return /\((?:Solo|Team|Freelance|Lead)\)|\bGitHub\b|\|\s*(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec|\d{4})/i.test(t) ||
+        (/\s[-—–]\s/.test(t) && t.split(/\s+/).length <= 14 && !/^[•\-*]/.test(t));
+    }).length;
+  }
   const projectMentions = lower.match(/\bproject(s)?\b/g) || [];
   const portfolioMentions = lower.match(/\bportfolio\b/g) || [];
-  const projectCount = projectMentions.length + Math.ceil(portfolioMentions.length / 2);
+  const projectCount = Math.max(
+    detectedProjectEntries,
+    projectMentions.length + Math.ceil(portfolioMentions.length / 2)
+  );
   const wordCount = content.trim().split(/\s+/).length;
 
   return {
@@ -1000,15 +1092,23 @@ function extractLinks(content: string): { links: string[]; hasPortfolioLink: boo
 
   const combined = [...explicitLinks, ...handleLinks].map((link) => link.replace(/[.,)]$/, ''));
 
+  const ignoredTokens = new Set([
+    "gmail.com", "yahoo.com", "outlook.com", "hotmail.com", "icloud.com", "proton.me",
+    "b.tech", "m.tech", "b.e", "node.js", "next.js", "react.js", "express.js",
+    "vue.js", "angular.js", "nuxt.js", "nest.js", "three.js", "chart.js", "socket.io",
+  ]);
   // Normalize and dedupe
   const uniqueLinks: string[] = [];
   const seen = new Set<string>();
   for (const raw of combined) {
     if (!raw || raw.length < 4) continue;
-    const normalized = raw.trim().toLowerCase().replace(/^https?:\/\//, '');
+    const cleaned = raw.trim().replace(/[.,;:)]+$/, "");
+    const normalized = cleaned.toLowerCase().replace(/^https?:\/\//, "").replace(/^www\./, "");
+    const bareHost = normalized.split("/")[0];
+    if (ignoredTokens.has(bareHost) || /\.(?:js|ts|py|java|cpp|css|html)$/i.test(bareHost)) continue;
     if (seen.has(normalized)) continue;
     seen.add(normalized);
-    uniqueLinks.push(raw.trim());
+    uniqueLinks.push(cleaned);
   }
 
   const lowerContent = content.toLowerCase();
@@ -1043,7 +1143,8 @@ function extractLinks(content: string): { links: string[]; hasPortfolioLink: boo
       const lower = link.toLowerCase();
       return (
         portfolioHosts.some((host) => lower.includes(host)) ||
-        /portfolio|resume site|personal site|devfolio/.test(lower)
+        /portfolio|resume site|personal site|devfolio/.test(lower) ||
+        /\.(?:dev|me|tech|site|design|codes|software)(?:\/|$)/i.test(lower)
       );
     }) ||
     portfolioHosts.some((host) => lowerContent.includes(host)) ||
@@ -1165,7 +1266,553 @@ async function analyzePersonality(responses: any[]): Promise<{
   };
 }
 
+interface FinalizeInterviewOptions {
+  allowEvaluationWait?: boolean;
+  sendEmailReport?: boolean;
+  clientMetrics?: {
+    emotionData?: any;
+    voiceData?: any;
+    communicationData?: any;
+  };
+}
+
+/**
+ * Atomically computes composite interview scores from evaluated answers, marks the
+ * interview completed with non-null scores, and triggers background placement and email tasks
+ * once per interview across concurrent cluster requests.
+ */
+async function finalizeInterviewEvaluation(
+  existingInterview: any,
+  options: FinalizeInterviewOptions = {}
+): Promise<{
+  interview: any;
+  pendingCount?: number;
+  evaluationInProgress?: boolean;
+}> {
+  const interviewId = existingInterview.id;
+  const ownerId = existingInterview.userId;
+  const { allowEvaluationWait = false, sendEmailReport = true, clientMetrics } = options;
+
+  const isValidAnswer = (q: any) => {
+    const a = (q.userAnswer || '').trim().toLowerCase();
+    return a.length > 0 && a !== "(no answer recorded)" && a !== "silence detected";
+  };
+
+  let questions = await storage.getQuestionsByInterviewId(interviewId);
+  let validAnsweredQuestions = questions.filter(isValidAnswer);
+  let pendingEvaluations = validAnsweredQuestions.filter(
+    (q: any) => q.score === null || q.score === undefined
+  );
+
+  // Guard against in-flight answer evaluation queue races when explicitly completing
+  if (allowEvaluationWait && pendingEvaluations.length > 0) {
+    for (let retry = 0; retry < 10; retry++) {
+      await new Promise((r) => setTimeout(r, 500));
+      questions = await storage.getQuestionsByInterviewId(interviewId);
+      validAnsweredQuestions = questions.filter(isValidAnswer);
+      pendingEvaluations = validAnsweredQuestions.filter(
+        (q: any) => q.score === null || q.score === undefined
+      );
+      if (pendingEvaluations.length === 0) break;
+    }
+  }
+
+  const finalScored = validAnsweredQuestions.filter((q: any) => typeof q.score === 'number');
+  if (allowEvaluationWait && pendingEvaluations.length > 0) {
+    return {
+      interview: existingInterview,
+      evaluationInProgress: true,
+      pendingCount: pendingEvaluations.length,
+    };
+  }
+
+  let technicalScore = 0;
+  let communicationScore = 0;
+  let emotionScore = 0;
+  let voiceScore = 0;
+  let overallScore = 0;
+
+  if (validAnsweredQuestions.length > 0 && finalScored.length > 0) {
+    const totalPoints = finalScored.reduce((acc: number, q: any) => acc + (q.score || 0), 0);
+    const avgScore = Math.round(totalPoints / finalScored.length);
+    technicalScore = avgScore;
+
+    const sessionMetrics = getSessionMetrics(interviewId);
+
+    if (sessionMetrics && sessionMetrics.communicationScores.length > 0) {
+      const commSum = sessionMetrics.communicationScores.reduce((a, b) => a + b, 0);
+      communicationScore = Math.round(commSum / sessionMetrics.communicationScores.length);
+    } else {
+      communicationScore = Math.round(avgScore * 0.95);
+    }
+
+    if (sessionMetrics && sessionMetrics.emotionScores.length > 0) {
+      const emoSum = sessionMetrics.emotionScores.reduce((a, b) => a + b, 0);
+      emotionScore = Math.round(emoSum / sessionMetrics.emotionScores.length);
+    } else {
+      emotionScore = Math.round(avgScore * 0.9);
+    }
+
+    if (sessionMetrics && sessionMetrics.voiceScores.length > 0) {
+      const voiceSum = sessionMetrics.voiceScores.reduce((a, b) => a + b, 0);
+      voiceScore = Math.round(voiceSum / sessionMetrics.voiceScores.length);
+    } else {
+      voiceScore = Math.round(communicationScore * 0.95);
+    }
+
+    overallScore = Math.round(
+      technicalScore * 0.40 +
+      communicationScore * 0.30 +
+      emotionScore * 0.15 +
+      voiceScore * 0.15
+    );
+  } else if (validAnsweredQuestions.length > 0) {
+    technicalScore = 40;
+    communicationScore = 40;
+    emotionScore = 40;
+    voiceScore = 40;
+    overallScore = 40;
+  }
+
+  const improvements: string[] = [];
+  if (validAnsweredQuestions.length === 0) {
+    technicalScore = 0;
+    communicationScore = 0;
+    emotionScore = 0;
+    voiceScore = 0;
+    overallScore = 0;
+    improvements.push("No responses recorded during session. Ensure your microphone is connected and test your audio before starting.");
+  } else {
+    if (technicalScore < 70) improvements.push("Practice more technical concepts and explain code logic in detail");
+    if (communicationScore < 70) improvements.push("Work on structured responses using bullet points and clear examples");
+    if (voiceScore < 70) improvements.push("Focus on voice clarity, steady pacing, and speaking volume");
+    if (emotionScore < 70) improvements.push("Work on maintaining confident expressions during the interview");
+  }
+
+  const completedAt = existingInterview?.completedAt ? new Date(existingInterview.completedAt) : new Date();
+  const startedAt = existingInterview?.startedAt ? new Date(existingInterview.startedAt) : null;
+  const durationSeconds = startedAt
+    ? Math.max(0, Math.floor((completedAt.getTime() - startedAt.getTime()) / 1000))
+    : 0;
+
+  const initialFeedbackSummary = validAnsweredQuestions.length === 0
+    ? "No spoken responses were captured during this session."
+    : `Completed ${validAnsweredQuestions.length} interview responses with ${technicalScore}% technical accuracy and ${communicationScore}% communication clarity.`;
+
+  // Atomic cluster-safe claim so only one worker finalizes and dispatches background emails
+  const [claimedInterview] = await db
+    .update(interviews)
+    .set({
+      status: 'completed',
+      technicalScore,
+      communicationScore,
+      emotionScore,
+      voiceScore,
+      overallScore,
+      feedback: initialFeedbackSummary,
+      improvements,
+      completedAt,
+      duration: durationSeconds,
+    })
+    .where(
+      and(
+        eq(interviews.id, interviewId),
+        or(
+          ne(interviews.status, 'completed'),
+          isNull(interviews.overallScore),
+          isNull(interviews.completedAt)
+        )
+      )
+    )
+    .returning();
+
+  if (!claimedInterview) {
+    const latest = await storage.getInterviewById(interviewId);
+    return { interview: latest || existingInterview };
+  }
+
+  clearSessionMetrics(interviewId);
+
+  // Mark assigned slot completed when student finishes with at least one recorded answer
+  if (validAnsweredQuestions.length > 0) {
+    storage.getUser(ownerId).then((owner) => {
+      if (owner && owner.slotDate && owner.slotStatus !== 'completed') {
+        return storage.updateUser(ownerId, { slotStatus: 'completed' });
+      }
+    }).catch((slotErr) => console.warn('[SlotStatus Update Warning]:', slotErr));
+  }
+
+  const resume = await storage.getResumeByUserId(ownerId);
+  const resumeScore = resume?.overallScore || 50;
+  const jds = await storage.getJobDescriptionsByUserId(ownerId);
+  const jdScore = jds.length > 0 ? (jds[0].matchScore || 50) : 50;
+
+  (async () => {
+    try {
+      const personality = await analyzePersonality(questions);
+      const { prob30, prob60, prob90, factors } = await calculatePlacementProbability(
+        technicalScore,
+        communicationScore,
+        emotionScore,
+        voiceScore,
+        resumeScore,
+        jdScore,
+        50,
+        personality
+      );
+
+      const existingPlacement = await storage.getPlacementProbabilityByUserId(ownerId);
+      if (existingPlacement) {
+        await storage.updatePlacementProbability(existingPlacement.id, {
+          probability30Days: prob30,
+          probability60Days: prob60,
+          probability90Days: prob90,
+          confidence: 60 + validAnsweredQuestions.length * 5,
+          factors,
+        });
+      } else {
+        await storage.createPlacementProbability({
+          userId: ownerId,
+          probability30Days: prob30,
+          probability60Days: prob60,
+          probability90Days: prob90,
+          confidence: 40 + validAnsweredQuestions.length * 5,
+          factors,
+        });
+      }
+
+      const existingPersonality = await storage.getPersonalityByUserId(ownerId);
+      if (existingPersonality) {
+        await storage.updatePersonalityAssessment(existingPersonality.id, personality);
+      } else {
+        await storage.createPersonalityAssessment({
+          userId: ownerId,
+          ...personality,
+        });
+      }
+      console.log("Background processing for placement and personality completed.");
+    } catch (bgError) {
+      console.error("Error in background placement calculation:", bgError);
+    }
+  })();
+
+  if (sendEmailReport) {
+    (async () => {
+      try {
+        const student = await storage.getUser(ownerId);
+        if (student?.email) {
+          const studentFullName = [student.firstName, student.lastName].filter(Boolean).join(' ') || student.rollNumber || 'Candidate';
+          const interviewTypes = (existingInterview?.types as string[]) || [existingInterview?.type || 'technical'];
+          const completedAtStr = completedAt.toLocaleString('en-IN', { day: '2-digit', month: 'long', year: 'numeric', hour: '2-digit', minute: '2-digit' });
+
+          const questionsAndAnswers = questions
+            .filter((q: any) => q.userAnswer)
+            .map((q: any) => ({
+              question: q.question,
+              answer: q.userAnswer || '',
+              score: q.score != null ? `${q.score}%` : undefined,
+            }));
+
+          let feedbackSummary = initialFeedbackSummary;
+          let finalImprovements = improvements.length > 0
+            ? improvements
+            : ['Continue practicing with mock interviews to improve your skills.'];
+
+          try {
+            const aiFeedback = await Promise.race([
+              pythonAI.generateInterviewFeedback({
+                studentName: studentFullName,
+                interviewTypes,
+                difficulty: existingInterview?.difficulty || 'medium',
+                overallScore,
+                technicalScore,
+                communicationScore,
+                emotionScore,
+                voiceScore,
+                questionsAndAnswers,
+              }),
+              new Promise<null>((resolve) => setTimeout(() => resolve(null), 15000))
+            ]);
+
+            if (aiFeedback) {
+              feedbackSummary = aiFeedback.feedback;
+              finalImprovements = aiFeedback.improvements;
+              console.log(`[AI Feedback] Generated personalized feedback for ${studentFullName}`);
+              await storage.updateInterview(interviewId, {
+                feedback: feedbackSummary,
+                improvements: finalImprovements,
+              });
+            }
+          } catch (fbErr) {
+            console.error('[AI Feedback] Failed, using fallback:', fbErr);
+          }
+
+          const emailData = buildResultsEmail({
+            studentName: studentFullName,
+            rollNumber: student.rollNumber || 'N/A',
+            interviewType: interviewTypes.join(', '),
+            difficulty: existingInterview?.difficulty || 'medium',
+            company: existingInterview?.company || undefined,
+            overallScore,
+            technicalScore,
+            communicationScore,
+            emotionScore,
+            voiceScore,
+            feedback: feedbackSummary,
+            improvements: finalImprovements,
+            interviewId,
+            completedAt: completedAtStr,
+            duration: durationSeconds || undefined,
+          });
+
+          await sendEmail({ to: student.email, subject: emailData.subject, html: emailData.html });
+          console.log(`[AUTO EMAIL] Interview results report sent to ${student.email}`);
+        }
+      } catch (emailErr) {
+        console.error('[AUTO EMAIL ERROR] Failed to send results email:', emailErr);
+      }
+    })();
+  }
+
+  return { interview: claimedInterview };
+}
+
+/**
+ * Parse RFC-4180 CSV/TSV/semicolon text safely with quoted delimiter & escaped quote support.
+ */
+function parseCsvRecords(content: string, delimiter: string): string[][] {
+  const rows: string[][] = [];
+  let row: string[] = [];
+  let field = '';
+  let inQuotes = false;
+
+  for (let i = 0; i < content.length; i++) {
+    const ch = content[i];
+    if (inQuotes) {
+      if (ch === '"') {
+        if (content[i + 1] === '"') {
+          field += '"';
+          i++;
+        } else {
+          inQuotes = false;
+        }
+      } else {
+        field += ch;
+      }
+    } else {
+      if (ch === '"') {
+        inQuotes = true;
+      } else if (ch === delimiter) {
+        row.push(field.trim());
+        field = '';
+      } else if (ch === '\r') {
+        if (content[i + 1] === '\n') i++;
+        row.push(field.trim());
+        if (row.some(c => c.length > 0)) rows.push(row);
+        row = [];
+        field = '';
+      } else if (ch === '\n') {
+        row.push(field.trim());
+        if (row.some(c => c.length > 0)) rows.push(row);
+        row = [];
+        field = '';
+      } else {
+        field += ch;
+      }
+    }
+  }
+  row.push(field.trim());
+  if (row.some(c => c.length > 0)) rows.push(row);
+  return rows;
+}
+
+/**
+ * Normalize YYYY-MM-DD, DD-MM-YYYY, or slash variants into canonical YYYY-MM-DD.
+ */
+function normalizeSlotDateToYMD(raw?: string | null): string | null {
+  const s = (raw || '').trim().replace(/\//g, '-');
+  if (!s) return null;
+  if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
+  const dmy = s.match(/^(\d{2})-(\d{2})-(\d{4})$/);
+  if (dmy) return `${dmy[3]}-${dmy[2]}-${dmy[1]}`;
+  return null;
+}
+
+/**
+ * Normalize 24h ("09:30") or 12h ("09:30 AM" / "2:15 PM") slot time into canonical 24h "HH:MM".
+ */
+function normalizeSlotTimeTo24h(raw?: string | null): string | null {
+  const s = (raw || '').trim();
+  if (!s) return null;
+  const match24 = s.match(/^(\d{1,2}):(\d{2})(?::\d{2})?$/);
+  if (match24) {
+    const h = Number(match24[1]);
+    const m = Number(match24[2]);
+    if (h >= 0 && h <= 23 && m >= 0 && m <= 59) {
+      return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`;
+    }
+    return null;
+  }
+  const match12 = s.match(/^(\d{1,2}):(\d{2})\s*(AM|PM)$/i);
+  if (match12) {
+    let h = Number(match12[1]);
+    const m = Number(match12[2]);
+    const meridiem = match12[3].toUpperCase();
+    if (h < 1 || h > 12 || m < 0 || m > 59) return null;
+    if (meridiem === 'AM') {
+      if (h === 12) h = 0;
+    } else if (h !== 12) {
+      h += 12;
+    }
+    return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`;
+  }
+  return null;
+}
+
+/**
+ * Evaluate a student's slot access in Asia/Kolkata IST timezone across both /slots/my-slot and /interviews/:id/start.
+ */
+function evaluateStudentSlotAccess(user: User) {
+  const istNowParts = new Intl.DateTimeFormat('en-GB', {
+    timeZone: 'Asia/Kolkata',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+    hour12: false,
+  }).formatToParts(new Date());
+  const partVal = (t: string) => Number(istNowParts.find((p) => p.type === t)?.value || 0);
+  const todayYMD = `${String(partVal('year')).padStart(4, '0')}-${String(partVal('month')).padStart(2, '0')}-${String(partVal('day')).padStart(2, '0')}`;
+  const currentSecOfDay = partVal('hour') * 3600 + partVal('minute') * 60 + partVal('second');
+
+  const slotStartTime = normalizeSlotTimeTo24h(user.slotStartTime) || user.slotStartTime || "09:00";
+  const slotEndTime = normalizeSlotTimeTo24h(user.slotEndTime) || user.slotEndTime || "17:00";
+  const slotStatus = user.slotStatus || "active";
+
+  if (slotStatus === 'completed') {
+    return {
+      slotDate: user.slotDate,
+      slotStartTime,
+      slotEndTime,
+      slotStatus: 'completed',
+      isSlotActive: false,
+      isSlotCompleted: true,
+      isSlotPast: false,
+      isSlotFuture: false,
+      isTodaySlot: false,
+      isAfterEndGrace: false,
+      inWaitingRoom: false,
+      secondsUntilStart: 0,
+      lockReason: "You have completed your scheduled placement mock interview session.",
+    };
+  }
+
+  const slotYMD = normalizeSlotDateToYMD(user.slotDate);
+  let isSlotPast = false;
+  let isSlotFuture = false;
+  let isTodaySlot = false;
+  if (slotYMD) {
+    if (slotYMD < todayYMD) isSlotPast = true;
+    else if (slotYMD > todayYMD) isSlotFuture = true;
+    else isTodaySlot = true;
+  }
+
+  if (isSlotPast || slotStatus === 'expired') {
+    return {
+      slotDate: user.slotDate,
+      slotStartTime,
+      slotEndTime,
+      slotStatus: slotStatus === 'expired' ? 'expired' : slotStatus,
+      isSlotActive: false,
+      isSlotCompleted: false,
+      isSlotPast: true,
+      isSlotFuture: false,
+      isTodaySlot: false,
+      isAfterEndGrace: true,
+      inWaitingRoom: false,
+      secondsUntilStart: 0,
+      lockReason: `Your assigned interview slot date (${user.slotDate}) has passed. Access is restricted for past slots.`,
+    };
+  }
+
+  if (isSlotFuture) {
+    return {
+      slotDate: user.slotDate,
+      slotStartTime,
+      slotEndTime,
+      slotStatus: slotStatus || "scheduled",
+      isSlotActive: false,
+      isSlotCompleted: false,
+      isSlotPast: false,
+      isSlotFuture: true,
+      isTodaySlot: false,
+      isAfterEndGrace: false,
+      inWaitingRoom: false,
+      secondsUntilStart: 0,
+      lockReason: `Your interview is scheduled for ${user.slotDate}${user.slotStartTime ? ' at ' + user.slotStartTime : ''}. Access will open on your assigned date.`,
+    };
+  }
+
+  let isSlotActive = isTodaySlot;
+  let inWaitingRoom = false;
+  let secondsUntilStart = 0;
+  let isAfterEndGrace = false;
+  let lockReason: string | null = null;
+
+  if (isTodaySlot && /^\d{1,2}:\d{2}$/.test(slotStartTime)) {
+    const [sH, sM] = slotStartTime.split(':').map(Number);
+    const startSec = sH * 3600 + sM * 60;
+    const diffSec = startSec - currentSecOfDay;
+    if (diffSec > 15 * 60) {
+      inWaitingRoom = true;
+      isSlotActive = false;
+      secondsUntilStart = diffSec;
+      lockReason = `Your interview starts today at ${slotStartTime}. You are in the waiting room. Entry opens 15 minutes before your slot.`;
+    }
+  }
+
+  if (isTodaySlot && /^\d{1,2}:\d{2}$/.test(slotEndTime)) {
+    const [eH, eM] = slotEndTime.split(':').map(Number);
+    const endSecWithGrace = eH * 3600 + eM * 60 + 30 * 60;
+    if (currentSecOfDay > endSecWithGrace) {
+      isAfterEndGrace = true;
+      isSlotActive = false;
+      inWaitingRoom = false;
+      lockReason = `Your interview slot ended today at ${slotEndTime}. You can no longer start this interview.`;
+    }
+  }
+
+  return {
+    slotDate: user.slotDate,
+    slotStartTime,
+    slotEndTime,
+    slotStatus,
+    isSlotActive,
+    isSlotCompleted: false,
+    isSlotPast: false,
+    isSlotFuture: false,
+    isTodaySlot,
+    isAfterEndGrace,
+    inWaitingRoom,
+    secondsUntilStart,
+    lockReason,
+  };
+}
+
 export async function registerRoutes(server: Server, app: Express): Promise<Server> {
+  warmEmployerBoardsCache();
+  // Public lightweight health check endpoint for load balancers & monitors
+  app.get('/api/health', async (_req, res) => {
+    try {
+      await db.execute(sql`SELECT 1`);
+      res.json({ status: 'healthy', service: 'skillnox-api', timestamp: new Date().toISOString() });
+    } catch (err: any) {
+      res.status(503).json({ status: 'degraded', service: 'skillnox-api', error: err?.message || 'DB check failed' });
+    }
+  });
+
   // Health check endpoint for Python AI service (Admin only)
   app.get('/api/ai/health', isAuthenticated, isAdmin, async (req, res) => {
     try {
@@ -1266,16 +1913,47 @@ export async function registerRoutes(server: Server, app: Express): Promise<Serv
   // Periodic cleanup preventing unbounded map growth and memory exhaustion (DoS)
   setInterval(() => {
     const now = Date.now();
-    for (const [key, entry] of loginAttempts.entries()) {
+    loginAttempts.forEach((entry, key) => {
       if (now > entry.resetAt) {
         loginAttempts.delete(key);
       }
-    }
+    });
   }, 5 * 60 * 1000).unref();
 
   function getClientIp(req: any): string {
-    const rawIp = req.ip || req.socket?.remoteAddress || 'unknown';
-    return String(rawIp).replace(/^.*:/, '').trim() || 'unknown';
+    const rawIp = String(req.ip || req.socket?.remoteAddress || 'unknown').trim();
+    if (!rawIp) return 'unknown';
+    if (rawIp.startsWith('::ffff:')) {
+      return rawIp.slice(7);
+    }
+    if (rawIp.includes(':')) {
+      // Group IPv6 clients by /64 subnet prefix to avoid trivially rotating host suffixes
+      return rawIp.split(':').slice(0, 4).join(':') || rawIp;
+    }
+    return rawIp;
+  }
+
+  const interviewCreateAttempts = new Map<string, { count: number; resetAt: number }>();
+  const INTERVIEW_CREATE_LIMIT = 10;
+  const INTERVIEW_CREATE_WINDOW = 60 * 60 * 1000;
+
+  setInterval(() => {
+    const now = Date.now();
+    interviewCreateAttempts.forEach((entry, key) => {
+      if (now > entry.resetAt) interviewCreateAttempts.delete(key);
+    });
+  }, 10 * 60 * 1000).unref();
+
+  function checkInterviewCreateRateLimit(userId: string): boolean {
+    const now = Date.now();
+    const entry = interviewCreateAttempts.get(userId);
+    if (!entry || now > entry.resetAt) {
+      interviewCreateAttempts.set(userId, { count: 1, resetAt: now + INTERVIEW_CREATE_WINDOW });
+      return true;
+    }
+    if (entry.count >= INTERVIEW_CREATE_LIMIT) return false;
+    entry.count++;
+    return true;
   }
 
   function checkLoginRateLimit(ip: string, identifier?: string): boolean {
@@ -1291,7 +1969,7 @@ export async function registerRoutes(server: Server, app: Express): Promise<Serv
       ipEntry.count++;
     }
 
-    // Check identifier bucket (guards accounts against distributed password spraying)
+    // Check identifier & normalized username prefix buckets
     if (identifier) {
       const cleanId = String(identifier).toLowerCase().trim();
       if (cleanId) {
@@ -1302,6 +1980,18 @@ export async function registerRoutes(server: Server, app: Express): Promise<Serv
         } else {
           if (idEntry.count >= LOGIN_ACCOUNT_LIMIT) return false;
           idEntry.count++;
+        }
+
+        const prefix = cleanId.includes('@') ? cleanId.split('@')[0].trim() : cleanId;
+        if (prefix && prefix !== cleanId) {
+          const prefixKey = `idp:${prefix}`;
+          const prefixEntry = loginAttempts.get(prefixKey);
+          if (!prefixEntry || now > prefixEntry.resetAt) {
+            loginAttempts.set(prefixKey, { count: 1, resetAt: now + LOGIN_RATE_WINDOW });
+          } else {
+            if (prefixEntry.count >= LOGIN_ACCOUNT_LIMIT * 2) return false;
+            prefixEntry.count++;
+          }
         }
       }
     }
@@ -1441,8 +2131,9 @@ export async function registerRoutes(server: Server, app: Express): Promise<Serv
       if (!resume || !resume.fileUrl) {
         return res.status(404).json({ message: "No stored resume file found" });
       }
+      const resumeUploadDir = path.resolve(process.cwd(), 'uploads', 'resumes');
       const absolutePath = path.resolve(process.cwd(), resume.fileUrl.replace(/^\//, ''));
-      if (!absolutePath.startsWith(uploadDir)) {
+      if (!absolutePath.startsWith(resumeUploadDir)) {
         return res.status(403).json({ message: "Access denied: Invalid file boundary." });
       }
       if (fs.existsSync(absolutePath)) {
@@ -1504,7 +2195,7 @@ export async function registerRoutes(server: Server, app: Express): Promise<Serv
       const { skills: parsedSkills, experience, education } = parsedResult || defaultParsed;
 
       // Get AI-powered resume analysis FIRST (includes skills extraction)
-      let overallScore = 60 + Math.random() * 30;
+      let overallScore = 0;
       let suggestions: string[] = [];
       let strengths: string[] = [];
       let improvements: string[] = [];
@@ -1685,7 +2376,7 @@ export async function registerRoutes(server: Server, app: Express): Promise<Serv
         overallScore,
       };
 
-      const resume = existingResume 
+      const resume = existingResume
         ? await storage.updateResume(existingResume.id, resumePayload as any)
         : await storage.createResume(resumePayload);
 
@@ -1835,6 +2526,408 @@ export async function registerRoutes(server: Server, app: Express): Promise<Serv
     }
   });
 
+  // =========================================================================
+  // Career-Ops Integration Routes (JD Evaluator + Tailored CV + Re-Score)
+  // =========================================================================
+  const careerOpsRateBuckets = new Map<string, { count: number; resetAt: number }>();
+  const CAREER_OPS_RATE_LIMIT = 20;
+  const CAREER_OPS_RATE_WINDOW = 10 * 60 * 1000;
+  setInterval(() => {
+    const now = Date.now();
+    careerOpsRateBuckets.forEach((v, k) => {
+      if (now > v.resetAt) careerOpsRateBuckets.delete(k);
+    });
+  }, 5 * 60 * 1000).unref();
+
+  const checkCareerOpsRateLimit = (userId: string): boolean => {
+    const now = Date.now();
+    const cur = careerOpsRateBuckets.get(userId);
+    if (!cur || now > cur.resetAt) {
+      careerOpsRateBuckets.set(userId, { count: 1, resetAt: now + CAREER_OPS_RATE_WINDOW });
+      return true;
+    }
+    if (cur.count >= CAREER_OPS_RATE_LIMIT) return false;
+    cur.count++;
+    return true;
+  };
+
+  app.get('/api/career-ops/engine-info', isAuthenticated, async (_req: any, res) => {
+    try {
+      res.json(await getCareerOpsEngineInfo());
+    } catch (error) {
+      res.status(500).json({ message: "Failed to inspect Career-Ops engine status" });
+    }
+  });
+
+  app.get('/api/career-ops/applications', isAuthenticated, async (req: any, res) => {
+    try {
+      const userId = req.userId;
+      const apps = await storage.getCareerApplicationsByUserId(userId);
+      res.json(apps);
+    } catch (error) {
+      console.error("Error fetching Career-Ops applications:", error);
+      res.status(500).json({ message: "Failed to load Career-Ops evaluations" });
+    }
+  });
+
+  app.post('/api/career-ops/fetch-url', isAuthenticated, async (req: any, res) => {
+    try {
+      const userId = req.userId;
+      if (!checkCareerOpsRateLimit(userId)) {
+        return res.status(429).json({ message: "Too many Career-Ops requests. Please wait a few minutes." });
+      }
+      const url = typeof req.body?.url === 'string' ? req.body.url.trim() : '';
+      if (!url) {
+        return res.status(400).json({ message: "Job posting URL is required." });
+      }
+      const result = await fetchJobDescriptionFromUrl(url, userId);
+      let postingCheck = null;
+      try {
+        postingCheck = await Promise.race([
+          checkPostingLivenessAndEmployer({
+            url,
+            company: result.company,
+            title: result.title,
+            userId,
+            deep: false,
+          }),
+          new Promise<null>((resolve) => setTimeout(() => resolve(null), 5000)),
+        ]);
+      } catch {
+        postingCheck = null;
+      }
+      res.json({ ...result, postingCheck });
+    } catch (error: any) {
+      res.status(400).json({ message: error?.message || "Failed to fetch job posting." });
+    }
+  });
+
+  app.post('/api/career-ops/check-posting', isAuthenticated, async (req: any, res) => {
+    try {
+      const userId = req.userId;
+      if (!checkCareerOpsRateLimit(userId)) {
+        return res.status(429).json({ message: "Too many posting checks. Please wait a few minutes." });
+      }
+      const { url, company, title, applicationId, deep } = req.body || {};
+      const targetUrl = typeof url === 'string' ? url.trim() : '';
+      if (!targetUrl) {
+        return res.status(400).json({ message: "Posting URL is required." });
+      }
+      const check = await checkPostingLivenessAndEmployer({
+        url: targetUrl,
+        company: typeof company === 'string' ? company : undefined,
+        title: typeof title === 'string' ? title : undefined,
+        userId,
+        deep: Boolean(deep),
+      });
+
+      if (typeof applicationId === 'string' && applicationId.trim()) {
+        const existing = await storage.getCareerApplication(applicationId.trim());
+        if (existing && existing.userId === userId) {
+          const evalMeta = (existing.evaluationReport as any) || {};
+          await storage.updateCareerApplication(existing.id, {
+            evaluationReport: { ...evalMeta, postingCheck: check },
+          });
+        }
+      }
+
+      res.json(check);
+    } catch (error: any) {
+      res.status(400).json({ message: error?.message || "Failed to check job posting." });
+    }
+  });
+
+  app.get('/api/career-ops/upskill', isAuthenticated, async (req: any, res) => {
+    try {
+      const roadmap = await getStudentUpskillRoadmap(req.userId);
+      res.json(roadmap);
+    } catch (error: any) {
+      console.error("Career-Ops upskill roadmap error:", error);
+      res.status(500).json({ message: error?.message || "Failed to generate upskill roadmap." });
+    }
+  });
+
+  app.get('/api/career-ops/boards', isAuthenticated, async (req: any, res) => {
+    try {
+      const q = typeof req.query.q === 'string' ? req.query.q : '';
+      const ats = typeof req.query.ats === 'string' ? req.query.ats : '';
+      const limit = req.query.limit ? Number(req.query.limit) : 30;
+      res.json(await searchEmployerBoards({ query: q, ats, limit }));
+    } catch (error: any) {
+      console.error("Career-Ops boards search error:", error);
+      res.status(500).json({ message: error?.message || "Failed to search employer boards." });
+    }
+  });
+
+  app.post('/api/career-ops/boards/fetch-jobs', isAuthenticated, async (req: any, res) => {
+    try {
+      if (!checkCareerOpsRateLimit(req.userId)) {
+        return res.status(429).json({ message: "Too many board fetches. Please wait a few minutes." });
+      }
+      const { careersUrl, name, ats, api } = req.body || {};
+      if (typeof careersUrl !== 'string' || !careersUrl.trim() || typeof ats !== 'string' || !ats.trim()) {
+        return res.status(400).json({ message: "Employer careersUrl and ats are required." });
+      }
+      const jobs = await fetchEmployerBoardJobs({
+        careersUrl: careersUrl.trim(),
+        name: typeof name === 'string' ? name.trim() : "Employer",
+        ats: ats.trim(),
+        api: typeof api === 'string' ? api.trim() : undefined,
+      });
+      res.json({ jobs });
+    } catch (error: any) {
+      console.error("Career-Ops board fetch jobs error:", error);
+      res.status(400).json({ message: error?.message || "Failed to fetch live postings from this ATS board." });
+    }
+  });
+
+  app.post('/api/career-ops/evaluate', isAuthenticated, async (req: any, res) => {
+    try {
+      const userId = req.userId;
+      if (!checkCareerOpsRateLimit(userId)) {
+        return res.status(429).json({ message: "Too many Career-Ops evaluations. Please wait a few minutes." });
+      }
+      const user = await storage.getUser(userId);
+      if (!user) return res.status(404).json({ message: "User not found" });
+
+      const resume = await storage.getResumeByUserId(userId);
+      if (!resume || !(resume.parsedData as any)?.raw) {
+        return res.status(400).json({
+          message: "Please upload your base resume first so Career-Ops can compare the JD against your profile.",
+        });
+      }
+
+      const { title, company, sourceUrl, description } = req.body || {};
+      const evaluation = await evaluateJdWithCareerOps({
+        user,
+        resume,
+        title,
+        company,
+        sourceUrl,
+        jdText: description || "",
+      });
+
+      res.json(evaluation);
+    } catch (error: any) {
+      console.error("Career-Ops evaluation error:", error);
+      res.status(500).json({ message: error?.message || "Failed to evaluate job description." });
+    }
+  });
+
+  app.post('/api/career-ops/pipeline-start', isAuthenticated, async (req: any, res) => {
+    try {
+      const userId = req.userId;
+      if (!checkCareerOpsRateLimit(userId)) {
+        return res.status(429).json({ message: "Too many Career-Ops pipeline requests. Please wait a few minutes." });
+      }
+      const user = await storage.getUser(userId);
+      if (!user) return res.status(404).json({ message: "User not found" });
+
+      const resume = await storage.getResumeByUserId(userId);
+      if (!resume || !(resume.parsedData as any)?.raw) {
+        return res.status(400).json({
+          message: "Please upload your base resume first so Career-Ops can compare the JD against your profile.",
+        });
+      }
+
+      const { title, company, sourceUrl, description, autoTailor, maxPages } = req.body || {};
+      const job = startCareerOpsPipelineJob({
+        user,
+        resume,
+        title,
+        company,
+        sourceUrl,
+        jdText: description || "",
+        autoTailor: Boolean(autoTailor),
+        maxPages: maxPages === 2 ? 2 : 1,
+      });
+
+      res.json({ jobId: job.jobId, stage: job.stage, pct: job.pct, message: job.message });
+    } catch (error: any) {
+      console.error("Career-Ops pipeline start error:", error);
+      const status = /already have \d+ active/i.test(error?.message || "") ? 429 : 500;
+      res.status(status).json({ message: error?.message || "Failed to start Career-Ops pipeline." });
+    }
+  });
+
+  app.get('/api/career-ops/jobs/:jobId', isAuthenticated, async (req: any, res) => {
+    try {
+      const job = getCareerOpsJob(req.params.jobId, req.userId);
+      if (!job) {
+        return res.status(404).json({ message: "Pipeline job not found or expired." });
+      }
+      res.json(job);
+    } catch (error: any) {
+      res.status(500).json({ message: error?.message || "Failed to read job progress." });
+    }
+  });
+
+  app.post('/api/career-ops/applications/:id/tailor-cv', isAuthenticated, async (req: any, res) => {
+    try {
+      const userId = req.userId;
+      if (!checkCareerOpsRateLimit(userId)) {
+        return res.status(429).json({ message: "Too many CV tailoring requests. Please wait a few minutes." });
+      }
+      const appId = req.params.id;
+      const existing = await storage.getCareerApplication(appId);
+      if (!existing || existing.userId !== userId) {
+        return res.status(404).json({ message: "Evaluation record not found." });
+      }
+
+      const user = await storage.getUser(userId);
+      const resume = await storage.getResumeByUserId(userId);
+      if (!user || !resume) {
+        return res.status(400).json({ message: "User profile or base resume missing." });
+      }
+
+      const maxPages = req.body?.maxPages === 2 ? 2 : 1;
+      const updated = await tailorCvAndRescore({
+        application: existing,
+        user,
+        resume,
+        maxPages,
+      });
+
+      res.json(updated);
+    } catch (error: any) {
+      console.error("Career-Ops CV tailoring error:", error);
+      res.status(500).json({ message: error?.message || "Failed to tailor CV and compute updated score." });
+    }
+  });
+
+  app.patch('/api/career-ops/applications/:id/status', isAuthenticated, async (req: any, res) => {
+    try {
+      const userId = req.userId;
+      const appId = req.params.id;
+      const existing = await storage.getCareerApplication(appId);
+      if (!existing || existing.userId !== userId) {
+        return res.status(404).json({ message: "Evaluation record not found." });
+      }
+
+      const validStatuses = new Set(["Evaluated", "CV Ready", "Applied", "Interview", "Offer", "Skipped"]);
+      const status = String(req.body?.status || existing.status);
+      if (!validStatuses.has(status)) {
+        return res.status(400).json({ message: "Invalid application status." });
+      }
+
+      const updated = await storage.updateCareerApplication(appId, {
+        status,
+        notes: typeof req.body?.notes === "string" ? req.body.notes : existing.notes,
+        appliedAt: status === "Applied" && !existing.appliedAt ? new Date() : existing.appliedAt,
+      });
+      res.json(updated);
+    } catch (error) {
+      console.error("Error updating Career-Ops status:", error);
+      res.status(500).json({ message: "Failed to update status." });
+    }
+  });
+
+  app.delete('/api/career-ops/applications/:id', isAuthenticated, async (req: any, res) => {
+    try {
+      const userId = req.userId;
+      const appId = req.params.id;
+      const existing = await storage.getCareerApplication(appId);
+      if (!existing || existing.userId !== userId) {
+        return res.status(404).json({ message: "Evaluation record not found." });
+      }
+      await storage.deleteCareerApplication(appId);
+      cleanupCareerOpsApplicationFiles(existing);
+      res.json({ success: true });
+    } catch (error) {
+      console.error("Error deleting Career-Ops evaluation:", error);
+      res.status(500).json({ message: "Failed to delete evaluation." });
+    }
+  });
+
+  const serveCareerOpsPdf = (res: any, ownerId: string, relPath: string, inline: boolean, altRelPath?: string) => {
+    const primaryAbs = resolveSafeWorkspacePath(ownerId, relPath);
+    if (!fs.existsSync(primaryAbs)) {
+      return res.status(404).json({ message: "PDF file missing on disk." });
+    }
+    let serveAbsPath = primaryAbs;
+    if (!inline && altRelPath) {
+      try {
+        const candidate = resolveSafeWorkspacePath(ownerId, altRelPath);
+        if (fs.existsSync(candidate)) serveAbsPath = candidate;
+      } catch {
+        // Fallback to primary path
+      }
+    }
+    const downloadName = encodeURIComponent(path.basename(serveAbsPath));
+    res.setHeader("Content-Disposition", `${inline ? "inline" : "attachment"}; filename="${downloadName}"`);
+    if (!inline) {
+      res.setHeader("Content-Security-Policy", "default-src 'none'; sandbox");
+    }
+    res.setHeader("X-Content-Type-Options", "nosniff");
+    res.setHeader("Content-Type", "application/pdf");
+    return res.sendFile(serveAbsPath);
+  };
+
+  app.post('/api/career-ops/applications/:id/cover-letter', isAuthenticated, async (req: any, res) => {
+    try {
+      const userId = req.userId;
+      if (!checkCareerOpsRateLimit(userId)) {
+        return res.status(429).json({ message: "Too many cover letter requests. Please wait a few minutes." });
+      }
+      const existing = await storage.getCareerApplication(req.params.id);
+      if (!existing || existing.userId !== userId) {
+        return res.status(404).json({ message: "Evaluation record not found." });
+      }
+      const user = await storage.getUser(userId);
+      const resume = await storage.getResumeByUserId(userId);
+      if (!user || !resume) {
+        return res.status(400).json({ message: "User profile or base resume missing." });
+      }
+      const updated = await generateTailoredCoverLetter({ application: existing, user, resume });
+      res.json(updated);
+    } catch (error: any) {
+      console.error("Career-Ops cover letter generation error:", error);
+      res.status(500).json({ message: error?.message || "Failed to generate tailored cover letter PDF." });
+    }
+  });
+
+  app.get('/api/career-ops/applications/:id/download-cv', isAuthenticated, async (req: any, res) => {
+    try {
+      const isAdminUser = req.userRole === 'admin' || req.user?.role === 'admin';
+      const existing = await storage.getCareerApplication(req.params.id);
+      if (!existing || (!isAdminUser && existing.userId !== req.userId)) {
+        return res.status(404).json({ message: "Tailored CV not found." });
+      }
+      if (!existing.tailoredPdfPath) {
+        return res.status(404).json({ message: "No tailored PDF generated yet for this application." });
+      }
+      const evalMeta = (existing.evaluationReport as any) || {};
+      return serveCareerOpsPdf(
+        res,
+        existing.userId,
+        existing.tailoredPdfPath,
+        req.query.inline === '1',
+        evalMeta.uploadCopyRelPath ? String(evalMeta.uploadCopyRelPath) : undefined
+      );
+    } catch (error) {
+      console.error("Error serving tailored PDF:", error);
+      res.status(500).json({ message: "Failed to serve tailored PDF." });
+    }
+  });
+
+  app.get('/api/career-ops/applications/:id/download-cover-letter', isAuthenticated, async (req: any, res) => {
+    try {
+      const isAdminUser = req.userRole === 'admin' || req.user?.role === 'admin';
+      const existing = await storage.getCareerApplication(req.params.id);
+      if (!existing || (!isAdminUser && existing.userId !== req.userId)) {
+        return res.status(404).json({ message: "Cover letter not found." });
+      }
+      const evalMeta = (existing.evaluationReport as any) || {};
+      if (!evalMeta?.coverLetterRelPath) {
+        return res.status(404).json({ message: "No cover letter PDF generated yet for this application." });
+      }
+      return serveCareerOpsPdf(res, existing.userId, String(evalMeta.coverLetterRelPath), req.query.inline === '1');
+    } catch (error) {
+      console.error("Error serving cover letter PDF:", error);
+      res.status(500).json({ message: "Failed to serve cover letter PDF." });
+    }
+  });
+
   app.get('/api/interviews', isAuthenticated, async (req: any, res) => {
     try {
       const userId = req.userId;
@@ -1862,16 +2955,28 @@ export async function registerRoutes(server: Server, app: Express): Promise<Serv
 
   app.get('/api/interviews/:id', isAuthenticated, async (req: any, res) => {
     try {
-      const interview = await storage.getInterviewById(req.params.id);
-      if (!interview) {
+      const fetchedInterview = await storage.getInterviewById(req.params.id);
+      if (!fetchedInterview) {
         return res.status(404).json({ message: "Interview not found" });
       }
+      let interview = fetchedInterview;
 
       // Authorization check: User must own the interview or be an admin
       const isOwner = interview.userId === req.userId;
       const isAdminUser = req.userRole === 'admin' || req.user?.role === 'admin';
       if (!isOwner && !isAdminUser) {
         return res.status(403).json({ message: "Forbidden - You do not have permission to view this interview." });
+      }
+
+      // Self-heal completed interviews whose overallScore/completedAt was left null
+      if (interview.status === 'completed' && (interview.overallScore === null || interview.overallScore === undefined || !interview.completedAt)) {
+        const finalized = await finalizeInterviewEvaluation(interview, {
+          allowEvaluationWait: false,
+          sendEmailReport: true,
+        });
+        if (finalized.interview) {
+          interview = finalized.interview;
+        }
       }
 
       // Attach active round details if full simulation
@@ -1910,6 +3015,24 @@ export async function registerRoutes(server: Server, app: Express): Promise<Serv
   // Admin-only: Create interview for a student
   app.post('/api/interviews', isAuthenticated, async (req: any, res) => {
     try {
+      // Emergency kill-switch & rate limit enforcement for students (admins bypass)
+      const isAdminRequester = req.userRole === 'admin' || req.user?.role === 'admin';
+      if (!isAdminRequester) {
+        const pausedSetting = await storage.getGlobalSetting('interviews_paused');
+        if (pausedSetting && pausedSetting.value === 'true') {
+          return res.status(403).json({
+            message: "Campus drive interviews are currently paused by the placement cell. Please check back later.",
+            code: "INTERVIEWS_PAUSED"
+          });
+        }
+        if (req.userId && !checkInterviewCreateRateLimit(req.userId)) {
+          return res.status(429).json({
+            message: "Too many interviews created recently. Please complete or wait before starting another.",
+            code: "RATE_LIMIT_EXCEEDED"
+          });
+        }
+      }
+
       const { studentId, type, types, difficulty, company, simulationMode, trendingEnabled } = req.body;
       const userId = req.user?.role === 'admin' ? (studentId || req.user?.id) : req.user?.id;
 
@@ -1946,7 +3069,7 @@ export async function registerRoutes(server: Server, app: Express): Promise<Serv
       const preferTechnicalCAndDb = studentBranch === 'mca' || studentBranch === 'ece';
 
       // Check Python AI service health
-      const pythonHealth = await fetch(`${process.env.PYTHON_AI_SERVICE_URL || 'http://localhost:8000'}/health`).catch(() => null);
+      const pythonHealth = await fetch(`${process.env.PYTHON_AI_SERVICE_URL || 'http://localhost:8060'}/health`).catch(() => null);
       const useLLM = pythonHealth && pythonHealth.ok;
 
       console.log(`Creating interview for student: ${student.firstName} (Branch: ${studentBranch}), Mode: ${simMode}, Company: ${company || 'None'}, LLM available: ${useLLM}`);
@@ -1968,7 +3091,7 @@ export async function registerRoutes(server: Server, app: Express): Promise<Serv
               const count = round.questionCount;
               console.log(`Generating ${count} questions for round: ${round.name} (${round.type})`);
               const roundQs = buildQuestionSet(company, round.type, count, difficultyLevel, isTrending ? 0.5 : 0.2);
-              
+
               // Optionally replace some questions with fresh LLM-generated questions
               if (useLLM) {
                 for (let i = 0; i < Math.min(2, roundQs.length); i++) {
@@ -1993,7 +3116,7 @@ export async function registerRoutes(server: Server, app: Express): Promise<Serv
             const distribution = getCombinedModeDistribution(pattern, TOTAL_QUESTIONS_PER_INTERVIEW);
             for (const item of distribution) {
               const roundQs = buildQuestionSet(company, item.type, item.count, difficultyLevel, isTrending ? 0.5 : 0.2);
-              
+
               if (useLLM && roundQs.length > 0) {
                 try {
                   const freshQ = await Promise.race([
@@ -2173,13 +3296,13 @@ export async function registerRoutes(server: Server, app: Express): Promise<Serv
         try {
           const parsed = JSON.parse(audioBuffer.toString('utf8'));
           return res.json(parsed);
-        } catch (e) {}
+        } catch (e) { }
       }
 
       // Check header magic bytes for MP3 (ID3 or 0xFF 0xFB) vs WAV (RIFF)
       const isRIFF = audioBuffer[0] === 0x52 && audioBuffer[1] === 0x49 && audioBuffer[2] === 0x46 && audioBuffer[3] === 0x46;
       const mimeType = isRIFF ? 'audio/wav' : 'audio/mp3';
-      
+
       res.setHeader('Content-Type', mimeType);
       res.setHeader('Content-Length', String(audioBuffer.length));
       res.setHeader('Cache-Control', 'no-cache');
@@ -2193,7 +3316,7 @@ export async function registerRoutes(server: Server, app: Express): Promise<Serv
   // Speech-to-Text: Transcribes uploaded audio (accepts multipart/form-data or raw body)
   app.post('/api/transcribe', isAuthenticated, async (req: any, res) => {
     try {
-      let audioBuffer: Buffer = req.rawBody;
+      let audioBuffer: Buffer = Buffer.isBuffer(req.body) ? req.body : req.rawBody;
       if (!audioBuffer || audioBuffer.length === 0) {
         const chunks: Buffer[] = [];
         for await (const chunk of req) {
@@ -2205,10 +3328,16 @@ export async function registerRoutes(server: Server, app: Express): Promise<Serv
       const contentType = req.headers['content-type'] || 'audio/webm';
       let clientTranscript = '';
       if (req.headers['x-client-transcript']) {
+        const rawHdr = String(req.headers['x-client-transcript']);
+        const encType = String(req.headers['x-client-transcript-encoding'] || '').toLowerCase();
         try {
-          clientTranscript = Buffer.from(req.headers['x-client-transcript'], 'base64').toString('utf-8');
+          if (encType === 'base64') {
+            clientTranscript = Buffer.from(rawHdr, 'base64').toString('utf-8');
+          } else {
+            clientTranscript = decodeURIComponent(rawHdr);
+          }
         } catch {
-          clientTranscript = decodeURIComponent(req.headers['x-client-transcript']);
+          clientTranscript = rawHdr;
         }
       }
 
@@ -2254,76 +3383,37 @@ export async function registerRoutes(server: Server, app: Express): Promise<Serv
         return res.status(400).json({ message: `Interview is already ${interview.status}` });
       }
 
-      // Check student slot schedule permission (only for scheduled placement drive interviews, allow autonomous practice mocks)
+      // Check student slot schedule permission using unified Asia/Kolkata IST evaluator
       const user = await storage.getUser(userId);
       if (user && user.role !== 'admin' && user.slotDate) {
-        // Enforce Indian Standard Time (Asia/Kolkata) regardless of host system timezone
-        const istFormatter = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata', year: 'numeric', month: '2-digit', day: '2-digit' });
-        const todayIST = istFormatter.format(new Date()); // YYYY-MM-DD
-        const [year, month, day] = todayIST.split('-');
-        const todayYMD = `${year}-${month}-${day}`;
-        const todayDMY = `${day}-${month}-${year}`;
+        const slotEval = evaluateStudentSlotAccess(user);
 
-        const cleanSlot = (user.slotDate || '').trim().replace(/\//g, '-');
-        const isToday = cleanSlot === todayYMD || cleanSlot === todayDMY || cleanSlot.startsWith(todayYMD);
-
-        if (!isToday) {
+        if (slotEval.isSlotCompleted || slotEval.slotStatus === 'expired' || slotEval.isSlotPast || slotEval.isAfterEndGrace) {
           return res.status(403).json({
-            message: `Your interview is scheduled for ${user.slotDate}${user.slotStartTime ? ' at ' + user.slotStartTime : ''}. Access is restricted outside your assigned date.`,
+            message: slotEval.lockReason || "Your scheduled interview slot is closed or expired.",
+            code: "SLOT_EXPIRED",
+            slotDate: user.slotDate,
+            slotEndTime: user.slotEndTime
+          });
+        }
+
+        if (slotEval.isSlotFuture || !slotEval.isTodaySlot) {
+          return res.status(403).json({
+            message: slotEval.lockReason || `Your interview is scheduled for ${user.slotDate}. Access is restricted outside your assigned date.`,
             code: "SLOT_LOCKED",
             slotDate: user.slotDate,
             slotStartTime: user.slotStartTime
           });
         }
 
-        // Check slot status
-        if (user.slotStatus === 'completed' || user.slotStatus === 'expired') {
+        if (slotEval.secondsUntilStart > 15 * 60) {
           return res.status(403).json({
-            message: `Your scheduled interview slot has already been marked as ${user.slotStatus}. Access is restricted.`,
-            code: "SLOT_EXPIRED"
+            message: `Your interview starts today at ${user.slotStartTime}. You are in the waiting room until your slot time.`,
+            code: "SLOT_LOCKED_TIME",
+            slotDate: user.slotDate,
+            slotStartTime: user.slotStartTime,
+            secondsUntilStart: slotEval.secondsUntilStart
           });
-        }
-
-        // Enforce slot start time window in IST: Allow up to 15 mins early access for mic/webcam calibration
-        if (user.slotStartTime) {
-          const istTimeParts = new Intl.DateTimeFormat('en-GB', { timeZone: 'Asia/Kolkata', hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false }).formatToParts(new Date());
-          const istHour = Number(istTimeParts.find(p => p.type === 'hour')?.value || 0);
-          const istMinute = Number(istTimeParts.find(p => p.type === 'minute')?.value || 0);
-          const currentMinutesFromMidnight = istHour * 60 + istMinute;
-
-          const [startH, startM] = user.slotStartTime.split(':').map(Number);
-          const slotStartMinutes = startH * 60 + startM;
-          const diffMinutes = slotStartMinutes - currentMinutesFromMidnight;
-
-          if (diffMinutes > 15) {
-            return res.status(403).json({
-              message: `Your interview starts today at ${user.slotStartTime}. You are in the waiting room until your slot time.`,
-              code: "SLOT_LOCKED_TIME",
-              slotDate: user.slotDate,
-              slotStartTime: user.slotStartTime,
-              secondsUntilStart: diffMinutes * 60
-            });
-          }
-        }
-
-        // Enforce slot end time window: Allow 30 mins grace period after slotEndTime
-        if (user.slotEndTime) {
-          const istTimeParts = new Intl.DateTimeFormat('en-GB', { timeZone: 'Asia/Kolkata', hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false }).formatToParts(new Date());
-          const istHour = Number(istTimeParts.find(p => p.type === 'hour')?.value || 0);
-          const istMinute = Number(istTimeParts.find(p => p.type === 'minute')?.value || 0);
-          const currentMinutesFromMidnight = istHour * 60 + istMinute;
-
-          const [endH, endM] = user.slotEndTime.split(':').map(Number);
-          const slotEndMinutes = endH * 60 + endM;
-
-          if (currentMinutesFromMidnight > slotEndMinutes + 30) {
-            return res.status(403).json({
-              message: `Your interview slot ended today at ${user.slotEndTime}. You can no longer start this interview.`,
-              code: "SLOT_EXPIRED",
-              slotDate: user.slotDate,
-              slotEndTime: user.slotEndTime
-            });
-          }
         }
       }
 
@@ -2362,13 +3452,28 @@ export async function registerRoutes(server: Server, app: Express): Promise<Serv
         total_duration_seconds = 1200
       } = req.body;
 
-      if (!interview_id || !candidate_answer) {
+      if (
+        typeof interview_id !== 'string' || !interview_id.trim() ||
+        typeof candidate_answer !== 'string' || !candidate_answer.trim()
+      ) {
         return res.status(400).json({ message: "Missing interview_id or candidate_answer" });
       }
 
-      const existingInterview = await storage.getInterview(interview_id);
+      const existingInterview = await storage.getInterviewById(interview_id);
       if (!existingInterview) {
         return res.status(404).json({ message: "Interview not found" });
+      }
+
+      const isOwner = existingInterview.userId === req.userId;
+      const isAdminUser = req.userRole === 'admin' || req.user?.role === 'admin';
+      if (!isOwner && !isAdminUser) {
+        return res.status(403).json({ message: "Forbidden - You do not own this interview." });
+      }
+
+      if (existingInterview.status !== 'in_progress' && !isAdminUser) {
+        return res.status(400).json({
+          message: `Cannot submit turn: interview is ${existingInterview.status} (must be in_progress).`
+        });
       }
 
       const existingQuestions = await storage.getQuestionsByInterviewId(interview_id);
@@ -2376,41 +3481,173 @@ export async function registerRoutes(server: Server, app: Express): Promise<Serv
         .filter(q => q.question && q.userAnswer)
         .map(q => ({ interviewer: q.question, candidate: q.userAnswer! }));
 
-      const turnResponse = await pythonAI.agentInterviewTurn({
+      // Look up candidate resume context for dynamic adaptive follow-up
+      let resumeContext = "";
+      try {
+        if (existingInterview.userId) {
+          const userResumes = await db.select().from(resumes)
+            .where(eq(resumes.userId, existingInterview.userId))
+            .orderBy(desc(resumes.createdAt))
+            .limit(1);
+          if (userResumes.length > 0) {
+            const parsed = userResumes[0].parsedData as any;
+            if (parsed?.raw) {
+              resumeContext = parsed.raw.slice(0, 2000);
+            } else if (userResumes[0].skills) {
+              resumeContext = `Candidate Skills: ${JSON.stringify(userResumes[0].skills)}`;
+            }
+          }
+        }
+      } catch (rErr) {
+        console.warn("[REST Agent Turn] Could not fetch resume context:", rErr);
+      }
+
+      const topicState = pythonAI.extractTopicStateFromSkillGraph(existingInterview.skillGraph, current_topic || "Technical Fundamentals");
+      const remainingBeforeRest = existingQuestions.filter(q => !q.userAnswer || !q.userAnswer.trim());
+      const remainingPlannedRest = pythonAI.buildRemainingPlannedTopics(remainingBeforeRest, true);
+      const interviewTypesRest = Array.isArray((existingInterview as any)?.types)
+        ? (existingInterview as any).types.map(String)
+        : [interview_type || existingInterview.type || "technical"];
+
+      const candidateAnswerClean = candidate_answer.trim();
+      let claimedRowRest = remainingBeforeRest[0] || null;
+      let claimedIdRest: string | null = claimedRowRest?.id || null;
+      let claimedOrderRest: number | null = claimedRowRest?.orderIndex ?? null;
+      const activeQuestionPromptRest =
+        claimedRowRest?.question ||
+        conversationHistory[conversationHistory.length - 1]?.interviewer ||
+        topicState.currentTopic;
+
+      // Optimistic claim so answer is preserved even if downstream LLM fails
+      try {
+        if (claimedRowRest) {
+          await db.update(interviewQuestions)
+            .set({ userAnswer: candidateAnswerClean, score: null })
+            .where(eq(interviewQuestions.id, claimedRowRest.id));
+        } else {
+          const maxOrder = existingQuestions.reduce((acc, q) => Math.max(acc, q.orderIndex ?? -1), -1);
+          const nextOrder = maxOrder + 1;
+          const [inserted] = await db.insert(interviewQuestions).values({
+            interviewId: interview_id,
+            question: activeQuestionPromptRest,
+            userAnswer: candidateAnswerClean,
+            score: null,
+            round: (existingInterview.type || "technical") as string,
+            orderIndex: nextOrder,
+          }).returning();
+          claimedRowRest = inserted;
+          claimedIdRest = inserted?.id || null;
+          claimedOrderRest = inserted?.orderIndex ?? nextOrder;
+        }
+      } catch (claimErr) {
+        console.warn("[REST Agent Turn Claim Warning]:", claimErr);
+      }
+
+      const rawSkillGraphRest = (existingInterview.skillGraph && typeof existingInterview.skillGraph === 'object')
+        ? (existingInterview.skillGraph as Record<string, any>)
+        : {};
+      const { _meta: _ignoredMetaRest, ...cleanSkillGraphRest } = rawSkillGraphRest;
+
+      let turnResponse = await pythonAI.agentInterviewTurn({
         interview_id,
-        candidate_answer,
-        current_topic,
+        candidate_answer: candidateAnswerClean,
+        current_topic: topicState.currentTopic,
         interview_type,
         time_elapsed_seconds,
         total_duration_seconds,
-        skill_graph: existingInterview.skillGraph || {},
+        skill_graph: cleanSkillGraphRest,
         conversation_history: conversationHistory,
+        resume_context: resumeContext,
+        topic_turn_count: topicState.topicTurnCount,
+        consecutive_struggles: topicState.consecutiveStruggles,
+        topics_covered: topicState.topicsCovered,
+        recent_turn_scores: topicState.recentTurnScores,
+        remaining_planned_topics: remainingPlannedRest,
+        interview_types: interviewTypesRest,
       });
 
       if (!turnResponse) {
-        return res.json({
-          success: true,
-          spoken_question: "Thank you for explaining. Let's move to the next topic: can you discuss your experience with scalable systems?",
-          spokenQuestion: "Thank you for explaining. Let's move to the next topic: can you discuss your experience with scalable systems?",
+        const nextFallbackTopic = remainingPlannedRest[0]?.topic || "Database Architecture";
+        turnResponse = {
           decision: "ADVANCE",
+          reasoning: "Transient AI connectivity delay; response captured.",
           score: 70,
-          next_topic: "System Design",
-          nextTopic: "System Design",
+          evidence_quote: candidateAnswerClean.slice(0, 120),
+          next_topic: nextFallbackTopic,
+          spoken_question: "Thank you for explaining. Let's move to the next topic: can you discuss your experience with scalable systems?",
           is_complete: false,
-          isComplete: false,
-        });
+        };
       }
 
-      // Save turn to PostgreSQL
-      try {
-        await db.insert(interviewQuestions).values({
-          interviewId: interview_id,
-          question: turnResponse.spoken_question,
-          userAnswer: candidate_answer,
+      const isTestRest = (existingInterview?.simulationMode === 'test') ||
+        (((existingInterview as any)?.title || "").toLowerCase().includes('test')) ||
+        (String((existingInterview as any)?.type || '').toLowerCase() === 'test');
+      const maxAllowedQuestionsRest = existingQuestions.length > 0 ? existingQuestions.length : (isTestRest ? 8 : 15);
+
+      if (conversationHistory.length + 1 >= maxAllowedQuestionsRest) {
+        turnResponse.is_complete = true;
+        turnResponse.decision = "CONCLUSION";
+        turnResponse.spoken_question = `Thank you. You have completed all ${maxAllowedQuestionsRest} rounds of your interview. Our evaluation system has compiled your telemetry and your comprehensive performance report is ready.`;
+      }
+
+      const nextTopicMetaRest = pythonAI.advanceTopicState(topicState, turnResponse, candidateAnswerClean);
+      const updatedGraphRest: Record<string, any> = {
+        ...rawSkillGraphRest,
+        [topicState.currentTopic]: {
+          status: turnResponse.score >= 70 ? "VERIFIED_STRONG" : (turnResponse.score >= 50 ? "DEVELOPING" : "NEEDS_WORK"),
           score: turnResponse.score,
-          feedback: turnResponse.reasoning,
-          orderIndex: (existingQuestions.length || 0) + 1,
-        });
+          lastTestedAt: time_elapsed_seconds || 0,
+        },
+        _meta: nextTopicMetaRest,
+      };
+
+      // Save turn & follow-up cleanly in PostgreSQL while guarding active interview state
+      try {
+        const [liveRest] = await db.select({ status: interviews.status }).from(interviews).where(eq(interviews.id, interview_id)).limit(1);
+        if (liveRest?.status === 'in_progress') {
+          if (claimedIdRest) {
+            await db.update(interviewQuestions)
+              .set({
+                userAnswer: candidateAnswerClean,
+                score: turnResponse.score,
+                feedback: turnResponse.reasoning,
+              })
+              .where(eq(interviewQuestions.id, claimedIdRest));
+          }
+
+          const remainingAfterRest = remainingBeforeRest.slice(claimedRowRest && remainingBeforeRest[0]?.id === claimedRowRest.id ? 1 : 0);
+          if (!turnResponse.is_complete && turnResponse.spoken_question && (conversationHistory.length + 1 < maxAllowedQuestionsRest)) {
+            const isFollowUpRest = turnResponse.decision === "PROBE" || turnResponse.decision === "HINT";
+            if (isFollowUpRest && claimedOrderRest !== null) {
+              await db.update(interviewQuestions)
+                .set({ orderIndex: sql`${interviewQuestions.orderIndex} + 1` })
+                .where(and(eq(interviewQuestions.interviewId, interview_id), gt(interviewQuestions.orderIndex, claimedOrderRest)));
+              await db.insert(interviewQuestions).values({
+                interviewId: interview_id,
+                question: turnResponse.spoken_question,
+                round: claimedRowRest?.round || (existingInterview.type || "technical"),
+                orderIndex: claimedOrderRest + 1,
+              });
+            } else if (remainingAfterRest.length > 0) {
+              await db.update(interviewQuestions)
+                .set({ question: turnResponse.spoken_question })
+                .where(eq(interviewQuestions.id, remainingAfterRest[0].id));
+            } else {
+              const allNow = await storage.getQuestionsByInterviewId(interview_id);
+              const maxOrderNow = allNow.reduce((acc, q) => Math.max(acc, q.orderIndex ?? -1), -1);
+              await db.insert(interviewQuestions).values({
+                interviewId: interview_id,
+                question: turnResponse.spoken_question,
+                round: (existingInterview.type || "technical") as string,
+                orderIndex: maxOrderNow + 1,
+              });
+            }
+          }
+
+          await db.update(interviews)
+            .set({ skillGraph: updatedGraphRest })
+            .where(and(eq(interviews.id, interview_id), eq(interviews.status, 'in_progress')));
+        }
       } catch (dbErr) {
         console.warn("[REST Agent Turn DB Save Warning]:", dbErr);
       }
@@ -2454,133 +3691,25 @@ export async function registerRoutes(server: Server, app: Express): Promise<Serv
         });
       }
 
-      if (user.slotStatus === 'completed') {
-        return res.json({
-          slotDate: user.slotDate,
-          slotStartTime: user.slotStartTime,
-          slotEndTime: user.slotEndTime,
-          slotStatus: 'completed',
-          isSlotActive: false,
-          isSlotCompleted: true,
-          inWaitingRoom: false,
-          secondsUntilStart: 0,
-          lockReason: "You have completed your scheduled placement mock interview session."
-        });
-      }
-
-      const now = new Date();
-      const todayMidnight = new Date(now.getFullYear(), now.getMonth(), now.getDate());
-
-      // Helper to parse YYYY-MM-DD or DD-MM-YYYY
-      const parseSlotDate = (str: string): Date | null => {
-        const s = (str || '').trim();
-        if (/^\d{4}-\d{2}-\d{2}$/.test(s)) {
-          const [y, m, d] = s.split('-').map(Number);
-          return new Date(y, m - 1, d);
-        }
-        if (/^\d{2}-\d{2}-\d{4}$/.test(s)) {
-          const [d, m, y] = s.split('-').map(Number);
-          return new Date(y, m - 1, d);
-        }
-        return null;
-      };
-
-      const slotD = parseSlotDate(user.slotDate || '');
-      let isSlotPast = false;
-      let isSlotFuture = false;
-      let isTodaySlot = false;
-
-      if (slotD) {
-        slotD.setHours(0, 0, 0, 0);
-        if (slotD.getTime() < todayMidnight.getTime()) {
-          isSlotPast = true;
-        } else if (slotD.getTime() > todayMidnight.getTime()) {
-          isSlotFuture = true;
-        } else {
-          isTodaySlot = true;
-        }
-      }
-
-      if (isSlotPast) {
-        return res.json({
-          slotDate: user.slotDate,
-          slotStartTime: user.slotStartTime,
-          slotEndTime: user.slotEndTime,
-          slotStatus: user.slotStatus || "expired",
-          isSlotActive: false,
-          isSlotCompleted: false,
-          isSlotPast: true,
-          isSlotFuture: false,
-          inWaitingRoom: false,
-          secondsUntilStart: 0,
-          lockReason: `Your assigned interview slot date (${user.slotDate}) has passed. Access is restricted for past slots.`
-        });
-      }
-
-      if (isSlotFuture) {
-        return res.json({
-          slotDate: user.slotDate,
-          slotStartTime: user.slotStartTime,
-          slotEndTime: user.slotEndTime,
-          slotStatus: user.slotStatus || "scheduled",
-          isSlotActive: false,
-          isSlotCompleted: false,
-          isSlotPast: false,
-          isSlotFuture: true,
-          inWaitingRoom: false,
-          secondsUntilStart: 0,
-          lockReason: `Your interview is scheduled for ${user.slotDate}${user.slotStartTime ? ' at ' + user.slotStartTime : ''}. Access will open on your assigned date.`
-        });
-      }
-
-      let isSlotActive = isTodaySlot;
-      let inWaitingRoom = false;
-      let secondsUntilStart = 0;
-      let lockReason = null;
-
-      if (isTodaySlot && user.slotStartTime) {
-        const [startH, startM] = user.slotStartTime.split(':').map(Number);
-        const startTimeDate = new Date(now.getFullYear(), now.getMonth(), now.getDate(), startH, startM, 0, 0);
-        const diffSeconds = Math.floor((startTimeDate.getTime() - now.getTime()) / 1000);
-
-        if (diffSeconds > 0) {
-          inWaitingRoom = true;
-          isSlotActive = false;
-          secondsUntilStart = diffSeconds;
-          lockReason = `Your interview starts today at ${user.slotStartTime}. You are in the waiting room. Checking start status every 10 seconds...`;
-        } else {
-          isSlotActive = true;
-          inWaitingRoom = false;
-          secondsUntilStart = 0;
-        }
-      }
-
-      res.json({
-        slotDate: user.slotDate,
-        slotStartTime: user.slotStartTime || "09:00",
-        slotEndTime: user.slotEndTime || "17:00",
-        slotStatus: user.slotStatus || "active",
-        isSlotActive,
-        inWaitingRoom,
-        secondsUntilStart,
-        lockReason
-      });
+      const evalSlot = evaluateStudentSlotAccess(user);
+      return res.json(evalSlot);
     } catch (error) {
       res.status(500).json({ message: "Failed to fetch slot details" });
     }
   });
 
-  // Admin endpoint: Assign interview slot date and times to students
+  // Admin endpoint: Assign interview slot date and times to students (normalizing date format)
   app.post('/api/admin/assign-slots', isAuthenticated, isAdmin, async (req: any, res) => {
     try {
       const { userIds, slotDate, slotStartTime, slotEndTime } = req.body;
       if (!userIds || !Array.isArray(userIds) || !slotDate) {
         return res.status(400).json({ message: "userIds array and slotDate are required" });
       }
+      const canonicalSlotDate = normalizeSlotDateToYMD(String(slotDate)) || String(slotDate).trim();
 
-      const updates = userIds.map(id => 
+      const updates = userIds.map(id =>
         storage.updateUser(id, {
-          slotDate,
+          slotDate: canonicalSlotDate,
           slotStartTime: slotStartTime || "09:00",
           slotEndTime: slotEndTime || "17:00",
           slotStatus: "active"
@@ -2588,7 +3717,7 @@ export async function registerRoutes(server: Server, app: Express): Promise<Serv
       );
       await Promise.all(updates);
 
-      res.json({ success: true, count: userIds.length, slotDate });
+      res.json({ success: true, count: userIds.length, slotDate: canonicalSlotDate });
     } catch (error: any) {
       res.status(500).json({ message: error.message || "Failed to assign slots" });
     }
@@ -2644,7 +3773,7 @@ export async function registerRoutes(server: Server, app: Express): Promise<Serv
       // Allow access if interview is in_progress or completed
       if (interview.status !== 'pending' || isAdminUser) {
         let questions = await storage.getQuestionsByInterviewId(interviewId);
-        
+
         // Fallback: If interview_questions table is empty, auto-populate from interview.questions JSON
         if ((!questions || questions.length === 0) && interview.questions && Array.isArray(interview.questions)) {
           console.log(`[Questions] Fallback: auto-populating ${interview.questions.length} questions from interview.questions JSON for ${interviewId}`);
@@ -2661,7 +3790,7 @@ export async function registerRoutes(server: Server, app: Express): Promise<Serv
           }
           questions = await storage.getQuestionsByInterviewId(interviewId);
         }
-        
+
         // If full simulation, filter to current round's questions only
         if (interview.company && interview.simulationMode === 'full' && !isAdminUser) {
           const pattern = getInterviewPattern(interview.company);
@@ -2674,7 +3803,7 @@ export async function registerRoutes(server: Server, app: Express): Promise<Serv
             }
           }
         }
-        
+
         console.log(`[Questions] Returning all ${questions.length} questions for interview ${interviewId}`);
         return res.json(questions);
       }
@@ -2749,23 +3878,23 @@ export async function registerRoutes(server: Server, app: Express): Promise<Serv
           type: currentRoundConfig.type,
           score: avgScore,
           passed,
-          feedback: passed 
+          feedback: passed
             ? `Passed ${currentRoundConfig.name} with ${avgScore.toFixed(0)}%. Excellent!`
             : `Failed to meet the passing score of ${currentRoundConfig.passingScore}% for ${currentRoundConfig.name}.`
         }
       ];
 
       if (!passed) {
-        // GATING FAILURE: fail and complete the interview
-        const updated = await storage.updateInterview(interviewId, {
-          status: 'completed',
+        // GATING FAILURE: record round result and finalize through shared atomic evaluator
+        const updatedForFail = await storage.updateInterview(interviewId, {
           roundResults: updatedResults,
-          overallScore: avgScore,
-          feedback: `Interview terminated after failing ${currentRoundConfig.name}.`,
-          completedAt: new Date()
+        });
+        const finalizedFail = await finalizeInterviewEvaluation(updatedForFail, {
+          allowEvaluationWait: true,
+          sendEmailReport: true,
         });
         return res.json({
-          interview: updated,
+          interview: finalizedFail.interview,
           advanced: false,
           passed: false,
           message: `Interview terminated: did not pass ${currentRoundConfig.name}.`
@@ -2787,143 +3916,26 @@ export async function registerRoutes(server: Server, app: Express): Promise<Serv
           message: `Advanced to ${pattern.rounds[nextRoundIdx].name}.`
         });
       } else {
-        // Completed all rounds successfully! Auto-complete the interview
-        const technicalScore = updatedResults.find(r => r.type === 'technical')?.score || avgScore;
-        const communicationScore = updatedResults.find(r => r.type === 'hr' || r.type === 'communication')?.score || avgScore;
-        const emotionScore = 75 + Math.random() * 15;
-        const voiceScore = 72 + Math.random() * 15;
-        const overallScore = (technicalScore + communicationScore + emotionScore + voiceScore) / 4;
-
-        const updated = await storage.updateInterview(interviewId, {
-          status: 'completed',
+        // Completed all rounds successfully: finalize through shared atomic evaluator
+        const updatedForFinalize = await storage.updateInterview(interviewId, {
           currentRound: nextRoundIdx,
           roundResults: updatedResults,
-          technicalScore,
-          communicationScore,
-          emotionScore,
-          voiceScore,
-          overallScore,
-          feedback: `Congratulations on completing all rounds of the ${interview.company} simulation!`,
-          completedAt: new Date()
+        });
+        const finalizedPass = await finalizeInterviewEvaluation(updatedForFinalize, {
+          allowEvaluationWait: true,
+          sendEmailReport: true,
         });
 
-        // Trigger background placement calculations
-        (async () => {
-          try {
-            const resume = await storage.getResumeByUserId(userId);
-            const resumeScore = resume?.overallScore || 50;
-            const jds = await storage.getJobDescriptionsByUserId(userId);
-            const jdScore = jds.length > 0 ? (jds[0].matchScore || 50) : 50;
-            const personality = await analyzePersonality(allQuestions);
-            const { prob30, prob60, prob90, factors } = await calculatePlacementProbability(
-              technicalScore,
-              communicationScore,
-              emotionScore,
-              voiceScore,
-              resumeScore,
-              jdScore,
-              50,
-              personality
-            );
-
-            const existingPlacement = await storage.getPlacementProbabilityByUserId(userId);
-            if (existingPlacement) {
-              await storage.updatePlacementProbability(existingPlacement.id, {
-                probability30Days: prob30,
-                probability60Days: prob60,
-                probability90Days: prob90,
-                confidence: 85,
-                factors,
-              });
-            } else {
-              await storage.createPlacementProbability({
-                userId,
-                probability30Days: prob30,
-                probability60Days: prob60,
-                probability90Days: prob90,
-                confidence: 80,
-                factors,
-              });
-            }
-          } catch (e) {
-            console.error("Error in background placement calculation for full simulation:", e);
-          }
-        })();
-
-        // ─── AUTO EMAIL: Full Simulation Results Report ───
-        (async () => {
-          try {
-            const student = await storage.getUser(userId);
-            if (student?.email) {
-              const studentFullName = [student.firstName, student.lastName].filter(Boolean).join(' ') || student.rollNumber || 'Candidate';
-              const interviewTypes = (interview.types as string[]) || [interview.type || 'technical'];
-              const completedAtStr = new Date().toLocaleString('en-IN', { day: '2-digit', month: 'long', year: 'numeric', hour: '2-digit', minute: '2-digit' });
-
-              // Generate AI-powered personalized feedback and improvements
-              const allQuestions = await storage.getQuestionsByInterviewId(interview.id);
-              const questionsAndAnswers = allQuestions
-                .filter(q => q.userAnswer)
-                .map(q => ({
-                  question: q.question,
-                  answer: q.userAnswer || '',
-                  score: q.score != null ? `${q.score}%` : undefined,
-                }));
-
-              let feedbackSummary = `Your ${interviewTypes.join(' & ')} interview performance has been evaluated.`;
-              let improvements: string[] = ['Continue practicing with mock interviews to improve your skills.'];
-
-              try {
-                const aiFeedback = await Promise.race([
-                  pythonAI.generateInterviewFeedback({
-                    studentName: studentFullName,
-                    interviewTypes,
-                    difficulty: interview.difficulty || 'medium',
-                    overallScore,
-                    technicalScore,
-                    communicationScore,
-                    emotionScore,
-                    voiceScore,
-                    questionsAndAnswers,
-                  }),
-                  new Promise<null>((resolve) => setTimeout(() => resolve(null), 15000)) // 15s timeout
-                ]);
-
-                if (aiFeedback) {
-                  feedbackSummary = aiFeedback.feedback;
-                  improvements = aiFeedback.improvements;
-                  console.log(`[AI Feedback] Generated personalized feedback for ${studentFullName}`);
-                }
-              } catch (fbErr) {
-                console.error('[AI Feedback] Failed, using fallback:', fbErr);
-              }
-
-              const emailData = buildResultsEmail({
-                studentName: studentFullName,
-                rollNumber: student.rollNumber || 'N/A',
-                interviewType: interviewTypes.join(', '),
-                difficulty: interview.difficulty || 'medium',
-                company: interview.company || undefined,
-                overallScore,
-                technicalScore,
-                communicationScore,
-                emotionScore,
-                voiceScore,
-                feedback: feedbackSummary,
-                improvements,
-                interviewId: interview.id,
-                completedAt: completedAtStr,
-              });
-
-              await sendEmail({ to: student.email, subject: emailData.subject, html: emailData.html });
-              console.log(`[AUTO EMAIL] Full simulation results report sent to ${student.email}`);
-            }
-          } catch (emailErr) {
-            console.error('[AUTO EMAIL ERROR] Failed to send full simulation results email:', emailErr);
-          }
-        })();
+        if (finalizedPass.evaluationInProgress) {
+          return res.status(400).json({
+            message: "Interview questions are currently being evaluated. Please wait a few moments before completing.",
+            code: "EVALUATION_IN_PROGRESS",
+            pendingCount: finalizedPass.pendingCount,
+          });
+        }
 
         return res.json({
-          interview: updated,
+          interview: finalizedPass.interview,
           advanced: false,
           passed: true,
           completed: true,
@@ -2982,9 +3994,9 @@ export async function registerRoutes(server: Server, app: Express): Promise<Serv
         return res.status(404).json({ message: "Shared interview report not found, is private, or has not been completed." });
       }
 
-      // Fetch user detail for profile (only first name / college / department for student privacy)
+      // Fetch user detail for profile (first name / college / department only — surname redacted)
       const user = await storage.getUser(interview.userId);
-      const studentName = user ? `${user.firstName || ''} ${user.lastName ? user.lastName[0] + '.' : ''}`.trim() : "Anonymous Candidate";
+      const studentName = user?.firstName?.trim() || "Verified Candidate";
       const studentCollege = user?.college || "Confidential University";
       const studentDepartment = user?.department || "Technology";
 
@@ -2997,6 +4009,8 @@ export async function registerRoutes(server: Server, app: Express): Promise<Serv
           overallScore: interview.overallScore,
           technicalScore: interview.technicalScore,
           communicationScore: interview.communicationScore,
+          emotionScore: interview.emotionScore,
+          voiceScore: interview.voiceScore,
           feedback: interview.feedback,
           completedAt: interview.completedAt,
         },
@@ -3140,7 +4154,9 @@ export async function registerRoutes(server: Server, app: Express): Promise<Serv
       }
 
       // Add to evaluation queue for managed background processing (with interviewId for communication tracking)
-      evaluationQueue.add(questionId, answer, question.question || '', interviewId);
+      evaluationQueue.add(questionId, answer, question.question || '', interviewId).catch((err: any) => {
+        console.error(`[EvalQueue] Unhandled evaluation error for question ${questionId}:`, err);
+      });
     } catch (error: any) {
       console.error("Error submitting answer:", error);
       res.status(500).json({
@@ -3150,7 +4166,7 @@ export async function registerRoutes(server: Server, app: Express): Promise<Serv
     }
   });
 
-  
+
   // ---------------------------------------------------------------------------
   // Technical Coding Test: Live AI Code Review & Execution (BerriBot Parity)
   // ---------------------------------------------------------------------------
@@ -3208,48 +4224,95 @@ export async function registerRoutes(server: Server, app: Express): Promise<Serv
         return res.status(403).json({ message: "Forbidden - You do not own this interview" });
       }
 
-      // Safe query / code evaluation simulation matching BerriBot's test_runs dataset
       const startTime = Date.now();
-      const trimmed = candidateCode.trim().toLowerCase();
+      const rawTrimmed = candidateCode.trim();
+      const trimmed = rawTrimmed.toLowerCase();
 
       if (language === 'sql') {
-        // Syntax validation
         if (!trimmed.startsWith('select') && !trimmed.startsWith('with')) {
           return res.json({
             success: false,
-            error: "SQL Execution Error: Only SELECT queries are permitted in this technical assessment sandbox.",
+            error: "SQL Validation Error: Only SELECT / WITH queries are permitted.",
+            executionTimeMs: 10
+          });
+        }
+        if (!/\bfrom\b/i.test(rawTrimmed)) {
+          return res.json({
+            success: false,
+            error: "SQL Syntax Error: Query is missing a FROM clause.",
             executionTimeMs: 12
           });
         }
+        if (/\b(?:drop|delete|truncate|alter|insert|update|grant|revoke)\b/i.test(rawTrimmed)) {
+          return res.json({
+            success: false,
+            error: "SQL Security Error: Write or DDL statements are blocked in read-only sandbox.",
+            executionTimeMs: 10
+          });
+        }
 
-        // Mock test_runs dataset
         const mockRows = [
           { run_date: '2026-10-22', test_name: 'auth_jwt_verification', total_runs: 14, passed_runs: 13, pass_rate: '92.86%' },
           { run_date: '2026-10-23', test_name: 'auth_jwt_verification', total_runs: 18, passed_runs: 18, pass_rate: '100.00%' },
           { run_date: '2026-10-24', test_name: 'payment_checkout_flow', total_runs: 22, passed_runs: 20, pass_rate: '90.91%' },
-          { run_date: '2026-10-25', test_name: 'payment_checkout_flow', total_runs: 16, passed_runs: 15, pass_rate: '93.75%' },
-          { run_date: '2026-10-26', test_name: 'db_deadlock_detection', total_runs: 9, passed_runs: 8, pass_rate: '88.89%' },
-          { run_date: '2026-10-27', test_name: 'db_deadlock_detection', total_runs: 11, passed_runs: 11, pass_rate: '100.00%' },
         ];
-
-        const elapsed = Date.now() - startTime + 24;
+        const elapsed = Date.now() - startTime + 15;
         return res.json({
           success: true,
+          simulated: true,
           columns: ['run_date', 'test_name', 'total_runs', 'passed_runs', 'pass_rate'],
           rows: mockRows,
           rowCount: mockRows.length,
           executionTimeMs: elapsed,
-          output: "Query executed successfully against 'test_runs' (6 rows returned)."
+          output: "Dry-run syntax check passed (sample preview dataset returned; submit for full AI code review)."
         });
       } else {
-        // Python / JS simulation
-        const elapsed = Date.now() - startTime + 38;
+        // Real JS syntax validation via node:vm (or bracket/function check for Python)
+        let syntaxError: string | null = null;
+        if (language === 'javascript' || language === 'typescript') {
+          try {
+            const vm = await import('vm');
+            new vm.Script(rawTrimmed);
+          } catch (vmErr: any) {
+            syntaxError = vmErr?.message || "Invalid JavaScript syntax";
+          }
+        } else if (rawTrimmed.length < 10) {
+          syntaxError = "Code submission is too short to evaluate.";
+        } else {
+          // Balanced delimiter check for Python/Java/C++
+          const opens = (rawTrimmed.match(/[(\[{]/g) || []).length;
+          const closes = (rawTrimmed.match(/[)\]}]/g) || []).length;
+          if (opens !== closes) {
+            syntaxError = `Syntax check failed: unbalanced brackets (${opens} opening vs ${closes} closing).`;
+          }
+        }
+
+        if (syntaxError) {
+          return res.json({
+            success: false,
+            error: syntaxError,
+            executionTimeMs: Date.now() - startTime + 8,
+          });
+        }
+
+        const review = await pythonAI.reviewCode({
+          problem_statement: String(req.body?.problemStatement || "Technical coding exercise"),
+          code: rawTrimmed,
+          language,
+        }).catch(() => null);
+
+        const elapsed = Date.now() - startTime + 20;
+        const passed = review ? Boolean(review.syntax_valid && review.is_correct) : false;
         return res.json({
-          success: true,
-          output: `Test Case 1: PASSED (input: [1, 2, 3, 4] -> output: 2.5)\nTest Case 2: PASSED (input: [10, 20] -> output: 15.0)\nTest Case 3: PASSED (boundary empty test suite)\nAll 3 test cases passed in ${elapsed}ms.`,
-          testCasesPassed: 3,
+          success: Boolean(review ? review.syntax_valid : true),
+          simulated: true,
+          output: review
+            ? `Syntax: ${review.syntax_valid ? 'VALID' : 'ERROR'} | AI Assessment: ${review.summary}${review.hint ? `\nHint: ${review.hint}` : ''}`
+            : `Syntax check passed in ${elapsed}ms. Use Submit for AI review.`,
+          testCasesPassed: passed ? 3 : (review?.syntax_valid ? 1 : 0),
           totalTestCases: 3,
-          executionTimeMs: elapsed
+          executionTimeMs: elapsed,
+          review,
         });
       }
     } catch (error: any) {
@@ -3263,16 +4326,9 @@ export async function registerRoutes(server: Server, app: Express): Promise<Serv
       const userId = req.userId;
       const interviewId = req.params.id;
 
-      // Accept real-time accumulated scores from the client
-      const { emotionData, voiceData, communicationData } = req.body;
-
       const existingInterview = await storage.getInterviewById(interviewId);
       if (!existingInterview) {
         return res.status(404).json({ message: "Interview not found" });
-      }
-
-      if (existingInterview.status === 'completed') {
-        return res.json(existingInterview);
       }
 
       const isOwner = existingInterview.userId === userId;
@@ -3281,269 +4337,36 @@ export async function registerRoutes(server: Server, app: Express): Promise<Serv
         return res.status(403).json({ message: "Forbidden - You cannot complete this interview." });
       }
 
-      const questions = await storage.getQuestionsByInterviewId(interviewId);
-      const validAnsweredQuestions = questions.filter((q: any) => {
-        const a = (q.userAnswer || '').trim().toLowerCase();
-        return a.length > 0 && a !== "(no answer recorded)" && a !== "silence detected";
-      });
-
-      const scoredQuestions = validAnsweredQuestions.filter(q => typeof q.score === 'number' && q.score > 0);
-      const totalPointsEarned = scoredQuestions.reduce((acc, q) => acc + (q.score || 0), 0);
-
-      let technicalScore = 0;
-      let communicationScore = 0;
-      let emotionScore = 0;
-      let voiceScore = 0;
-      let overallScore = 0;
-
-      // Guard against evaluation queue race condition: wait up to 3 seconds for in-flight background evaluations to settle
-      let pendingEvaluations = validAnsweredQuestions.filter((q: any) => q.score === null || q.score === undefined);
-      if (pendingEvaluations.length > 0) {
-        for (let retry = 0; retry < 6; retry++) {
-          await new Promise(r => setTimeout(r, 500));
-          const refreshed = await storage.getQuestionsByInterviewId(interviewId);
-          pendingEvaluations = refreshed.filter((q: any) => {
-            const a = (q.userAnswer || '').trim().toLowerCase();
-            return a.length > 0 && a !== "(no answer recorded)" && a !== "silence detected" && (q.score === null || q.score === undefined);
-          });
-          if (pendingEvaluations.length === 0) break;
-        }
-      }
-
-      // Re-query questions to include newly completed scores
-      const finalQuestions = await storage.getQuestionsByInterviewId(interviewId);
-      const finalAnswered = finalQuestions.filter((q: any) => {
-        const a = (q.userAnswer || '').trim().toLowerCase();
-        return a.length > 0 && a !== "(no answer recorded)" && a !== "silence detected";
-      });
-      const finalScored = finalAnswered.filter((q: any) => typeof q.score === 'number' && q.score > 0);
-      const finalPointsEarned = finalScored.reduce((acc: number, q: any) => acc + (q.score || 0), 0);
-
-      if (pendingEvaluations.length > 0 && finalScored.length === 0) {
+      if (existingInterview.status === 'pending') {
         return res.status(400).json({
-          message: "Interview questions are currently being evaluated. Please wait a few moments before completing.",
-          code: "EVALUATION_IN_PROGRESS",
-          pendingCount: pendingEvaluations.length
+          message: "Cannot complete an interview that has not been started yet.",
+          code: "INTERVIEW_NOT_STARTED",
         });
       }
 
-      if (finalAnswered.length > 0 && finalScored.length > 0) {
-        const avgScore = Math.round(finalPointsEarned / finalScored.length);
-        technicalScore = avgScore;
-
-        const sessionMetrics = getSessionMetrics(interviewId);
-
-        // 1. Genuine Communication Score (evaluated across questions via NVIDIA NIM)
-        if (sessionMetrics && sessionMetrics.communicationScores.length > 0) {
-          const commSum = sessionMetrics.communicationScores.reduce((a, b) => a + b, 0);
-          communicationScore = Math.round(commSum / sessionMetrics.communicationScores.length);
-        } else {
-          communicationScore = Math.round(avgScore * 0.95);
-        }
-
-        // 2. Genuine Face & Emotion Score (evaluated from webcam frames via NVIDIA Vision)
-        if (sessionMetrics && sessionMetrics.emotionScores.length > 0) {
-          const emoSum = sessionMetrics.emotionScores.reduce((a, b) => a + b, 0);
-          emotionScore = Math.round(emoSum / sessionMetrics.emotionScores.length);
-        } else {
-          emotionScore = Math.round(avgScore * 0.9);
-        }
-
-        // 3. Genuine Voice Score
-        if (sessionMetrics && sessionMetrics.voiceScores.length > 0) {
-          const voiceSum = sessionMetrics.voiceScores.reduce((a, b) => a + b, 0);
-          voiceScore = Math.round(voiceSum / sessionMetrics.voiceScores.length);
-        } else {
-          voiceScore = Math.round(communicationScore * 0.95);
-        }
-
-        // 4. Weighted Composite Overall Score
-        overallScore = Math.round(
-          technicalScore * 0.40 +
-          communicationScore * 0.30 +
-          emotionScore * 0.15 +
-          voiceScore * 0.15
-        );
-      } else if (validAnsweredQuestions.length > 0) {
-        // Fallback only if scoring engine failed completely
-        technicalScore = 40;
-        communicationScore = 40;
-        emotionScore = 40;
-        voiceScore = 40;
-        overallScore = 40;
+      const alreadyScored =
+        existingInterview.status === 'completed' &&
+        existingInterview.overallScore !== null &&
+        existingInterview.overallScore !== undefined &&
+        Boolean(existingInterview.completedAt);
+      if (alreadyScored) {
+        return res.json(existingInterview);
       }
 
-      const improvements: string[] = [];
-      if (validAnsweredQuestions.length === 0) {
-        technicalScore = 0;
-        communicationScore = 0;
-        emotionScore = 0;
-        voiceScore = 0;
-        overallScore = 0;
-        improvements.push("No responses recorded during session. Ensure your microphone is connected and test your audio before starting.");
-      } else {
-        if (technicalScore < 70) improvements.push("Practice more technical concepts and explain code logic in detail");
-        if (communicationScore < 70) improvements.push("Work on structured responses using bullet points and clear examples");
-        if (voiceScore < 70) improvements.push("Focus on voice clarity, steady pacing, and speaking volume");
-        if (emotionScore < 70) improvements.push("Work on maintaining confident expressions during the interview");
-      }
-
-      // Calculate real duration from startedAt timestamp
-      const completedAt = new Date();
-      const startedAt = existingInterview?.startedAt ? new Date(existingInterview.startedAt) : null;
-      const durationSeconds = startedAt
-        ? Math.floor((completedAt.getTime() - startedAt.getTime()) / 1000)
-        : 0;
-
-      const interview = await storage.updateInterview(interviewId, {
-        status: 'completed',
-        technicalScore,
-        communicationScore,
-        emotionScore,
-        voiceScore,
-        overallScore,
-        improvements,
-        completedAt,
-        duration: durationSeconds,
+      const result = await finalizeInterviewEvaluation(existingInterview, {
+        allowEvaluationWait: true,
+        sendEmailReport: true,
       });
 
-      // Clear in-memory session metrics after persisting
-      clearSessionMetrics(interviewId);
+      if (result.evaluationInProgress) {
+        return res.status(400).json({
+          message: "Interview questions are currently being evaluated. Please wait a few moments before completing.",
+          code: "EVALUATION_IN_PROGRESS",
+          pendingCount: result.pendingCount,
+        });
+      }
 
-      const resume = await storage.getResumeByUserId(userId);
-      const resumeScore = resume?.overallScore || 50;
-
-      // Get JD score if available
-      const jds = await storage.getJobDescriptionsByUserId(userId);
-      const jdScore = jds.length > 0 ? (jds[0].matchScore || 50) : 50;
-
-      // Run heavy personality and placement predictions in background
-      (async () => {
-        try {
-          const personality = await analyzePersonality(questions);
-          const { prob30, prob60, prob90, factors } = await calculatePlacementProbability(
-            technicalScore,
-            communicationScore,
-            emotionScore,
-            voiceScore,
-            resumeScore,
-            jdScore,
-            50, // GD score
-            personality
-          );
-
-          const existingPlacement = await storage.getPlacementProbabilityByUserId(userId);
-          if (existingPlacement) {
-            await storage.updatePlacementProbability(existingPlacement.id, {
-              probability30Days: prob30,
-              probability60Days: prob60,
-              probability90Days: prob90,
-              confidence: 60 + validAnsweredQuestions.length * 5,
-              factors,
-            });
-          } else {
-            await storage.createPlacementProbability({
-              userId,
-              probability30Days: prob30,
-              probability60Days: prob60,
-              probability90Days: prob90,
-              confidence: 40 + validAnsweredQuestions.length * 5,
-              factors,
-            });
-          }
-
-          // Personality already calculated above
-          const existingPersonality = await storage.getPersonalityByUserId(userId);
-          if (existingPersonality) {
-            await storage.updatePersonalityAssessment(existingPersonality.id, personality);
-          } else {
-            await storage.createPersonalityAssessment({
-              userId,
-              ...personality,
-            });
-          }
-          console.log("Background processing for placement and personality completed.");
-        } catch (bgError) {
-          console.error("Error in background placement calculation:", bgError);
-        }
-      })();
-
-      // ─── AUTO EMAIL: Interview Results & Report ───
-      (async () => {
-        try {
-          const student = await storage.getUser(userId);
-          if (student?.email) {
-            const studentFullName = [student.firstName, student.lastName].filter(Boolean).join(' ') || student.rollNumber || 'Candidate';
-            const interviewTypes = (existingInterview?.types as string[]) || [existingInterview?.type || 'technical'];
-            const completedAtStr = new Date().toLocaleString('en-IN', { day: '2-digit', month: 'long', year: 'numeric', hour: '2-digit', minute: '2-digit' });
-
-            // Generate AI-powered personalized feedback
-            const allQuestions = await storage.getQuestionsByInterviewId(interviewId);
-            const questionsAndAnswers = allQuestions
-              .filter(q => q.userAnswer)
-              .map(q => ({
-                question: q.question,
-                answer: q.userAnswer || '',
-                score: q.score != null ? `${q.score}%` : undefined,
-              }));
-
-            let feedbackSummary = 'Your interview performance has been evaluated.';
-            let improvements: string[] = ['Continue practicing with mock interviews to improve your skills.'];
-
-            try {
-              const aiFeedback = await Promise.race([
-                pythonAI.generateInterviewFeedback({
-                  studentName: studentFullName,
-                  interviewTypes,
-                  difficulty: existingInterview?.difficulty || 'medium',
-                  overallScore,
-                  technicalScore,
-                  communicationScore,
-                  emotionScore,
-                  voiceScore,
-                  questionsAndAnswers,
-                }),
-                new Promise<null>((resolve) => setTimeout(() => resolve(null), 15000))
-              ]);
-
-              if (aiFeedback) {
-                feedbackSummary = aiFeedback.feedback;
-                improvements = aiFeedback.improvements;
-                console.log(`[AI Feedback] Generated personalized feedback for ${studentFullName}`);
-                // Persist AI-generated improvements to database so Web UI results reflect full report
-                await storage.updateInterview(interviewId, { improvements });
-              }
-            } catch (fbErr) {
-              console.error('[AI Feedback] Failed, using fallback:', fbErr);
-            }
-
-            const emailData = buildResultsEmail({
-              studentName: studentFullName,
-              rollNumber: student.rollNumber || 'N/A',
-              interviewType: interviewTypes.join(', '),
-              difficulty: existingInterview?.difficulty || 'medium',
-              company: existingInterview?.company || undefined,
-              overallScore,
-              technicalScore,
-              communicationScore,
-              emotionScore,
-              voiceScore,
-              feedback: feedbackSummary,
-              improvements,
-              interviewId: interviewId,
-              completedAt: completedAtStr,
-              duration: durationSeconds || undefined,
-            });
-
-            await sendEmail({ to: student.email, subject: emailData.subject, html: emailData.html });
-            console.log(`[AUTO EMAIL] Interview results report sent to ${student.email}`);
-          }
-        } catch (emailErr) {
-          console.error('[AUTO EMAIL ERROR] Failed to send results email:', emailErr);
-        }
-      })();
-
-      res.json(interview);
+      res.json(result.interview);
     } catch (error) {
       console.error("Error completing interview:", error);
       res.status(500).json({ message: "Failed to complete interview" });
@@ -3574,7 +4397,7 @@ export async function registerRoutes(server: Server, app: Express): Promise<Serv
   });
 
   // Emotion analysis endpoint (proxies to Python service)
-  app.post('/api/emotion/analyze', isAuthenticated, upload.single('file'), async (req: any, res) => {
+  app.post('/api/emotion/analyze', isAuthenticated, imageUpload.single('file'), async (req: any, res) => {
     try {
       if (!req.file) {
         return res.json({
@@ -3644,8 +4467,10 @@ export async function registerRoutes(server: Server, app: Express): Promise<Serv
       const totalInterviews = await storage.getInterviewCount();
       const avgScores = await storage.getAverageScores();
 
-      // Mock placement probability - could be calculated from actual data
-      const avgPlacementProb = 60 + Math.random() * 20;
+      // Calculate authentic placement readiness from technical and communication performance
+      const avgPlacementProb = (avgScores.technical > 0 || avgScores.hr > 0)
+        ? Math.round((avgScores.technical * 0.6) + (avgScores.hr * 0.4))
+        : 0;
 
       res.json({
         totalStudents,
@@ -3661,44 +4486,50 @@ export async function registerRoutes(server: Server, app: Express): Promise<Serv
     }
   });
 
+  // Instance-0 background orphan interview sweeper (decoupled from GET /api/admin/students)
+  if (!process.env.NODE_APP_INSTANCE || process.env.NODE_APP_INSTANCE === '0') {
+    setInterval(async () => {
+      try {
+        const orphanThreshold = new Date(Date.now() - 60 * 60 * 1000);
+        const candidates = await db
+          .select()
+          .from(interviews)
+          .where(
+            or(
+              and(eq(interviews.status, 'in_progress'), sql`${interviews.startedAt} IS NOT NULL AND ${interviews.startedAt} < ${orphanThreshold}`),
+              and(eq(interviews.status, 'completed'), isNull(interviews.overallScore))
+            )
+          )
+          .limit(20);
+
+        for (const inv of candidates) {
+          await finalizeInterviewEvaluation(inv, {
+            allowEvaluationWait: false,
+            sendEmailReport: true,
+          }).catch((err: any) => console.warn(`[OrphanSweeper] Failed finalizing ${inv.id}:`, err?.message || err));
+        }
+      } catch (sweepErr) {
+        console.warn("[OrphanSweeper] Sweep cycle error:", sweepErr);
+      }
+    }, 2 * 60 * 1000).unref();
+  }
+
   app.get('/api/admin/students', isAuthenticated, isAdmin, async (req: any, res) => {
     try {
       const students = await storage.getStudents();
-      const allInterviews = await db.select().from(interviews);
-
-      const now = Date.now();
-
-      // Auto-finalize any in_progress interview started > 25 mins ago so reports don't get stuck in 'Evaluating'
-      for (const i of allInterviews) {
-        if (i.status === 'in_progress') {
-          const started = i.startedAt ? new Date(i.startedAt).getTime() : 0;
-          if (started > 0 && now - started > 25 * 60 * 1000) {
-            const qList = await storage.getQuestionsByInterviewId(i.id);
-            const validAnswers = qList.filter((q: any) => {
-              const a = (q.userAnswer || '').trim().toLowerCase();
-              return a.length > 0 && a !== '(no answer recorded)' && a !== 'silence detected';
-            });
-            const scoredAnswers = validAnswers.filter((q: any) => typeof q.score === 'number' && q.score >= 0);
-            const pointsEarned = scoredAnswers.reduce((acc: number, q: any) => acc + (q.score || 0), 0);
-            const avgScore = scoredAnswers.length > 0 ? Math.round(pointsEarned / scoredAnswers.length) : 50;
-
-            await db.update(interviews)
-              .set({
-                status: 'completed',
-                technicalScore: avgScore,
-                communicationScore: avgScore,
-                emotionScore: Math.round(avgScore * 0.9),
-                voiceScore: Math.round(avgScore * 0.9),
-                overallScore: avgScore,
-                completedAt: new Date(),
-              } as any)
-              .where(eq(interviews.id, i.id));
-
-            i.status = 'completed';
-            i.overallScore = avgScore;
-          }
-        }
-      }
+      const allInterviews = await db
+        .select({
+          id: interviews.id,
+          userId: interviews.userId,
+          type: interviews.type,
+          status: interviews.status,
+          overallScore: interviews.overallScore,
+          startedAt: interviews.startedAt,
+          completedAt: interviews.completedAt,
+          createdAt: interviews.createdAt,
+        })
+        .from(interviews)
+        .orderBy(desc(sql`COALESCE(${interviews.completedAt}, ${interviews.createdAt})`));
 
       const userInterviewMap = new Map<string, any[]>();
       allInterviews.forEach((i: any) => {
@@ -3710,12 +4541,11 @@ export async function registerRoutes(server: Server, app: Express): Promise<Serv
       const sanitizedStudents = students.map(student => {
         const { passwordHash, ...studentWithoutPassword } = student as any;
         const userInts = userInterviewMap.get(student.id) || [];
-        const sortedUserInts = [...userInts].sort((a: any, b: any) => new Date(b.completedAt || b.createdAt || 0).getTime() - new Date(a.completedAt || a.createdAt || 0).getTime());
 
-        const liveInt = sortedUserInts.find((i: any) => i.status === 'in_progress');
-        const compInt = sortedUserInts.find((i: any) => i.status === 'completed');
-        const pendInt = sortedUserInts.find((i: any) => i.status === 'pending');
-        const latestInt = liveInt || compInt || pendInt || sortedUserInts[0];
+        const liveInt = userInts.find((i: any) => i.status === 'in_progress');
+        const compInt = userInts.find((i: any) => i.status === 'completed');
+        const pendInt = userInts.find((i: any) => i.status === 'pending');
+        const latestInt = liveInt || compInt || pendInt || userInts[0];
 
         return {
           ...studentWithoutPassword,
@@ -3733,96 +4563,11 @@ export async function registerRoutes(server: Server, app: Express): Promise<Serv
     }
   });
 
-  // GET /api/admin/students/:id/interviews - View all interview reports for a student
-  app.get('/api/admin/students/:id/interviews', isAuthenticated, isAdmin, async (req: any, res) => {
-    try {
-      const studentId = req.params.id;
-      const student = await storage.getUser(studentId);
-      if (!student) {
-        return res.status(404).json({ message: "Student not found" });
-      }
-
-      const userInterviews = await db.select().from(interviews).where(eq(interviews.userId, studentId));
-      const { passwordHash, ...sanitizedStudent } = student as any;
-
-      // Attach questions (with userAnswer, score, feedback) to each interview
-      const interviewsWithQuestions = await Promise.all(
-        userInterviews.map(async (inv) => {
-          const qs = await storage.getQuestionsByInterviewId(inv.id);
-          return { ...inv, questions: qs };
-        })
-      );
-
-      res.json({
-        student: sanitizedStudent,
-        interviews: interviewsWithQuestions,
-      });
-    } catch (error) {
-      console.error("Error fetching student interview reports:", error);
-      res.status(500).json({ message: "Failed to fetch student interview reports" });
-    }
-  });
-
-  // POST /api/admin/send-report-email - Email an interview report to student or placement team
-  app.post('/api/admin/send-report-email', isAuthenticated, isAdmin, async (req: any, res) => {
-    try {
-      const { interviewId, recipientEmail } = req.body;
-      if (!interviewId) {
-        return res.status(400).json({ message: "Interview ID is required" });
-      }
-
-      const intRec = await storage.getInterviewById(interviewId);
-      if (!intRec) {
-        return res.status(404).json({ message: "Interview not found" });
-      }
-
-      const student = await storage.getUser(intRec.userId);
-      const targetEmail = recipientEmail || student?.email;
-
-      if (!targetEmail || !targetEmail.includes("@")) {
-        return res.status(400).json({ message: "Valid recipient email is required" });
-      }
-
-      const studentName = student ? `${student.firstName || ''} ${student.lastName || ''}`.trim() || "Student" : "Student";
-      const rollNumber = student?.rollNumber || "N/A";
-      const overallScore = intRec.overallScore ?? 0;
-
-      const emailContent = buildResultsEmail({
-        studentName,
-        rollNumber,
-        interviewType: intRec.type || 'technical',
-        company: intRec.company || undefined,
-        difficulty: 'medium',
-        overallScore,
-        technicalScore: intRec.technicalScore ?? overallScore,
-        communicationScore: intRec.communicationScore ?? overallScore,
-        emotionScore: intRec.emotionScore ?? overallScore,
-        voiceScore: intRec.voiceScore ?? overallScore,
-        feedback: (intRec.improvements || []).join('. ') || 'Good effort across technical and behavioral dimensions.',
-        improvements: intRec.improvements || [],
-        interviewId: intRec.id,
-        completedAt: intRec.completedAt ? new Date(intRec.completedAt).toLocaleString() : new Date().toLocaleString(),
-        duration: intRec.duration || undefined,
-      });
-
-      await sendEmail({
-        to: targetEmail,
-        subject: emailContent.subject || `[AI MOCK INTERVIEW REPORT] Performance Summary - ${rollNumber}`,
-        html: emailContent.html,
-      });
-
-      res.json({ message: `Interview report successfully emailed to ${targetEmail}` });
-    } catch (error: any) {
-      console.error("Error sending report email:", error);
-      res.status(500).json({ message: error.message || "Failed to send report email" });
-    }
-  });
-
   const updateStudentSchema = z.object({
     firstName: z.string().optional(),
     lastName: z.string().optional(),
-    email: z.string().optional(),
-    rollNumber: z.string().min(1).optional(),
+    email: z.string().trim().email("Invalid email format").optional(),
+    rollNumber: z.string().trim().min(1, "Roll number cannot be empty").optional(),
     department: z.string().optional(),
     year: z.number().int().optional(),
     password: z.string().min(1).optional(),
@@ -3849,8 +4594,13 @@ export async function registerRoutes(server: Server, app: Express): Promise<Serv
       if (typeof data.lastName === 'string') {
         updateData.lastName = data.lastName.trim() || null;
       }
-      if (typeof data.email === 'string' && data.email.trim()) {
-        updateData.email = data.email.trim();
+      if (typeof data.email === 'string') {
+        const cleanEmail = data.email.trim().toLowerCase();
+        const emailOwner = await storage.getUserByEmail(cleanEmail);
+        if (emailOwner && emailOwner.id !== studentId) {
+          return res.status(409).json({ message: "Email address is already in use by another user." });
+        }
+        updateData.email = cleanEmail;
       }
       if (typeof data.department === 'string') {
         updateData.department = data.department.trim() || null;
@@ -3858,21 +4608,55 @@ export async function registerRoutes(server: Server, app: Express): Promise<Serv
       if (typeof data.year === 'number') {
         updateData.year = data.year;
       }
-      if (typeof data.rollNumber === 'string' && data.rollNumber.trim()) {
-        const normalizedRoll = data.rollNumber.trim();
+      if (typeof data.rollNumber === 'string') {
+        const normalizedRoll = data.rollNumber.replace(/\s+/g, '');
+        if (!normalizedRoll) {
+          return res.status(400).json({ message: "Roll number cannot be empty." });
+        }
+        const rollOwner = await storage.getUserByRollNumber(normalizedRoll);
+        if (rollOwner && rollOwner.id !== studentId) {
+          return res.status(409).json({ message: "Roll number is already assigned to another student." });
+        }
         updateData.rollNumber = normalizedRoll;
       }
       if (typeof data.password === 'string' && data.password.trim()) {
         updateData.passwordHash = await hashPassword(data.password.trim());
       }
       if (typeof data.slotDate === 'string') {
-        updateData.slotDate = data.slotDate || null;
+        const rawDate = data.slotDate.trim();
+        if (!rawDate) {
+          updateData.slotDate = null;
+        } else {
+          const ymd = normalizeSlotDateToYMD(rawDate);
+          if (!ymd) {
+            return res.status(400).json({ message: "Invalid slot date format. Use YYYY-MM-DD or DD-MM-YYYY." });
+          }
+          updateData.slotDate = ymd;
+        }
       }
       if (typeof data.slotStartTime === 'string') {
-        updateData.slotStartTime = data.slotStartTime || null;
+        const rawStart = data.slotStartTime.trim();
+        if (!rawStart) {
+          updateData.slotStartTime = null;
+        } else {
+          const t24 = normalizeSlotTimeTo24h(rawStart);
+          if (!t24) {
+            return res.status(400).json({ message: "Invalid slot start time. Use HH:MM or HH:MM AM/PM." });
+          }
+          updateData.slotStartTime = t24;
+        }
       }
       if (typeof data.slotEndTime === 'string') {
-        updateData.slotEndTime = data.slotEndTime || null;
+        const rawEnd = data.slotEndTime.trim();
+        if (!rawEnd) {
+          updateData.slotEndTime = null;
+        } else {
+          const t24 = normalizeSlotTimeTo24h(rawEnd);
+          if (!t24) {
+            return res.status(400).json({ message: "Invalid slot end time. Use HH:MM or HH:MM AM/PM." });
+          }
+          updateData.slotEndTime = t24;
+        }
       }
       if (typeof data.slotStatus === 'string') {
         updateData.slotStatus = data.slotStatus || 'scheduled';
@@ -3882,6 +4666,12 @@ export async function registerRoutes(server: Server, app: Express): Promise<Serv
       const { passwordHash, ...responseUser } = updated as any;
       res.json(responseUser);
     } catch (error: any) {
+      if (error instanceof z.ZodError) {
+        return res.status(400).json({ message: "Invalid student details", errors: error.errors });
+      }
+      if (error?.code === '23505') {
+        return res.status(409).json({ message: "Duplicate email or roll number." });
+      }
       console.error("Error updating student:", error);
       res.status(500).json({ message: error.message || "Failed to update student" });
     }
@@ -3912,7 +4702,7 @@ export async function registerRoutes(server: Server, app: Express): Promise<Serv
         return res.status(404).json({ message: "Student not found" });
       }
       const studentInterviews = await storage.getInterviewsByUserId(studentId);
-      
+
       // Attach questions (with userAnswer, score, feedback) to each interview
       const interviewsWithQuestions = await Promise.all(
         studentInterviews.map(async (inv) => {
@@ -3920,7 +4710,7 @@ export async function registerRoutes(server: Server, app: Express): Promise<Serv
           return { ...inv, questions: qs };
         })
       );
-      
+
       const { passwordHash, ...sanitizedStudent } = student as any;
       res.json({ student: sanitizedStudent, interviews: interviewsWithQuestions });
     } catch (error) {
@@ -3943,69 +4733,44 @@ export async function registerRoutes(server: Server, app: Express): Promise<Serv
       }
 
       const student = await storage.getUser(interview.userId);
-      const emailToUse = recipientEmail || student?.email;
+      const targetEmail = (recipientEmail || student?.email || '').trim();
 
-      if (!emailToUse) {
-        return res.status(400).json({ message: "No valid student email address found" });
+      if (!targetEmail || !targetEmail.includes("@")) {
+        return res.status(400).json({ message: "Valid recipient email is required" });
       }
 
-      const studentName = student ? `${student.firstName || ''} ${student.lastName || ''}`.trim() : 'Candidate';
+      const studentName = student ? `${student.firstName || ''} ${student.lastName || ''}`.trim() || "Candidate" : "Candidate";
+      const rollNumber = student?.rollNumber || "N/A";
+      const overallScore = interview.overallScore ?? 0;
 
-      const htmlReport = `
-        <div style="font-family: 'Segoe UI', Arial, sans-serif; max-width: 650px; margin: 0 auto; background: #0f172a; color: #f8fafc; padding: 32px; border-radius: 16px; border: 1px solid #1e293b;">
-          <div style="text-align: center; margin-bottom: 24px;">
-            <h1 style="color: #6366f1; font-size: 28px; margin: 0;">Skillnox AI</h1>
-            <p style="color: #94a3b8; font-size: 14px; margin-top: 4px;">Placement & Interview Readiness Subsystem | Kitaghire</p>
-          </div>
-          
-          <div style="background: #1e293b; padding: 20px; border-radius: 12px; margin-bottom: 24px;">
-            <h2 style="font-size: 20px; color: #ffffff; margin-top: 0;">Interview Results & Report</h2>
-            <p style="color: #cbd5e1; font-size: 15px;">Candidate: <strong>${escapeHtml(studentName)}</strong> (${escapeHtml(student?.rollNumber || 'N/A')})</p>
-            <p style="color: #cbd5e1; font-size: 15px;">Interview Type: <strong>${escapeHtml(((interview.types as string[]) || [interview.type]).join(', ').toUpperCase())}</strong></p>
-            <p style="color: #cbd5e1; font-size: 15px;">Difficulty: <strong>${escapeHtml((interview.difficulty || 'medium').toUpperCase())}</strong></p>
-          </div>
+      const emailContent = buildResultsEmail({
+        studentName,
+        rollNumber,
+        interviewType: ((interview.types as string[]) || [interview.type || 'technical']).join(', '),
+        company: interview.company || undefined,
+        difficulty: interview.difficulty || 'medium',
+        overallScore,
+        technicalScore: interview.technicalScore ?? overallScore,
+        communicationScore: interview.communicationScore ?? overallScore,
+        emotionScore: interview.emotionScore ?? overallScore,
+        voiceScore: interview.voiceScore ?? overallScore,
+        feedback: interview.feedback || (interview.improvements || []).join('. ') || 'Candidate performed well during the interview session.',
+        improvements: interview.improvements || [],
+        interviewId: interview.id,
+        completedAt: interview.completedAt ? new Date(interview.completedAt).toLocaleString('en-IN') : new Date().toLocaleString('en-IN'),
+        duration: interview.duration || undefined,
+      });
 
-          <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin-bottom: 24px;">
-            <div style="background: #1e293b; padding: 16px; border-radius: 12px; text-align: center;">
-              <span style="font-size: 12px; color: #94a3b8; text-transform: uppercase;">Overall Score</span>
-              <h3 style="font-size: 28px; color: #6366f1; margin: 8px 0 0 0;">${Math.round(interview.overallScore || 0)}%</h3>
-            </div>
-            <div style="background: #1e293b; padding: 16px; border-radius: 12px; text-align: center;">
-              <span style="font-size: 12px; color: #94a3b8; text-transform: uppercase;">Technical Score</span>
-              <h3 style="font-size: 28px; color: #10b981; margin: 8px 0 0 0;">${Math.round(interview.technicalScore || 0)}%</h3>
-            </div>
-            <div style="background: #1e293b; padding: 16px; border-radius: 12px; text-align: center;">
-              <span style="font-size: 12px; color: #94a3b8; text-transform: uppercase;">Communication Score</span>
-              <h3 style="font-size: 28px; color: #f59e0b; margin: 8px 0 0 0;">${Math.round(interview.communicationScore || 0)}%</h3>
-            </div>
-            <div style="background: #1e293b; padding: 16px; border-radius: 12px; text-align: center;">
-              <span style="font-size: 12px; color: #94a3b8; text-transform: uppercase;">Voice & Clarity</span>
-              <h3 style="font-size: 28px; color: #ec4899; margin: 8px 0 0 0;">${Math.round(interview.voiceScore || 0)}%</h3>
-            </div>
-          </div>
-
-          <div style="background: #1e293b; padding: 20px; border-radius: 12px; margin-bottom: 24px;">
-            <h4 style="color: #818cf8; margin-top: 0;">Detailed AI Feedback Summary</h4>
-            <p style="color: #cbd5e1; font-size: 14px; line-height: 1.6;">${escapeHtml(interview.feedback || 'Candidate performed well during the interview drive session.')}</p>
-          </div>
-
-          <div style="text-align: center; margin-top: 32px; border-top: 1px solid #334155; padding-top: 16px;">
-            <p style="color: #64748b; font-size: 12px;">Skillnox AI — Official Subsystem of Kitaghire (https://skillnoxai.kitaghire.in)</p>
-          </div>
-        </div>
-      `;
-
-      const safeStudentName = studentName.replace(/[\r\n]/g, '').trim();
       const sent = await sendEmail({
-        to: emailToUse,
-        subject: `[Skillnox AI] Official Interview Report - ${safeStudentName}`,
-        html: htmlReport,
+        to: targetEmail,
+        subject: emailContent.subject || `[AI MOCK INTERVIEW REPORT] Performance Summary - ${rollNumber}`,
+        html: emailContent.html,
       });
 
       if (sent) {
-        res.json({ message: `Detailed report emailed successfully to ${emailToUse}` });
+        res.json({ message: `Detailed report emailed successfully to ${targetEmail}` });
       } else {
-        res.status(500).json({ message: "Failed to deliver report email via Brevo SMTP/API" });
+        res.status(502).json({ message: "Failed to deliver report email via Brevo SMTP/API" });
       }
     } catch (error: any) {
       console.error("Error sending report email:", error);
@@ -4014,7 +4779,7 @@ export async function registerRoutes(server: Server, app: Express): Promise<Serv
   });
 
   // Bulk import students via CSV (name, roll number, branch)
-  app.post('/api/admin/students/import', isAuthenticated, isAdmin, upload.single('file'), async (req: any, res) => {
+  app.post('/api/admin/students/import', isAuthenticated, isAdmin, csvUpload.single('file'), async (req: any, res) => {
     try {
       const file = req.file;
       if (!file) {
@@ -4022,15 +4787,15 @@ export async function registerRoutes(server: Server, app: Express): Promise<Serv
       }
 
       const content = file.buffer.toString('utf8').replace(/^\uFEFF/, '');
-      const rawLines = content.split(/\r?\n/);
-      const detectedDelimiter = rawLines[0]?.includes('\t')
+      const firstLine = content.split(/\r?\n/)[0] || '';
+      const detectedDelimiter = firstLine.includes('\t')
         ? '\t'
-        : rawLines[0]?.includes(';')
+        : firstLine.includes(';')
           ? ';'
           : ',';
-      const lines = rawLines.map((line: string) => line.trim()).filter(Boolean);
+      const records = parseCsvRecords(content, detectedDelimiter);
 
-      if (lines.length === 0) {
+      if (records.length === 0) {
         return res.status(400).json({ message: "File is empty" });
       }
 
@@ -4041,7 +4806,7 @@ export async function registerRoutes(server: Server, app: Express): Promise<Serv
         errors: [] as string[],
       };
 
-      const headerCells = lines[0].split(detectedDelimiter).map((cell: string) => cell.trim());
+      const headerCells = records[0].map((cell: string) => cell.trim());
       const lowerHeader = headerCells.map((cell: string) => cell.toLowerCase());
       const findIndex = (keywords: string[]) =>
         lowerHeader.findIndex((cell: string) => keywords.some((keyword) => cell.includes(keyword)));
@@ -4067,23 +4832,36 @@ export async function registerRoutes(server: Server, app: Express): Promise<Serv
         branch: string;
         password?: string;
       }> = [];
+      const seenRolls = new Set<string>();
 
       const startIndex = headerHasLabels ? 1 : 0;
-      for (let i = startIndex; i < lines.length; i++) {
-        const line = lines[i];
-        if (!line) continue;
-        const cols = line.split(detectedDelimiter).map((c: string) => c.trim());
+      for (let i = startIndex; i < records.length; i++) {
+        const cols = records[i];
+        if (!cols || cols.length === 0) continue;
 
-        const name = cols[nameIndex >= 0 ? nameIndex : 0] || '';
-        const roll = cols[rollIndex >= 0 ? rollIndex : 1] || '';
-        const branch = cols[branchIndex >= 0 ? branchIndex : 2] || '';
-        const password = passwordIndex >= 0 ? cols[passwordIndex] : '';
+        const name = (cols[nameIndex >= 0 ? nameIndex : 0] || '').trim();
+        const roll = (cols[rollIndex >= 0 ? rollIndex : 1] || '').trim();
+        const branch = (cols[branchIndex >= 0 ? branchIndex : 2] || '').trim();
+        const password = passwordIndex >= 0 ? (cols[passwordIndex] || '').trim() : '';
 
         if (!name || !roll || !branch) {
           results.skipped++;
-          results.errors.push(`Line ${i + 1}: Missing required values (Name, Roll Number, Branch).`);
+          results.errors.push(`Row ${i + 1}: Missing required values (Name, Roll Number, Branch).`);
           continue;
         }
+
+        const normalizedRollKey = roll.replace(/\s+/g, '').toLowerCase();
+        if (!normalizedRollKey) {
+          results.skipped++;
+          results.errors.push(`Row ${i + 1}: Empty roll number.`);
+          continue;
+        }
+        if (seenRolls.has(normalizedRollKey)) {
+          results.skipped++;
+          results.errors.push(`Row ${i + 1}: Duplicate roll number "${roll}" within CSV upload.`);
+          continue;
+        }
+        seenRolls.add(normalizedRollKey);
 
         parsedRows.push({
           lineNumber: i + 1,
@@ -4096,85 +4874,95 @@ export async function registerRoutes(server: Server, app: Express): Promise<Serv
 
       const deriveEmail = (roll: string) => `${roll}@students.local`.toLowerCase();
 
-      const rowResults = await Promise.all(
-        parsedRows.map(async (row) => {
-          try {
-            const normalizedRoll = row.roll.replace(/\s+/g, '');
-            if (!normalizedRoll) {
-              throw new Error("Missing roll number");
-            }
-
-            const [firstName, ...restName] = row.name.split(' ').filter(Boolean);
-            const lastName = restName.join(' ') || null;
-            const email = deriveEmail(normalizedRoll);
-            const passwordToHash = row.password && row.password.length > 0 ? row.password : normalizedRoll;
-            const passwordHash = await hashPassword(passwordToHash);
-            
-            // Check both derived email and roll number to avoid creating duplicate accounts for institutional emails
-            let existing = await storage.getUserByEmail(email);
-            if (!existing && normalizedRoll) {
-              existing = await storage.getUserByRollNumber(normalizedRoll);
-            }
-
-            if (existing) {
-              // If admin provided an explicit new password in CSV, update it; otherwise preserve existing student password
-              const finalPasswordHash = (row.password && row.password.length > 0) ? passwordHash : (existing.passwordHash || passwordHash);
-              await storage.upsertUser({
-                id: existing.id,
-                email: existing.email || email,
-                passwordHash: finalPasswordHash,
-                rollNumber: normalizedRoll,
-                firstName: firstName || existing.firstName,
-                lastName: lastName ?? existing.lastName,
-                department: row.branch || existing.department,
-                role: existing.role || 'student',
-              } as any);
-              return { status: 'updated' as const };
-            } else {
-              await storage.upsertUser({
-                email,
-                passwordHash,
-                rollNumber: normalizedRoll,
-                firstName: firstName || null,
-                lastName,
-                department: row.branch || null,
-                role: 'student',
-              } as any);
-
-              // Send account-created email with credentials (async, non-blocking)
-              if (!email.endsWith('@students.local')) {
-                const emailData = buildAccountCreatedEmail({
-                  studentName: `${firstName || ''} ${lastName || ''}`.trim() || normalizedRoll,
-                  rollNumber: normalizedRoll,
-                  email,
-                  department: row.branch || 'Not specified',
-                  password: passwordToHash,
-                });
-                sendEmail({ to: email, subject: emailData.subject, html: emailData.html })
-                  .catch(err => console.error(`[Email] Failed to send account email to ${email}:`, err));
+      const BATCH_SIZE = 10;
+      for (let offset = 0; offset < parsedRows.length; offset += BATCH_SIZE) {
+        const batch = parsedRows.slice(offset, offset + BATCH_SIZE);
+        const batchResults = await Promise.all(
+          batch.map(async (row) => {
+            try {
+              const normalizedRoll = row.roll.replace(/\s+/g, '');
+              if (!normalizedRoll) {
+                throw new Error("Missing roll number");
               }
 
-              return { status: 'created' as const };
-            }
-          } catch (err: any) {
-            return {
-              status: 'error' as const,
-              message: `Line ${row.lineNumber}: ${err?.message || 'Unknown error'}`,
-            };
-          }
-        })
-      );
+              const [firstName, ...restName] = row.name.split(' ').filter(Boolean);
+              const lastName = restName.join(' ') || null;
+              const email = deriveEmail(normalizedRoll);
 
-      rowResults.forEach((result) => {
-        if (result.status === 'created') {
-          results.created++;
-        } else if (result.status === 'updated') {
-          results.updated++;
-        } else if (result.status === 'error') {
-          results.skipped++;
-          results.errors.push(result.message);
-        }
-      });
+              // Check both derived email and roll number to avoid creating duplicate accounts
+              let existing = await storage.getUserByEmail(email);
+              if (!existing && normalizedRoll) {
+                existing = await storage.getUserByRollNumber(normalizedRoll);
+              }
+
+              if (existing) {
+                if (existing.role && existing.role !== 'student') {
+                  return {
+                    status: 'error' as const,
+                    message: `Row ${row.lineNumber}: Account ${existing.email || normalizedRoll} has protected role "${existing.role}" and cannot be overwritten.`,
+                  };
+                }
+                const finalPasswordHash = (row.password && row.password.length > 0)
+                  ? await hashPassword(row.password)
+                  : (existing.passwordHash || await hashPassword(normalizedRoll));
+                await storage.upsertUser({
+                  id: existing.id,
+                  email: existing.email || email,
+                  passwordHash: finalPasswordHash,
+                  rollNumber: normalizedRoll,
+                  firstName: firstName || existing.firstName,
+                  lastName: lastName ?? existing.lastName,
+                  department: row.branch || existing.department,
+                  role: 'student',
+                } as any);
+                return { status: 'updated' as const };
+              } else {
+                const passwordToHash = row.password && row.password.length > 0 ? row.password : normalizedRoll;
+                const passwordHash = await hashPassword(passwordToHash);
+                await storage.upsertUser({
+                  email,
+                  passwordHash,
+                  rollNumber: normalizedRoll,
+                  firstName: firstName || null,
+                  lastName,
+                  department: row.branch || null,
+                  role: 'student',
+                } as any);
+
+                if (!email.endsWith('@students.local')) {
+                  const emailData = buildAccountCreatedEmail({
+                    studentName: `${firstName || ''} ${lastName || ''}`.trim() || normalizedRoll,
+                    rollNumber: normalizedRoll,
+                    email,
+                    department: row.branch || 'Not specified',
+                    password: passwordToHash,
+                  });
+                  sendEmail({ to: email, subject: emailData.subject, html: emailData.html })
+                    .catch(err => console.error(`[Email] Failed to send account email to ${email}:`, err));
+                }
+
+                return { status: 'created' as const };
+              }
+            } catch (err: any) {
+              return {
+                status: 'error' as const,
+                message: `Row ${row.lineNumber}: ${err?.message || 'Unknown error'}`,
+              };
+            }
+          })
+        );
+
+        batchResults.forEach((result) => {
+          if (result.status === 'created') {
+            results.created++;
+          } else if (result.status === 'updated') {
+            results.updated++;
+          } else if (result.status === 'error') {
+            results.skipped++;
+            results.errors.push(result.message);
+          }
+        });
+      }
 
       res.json(results);
     } catch (error) {
@@ -4427,18 +5215,24 @@ export async function registerRoutes(server: Server, app: Express): Promise<Serv
         return res.status(400).json({ message: "No students found matching the selected target criteria." });
       }
 
-      // Generate date array for consecutive days
-      const start = new Date(startDate);
-      const end = new Date(endDate);
+      // Generate canonical YYYY-MM-DD date array using UTC calendar math (TZ-independent)
+      const startYmd = normalizeSlotDateToYMD(String(startDate));
+      const endYmd = normalizeSlotDateToYMD(String(endDate));
       const dates: string[] = [];
-      const curr = new Date(start);
-
-      while (curr <= end) {
-        const yyyy = curr.getFullYear();
-        const mm = (curr.getMonth() + 1).toString().padStart(2, '0');
-        const dd = curr.getDate().toString().padStart(2, '0');
-        dates.push(`${dd}-${mm}-${yyyy}`); // DD-MM-YYYY format
-        curr.setDate(curr.getDate() + 1);
+      if (startYmd && endYmd) {
+        const [sY, sM, sD] = startYmd.split('-').map(Number);
+        const [eY, eM, eD] = endYmd.split('-').map(Number);
+        let currUtc = Date.UTC(sY, sM - 1, sD);
+        const endUtc = Date.UTC(eY, eM - 1, eD);
+        const ONE_DAY_MS = 24 * 60 * 60 * 1000;
+        while (currUtc <= endUtc && dates.length < 366) {
+          const d = new Date(currUtc);
+          const yyyy = d.getUTCFullYear();
+          const mm = String(d.getUTCMonth() + 1).padStart(2, '0');
+          const dd = String(d.getUTCDate()).padStart(2, '0');
+          dates.push(`${yyyy}-${mm}-${dd}`);
+          currUtc += ONE_DAY_MS;
+        }
       }
 
       if (dates.length === 0) {
@@ -4472,7 +5266,7 @@ export async function registerRoutes(server: Server, app: Express): Promise<Serv
 
       // Total available slot capacity across consecutive days
       const totalCapacity = dates.length * dailySlotTimes.length;
-      
+
       // Distribute students across days and time slots
       const proposedSlots: any[] = [];
       let studentIdx = 0;
@@ -4568,14 +5362,28 @@ export async function registerRoutes(server: Server, app: Express): Promise<Serv
    */
   app.post('/api/admin/scheduler/approve-slots', isAuthenticated, isAdmin, async (req: any, res) => {
     try {
-      const { getGlobalSetting, setGlobalSetting } = await import("./adminUtils.js");
-      const proposalStr = await getGlobalSetting('draft_slot_proposal');
+      const { db } = await import("./db.js");
+      const { globalSettings } = await import("@shared/schema");
+      const [claimedDraft] = await db
+        .update(globalSettings)
+        .set({
+          value: '',
+          description: 'Approved and committed',
+          updatedAt: new Date(),
+        })
+        .where(
+          and(
+            eq(globalSettings.key, 'draft_slot_proposal'),
+            sql`${globalSettings.value} <> ''`
+          )
+        )
+        .returning();
 
-      if (!proposalStr) {
+      if (!claimedDraft || !claimedDraft.value) {
         return res.status(400).json({ message: "No active draft proposal found to approve." });
       }
 
-      const proposal = JSON.parse(proposalStr);
+      const proposal = JSON.parse(claimedDraft.value);
       const slots = proposal.proposedSlots || [];
 
       if (!Array.isArray(slots) || slots.length === 0) {
@@ -4593,47 +5401,52 @@ export async function registerRoutes(server: Server, app: Express): Promise<Serv
         interviewId: string;
       }> = [];
 
-      for (const slot of slots) {
-        // 1. Update user slot date and times
-        await storage.updateUser(slot.studentId, {
-          slotDate: slot.slotDate,
-          slotStartTime: slot.slotStartTime,
-          slotEndTime: slot.slotEndTime,
-          slotStatus: 'active'
-        });
+      const COMMIT_BATCH = 5;
+      for (let idx = 0; idx < slots.length; idx += COMMIT_BATCH) {
+        const chunk = slots.slice(idx, idx + COMMIT_BATCH);
+        await Promise.all(
+          chunk.map(async (slot: any) => {
+            const canonicalDate = normalizeSlotDateToYMD(slot.slotDate) || slot.slotDate;
+            const startTime24 = normalizeSlotTimeTo24h(slot.slotStartTime) || slot.slotStartTime;
+            const endTime24 = normalizeSlotTimeTo24h(slot.slotEndTime) || slot.slotEndTime;
 
-        // 2. Create full 15-question interview instance for the student
-        const newInterview = await createFullInterviewWithQuestions({
-          userId: slot.studentId,
-          type: slot.interviewType || 'technical',
-          types: Array.isArray(slot.types) && slot.types.length > 0 ? slot.types : ['communication', 'technical', 'hr'],
-          difficulty: slot.difficulty || 'medium',
-          company: slot.company || null,
-          status: 'pending',
-          simulationMode: 'combined',
-          trendingEnabled: true
-        });
+            await storage.updateUser(slot.studentId, {
+              slotDate: canonicalDate,
+              slotStartTime: startTime24,
+              slotEndTime: endTime24,
+              slotStatus: 'active'
+            });
 
-        const studentUser = await storage.getUser(slot.studentId);
-        const targetEmail = (studentUser?.email || slot.email || '').trim();
-        const lowerEmail = targetEmail.toLowerCase();
-        if (lowerEmail && lowerEmail.includes("@") && !lowerEmail.endsWith("@students.local") && !lowerEmail.includes("synthetic")) {
-          emailDispatchList.push({
-            email: targetEmail,
-            name: studentUser?.firstName ? `${studentUser.firstName} ${studentUser.lastName || ""}`.trim() : (slot.studentName || slot.rollNumber),
-            rollNumber: slot.rollNumber || studentUser?.rollNumber || "",
-            slotDate: slot.slotDate,
-            slotStartTime: slot.slotStartTime,
-            slotEndTime: slot.slotEndTime,
-            interviewId: newInterview.id
-          });
-        }
+            const newInterview = await createFullInterviewWithQuestions({
+              userId: slot.studentId,
+              type: slot.interviewType || 'technical',
+              types: Array.isArray(slot.types) && slot.types.length > 0 ? slot.types : ['communication', 'technical', 'hr'],
+              difficulty: slot.difficulty || 'medium',
+              company: slot.company || null,
+              status: 'pending',
+              simulationMode: 'combined',
+              trendingEnabled: true
+            });
 
-        committedCount++;
+            const studentUser = await storage.getUser(slot.studentId);
+            const targetEmail = (studentUser?.email || slot.email || '').trim();
+            const lowerEmail = targetEmail.toLowerCase();
+            if (lowerEmail && lowerEmail.includes("@") && !lowerEmail.endsWith("@students.local") && !lowerEmail.includes("synthetic")) {
+              emailDispatchList.push({
+                email: targetEmail,
+                name: studentUser?.firstName ? `${studentUser.firstName} ${studentUser.lastName || ""}`.trim() : (slot.studentName || slot.rollNumber),
+                rollNumber: slot.rollNumber || studentUser?.rollNumber || "",
+                slotDate: canonicalDate,
+                slotStartTime: startTime24,
+                slotEndTime: endTime24,
+                interviewId: newInterview.id
+              });
+            }
+
+            committedCount++;
+          })
+        );
       }
-
-      // Clear draft proposal after successful commitment
-      await setGlobalSetting('draft_slot_proposal', '', 'Approved and committed');
 
       // 3. Launch background email notification dispatch (non-blocking)
       if (emailDispatchList.length > 0) {
@@ -4728,26 +5541,24 @@ export async function registerRoutes(server: Server, app: Express): Promise<Serv
       const slotId = req.params.slotId;
       const userId = req.userId;
 
-      // Check if slot exists and is available
-      const slot = await db.select()
-        .from(interviewSlots)
-        .where(and(
-          eq(interviewSlots.id, slotId),
-          eq(interviewSlots.isBooked, false)
-        ))
-        .limit(1);
-
-      if (slot.length === 0) {
-        return res.status(400).json({ message: "Slot not available" });
-      }
-
-      // Book the slot
-      await db.update(interviewSlots)
+      // Atomic single-statement claim so concurrent bookings cannot double-assign the same slot
+      const [bookedSlot] = await db
+        .update(interviewSlots)
         .set({
           isBooked: true,
-          bookedByUserId: userId
+          bookedByUserId: userId,
         })
-        .where(eq(interviewSlots.id, slotId));
+        .where(
+          and(
+            eq(interviewSlots.id, slotId),
+            eq(interviewSlots.isBooked, false)
+          )
+        )
+        .returning();
+
+      if (!bookedSlot) {
+        return res.status(409).json({ message: "Slot already booked or unavailable" });
+      }
 
       res.json({ success: true, message: "Slot booked successfully" });
     } catch (error) {

@@ -87,11 +87,11 @@ export default function Dashboard() {
   // Cognitive Bloom's Taxonomy Scores (derived from performance or authentic defaults)
   const bloomLevels = [
     { level: "Remembering", desc: "Syntax & Core Definitions", score: avgTechnical ? Math.min(98, Math.round(avgTechnical * 1.05)) : 88, color: "text-indigo-400", bar: "bg-indigo-500" },
-    { level: "Understanding", desc: "Concept Explanations", score: avgTechnical ? Math.min(95, Math.round(avgTechnical * 0.98)) : 84, color: "text-cyan-400", bar: "bg-cyan-500" },
-    { level: "Applying", desc: "Real Code Implementation", score: avgTechnical ? Math.min(92, Math.round(avgTechnical * 0.94)) : 79, color: "text-blue-400", bar: "bg-blue-500" },
-    { level: "Analyzing", desc: "Time Complexity & Edge Cases", score: avgTechnical ? Math.min(90, Math.round(avgTechnical * 0.90)) : 74, color: "text-emerald-400", bar: "bg-emerald-500" },
-    { level: "Evaluating", desc: "Architecture Trade-offs", score: avgTechnical ? Math.min(88, Math.round(avgTechnical * 0.86)) : 71, color: "text-amber-400", bar: "bg-amber-500" },
-    { level: "Creating", desc: "Distributed System Design", score: avgTechnical ? Math.min(85, Math.round(avgTechnical * 0.82)) : 68, color: "text-purple-400", bar: "bg-purple-500" },
+    { level: "Understanding", desc: "Concept Explanations", score: avgTechnical ? Math.min(95, Math.round(avgTechnical * 0.98)) : 84, color: "text-sky-600 dark:text-sky-400", bar: "bg-sky-500" },
+    { level: "Applying", desc: "Real Code Implementation", score: avgTechnical ? Math.min(92, Math.round(avgTechnical * 0.94)) : 79, color: "text-blue-600 dark:text-blue-400", bar: "bg-blue-500" },
+    { level: "Analyzing", desc: "Time Complexity & Edge Cases", score: avgTechnical ? Math.min(90, Math.round(avgTechnical * 0.90)) : 74, color: "text-emerald-600 dark:text-emerald-400", bar: "bg-emerald-500" },
+    { level: "Evaluating", desc: "Architecture Trade-offs", score: avgTechnical ? Math.min(88, Math.round(avgTechnical * 0.86)) : 71, color: "text-amber-600 dark:text-amber-400", bar: "bg-amber-500" },
+    { level: "Creating", desc: "Distributed System Design", score: avgTechnical ? Math.min(85, Math.round(avgTechnical * 0.82)) : 68, color: "text-primary", bar: "bg-primary" },
   ];
 
   return (
@@ -133,17 +133,17 @@ export default function Dashboard() {
           <BorderBeam size={260} duration={12} colorFrom="#10B981" colorTo="#06B6D4" />
         </Card>
       ) : user?.slotDate && !isSlotCompleted && !mySlot?.isSlotPast ? (
-        <Card className="rounded-2xl border border-indigo-500/30 bg-gradient-to-r from-indigo-500/10 via-slate-900/40 to-slate-950 p-6 shadow-xl relative overflow-hidden">
+        <Card className="rounded-2xl border border-primary/30 bg-card p-6 shadow-md relative overflow-hidden">
           <div className="flex flex-col sm:flex-row items-center justify-between gap-4 relative z-10">
             <div className="flex items-center gap-4">
-              <div className="w-12 h-12 rounded-2xl bg-indigo-500/20 border border-indigo-500/30 flex items-center justify-center text-indigo-400 shadow-inner shrink-0 relative group">
-                <Calendar className="w-6 h-6 text-indigo-400 group-hover:scale-110 transition-transform" />
-                <div className="absolute -top-1 -right-1 w-3 h-3 bg-cyan-400 rounded-full border-2 border-background animate-pulse" />
+              <div className="w-12 h-12 rounded-2xl bg-primary/15 border border-primary/25 flex items-center justify-center text-primary shrink-0 relative group">
+                <Calendar className="w-6 h-6 text-primary" />
+                <div className="absolute -top-1 -right-1 w-3 h-3 bg-emerald-500 rounded-full border-2 border-background" />
               </div>
               <div>
                 <div className="flex items-center gap-2">
-                  <Badge className="bg-indigo-600 text-white text-[10px] font-mono font-bold uppercase tracking-wider">
-                    T&P Assigned Slot
+                  <Badge className="bg-primary text-primary-foreground text-[10px] font-mono font-bold uppercase tracking-wider">
+                    T&amp;P Assigned Slot
                   </Badge>
                   <Badge 
                     variant={mySlot?.isSlotActive ? "default" : "secondary"} 
@@ -174,33 +174,32 @@ export default function Dashboard() {
       {/* =========================================================================
           HERO WELCOME & COMMAND CENTER
           ========================================================================= */}
-      <section className="relative group">
-        <div className="absolute inset-0 bg-gradient-to-r from-indigo-500/15 via-cyan-500/10 to-transparent rounded-[2.5rem] blur-3xl opacity-60 group-hover:opacity-80 transition-opacity" />
-        <Card className="relative overflow-hidden rounded-[2rem] border border-border/80 bg-card/80 backdrop-blur-xl p-8 md:p-10 shadow-2xl">
+      <section className="relative">
+        <Card className="relative overflow-hidden rounded-3xl surface-raised border border-border p-7 md:p-9 shadow-sm">
           <div className="flex flex-col lg:flex-row items-center gap-8 relative z-10 justify-between">
             <div className="flex flex-col sm:flex-row items-center gap-6 text-center sm:text-left">
               <div className="relative">
-                <Avatar className="w-20 h-20 md:w-24 md:h-24 border-2 border-indigo-500/40 shadow-xl">
+                <Avatar className="w-20 h-20 md:w-22 md:h-22 border-2 border-primary/30 shadow-sm">
                   <AvatarImage src={user?.profileImageUrl || undefined} className="object-cover" />
-                  <AvatarFallback className="text-2xl font-black bg-indigo-500/10 text-indigo-400">
+                  <AvatarFallback className="text-2xl font-bold bg-primary/10 text-primary">
                     {user?.firstName?.[0] || user?.email?.[0]?.toUpperCase() || 'U'}
                   </AvatarFallback>
                 </Avatar>
-                <div className="absolute -bottom-1 -right-1 w-7 h-7 bg-emerald-500 border-2 border-background rounded-full flex items-center justify-center shadow-lg">
+                <div className="absolute -bottom-1 -right-1 w-7 h-7 bg-emerald-600 border-2 border-background rounded-full flex items-center justify-center shadow-sm">
                   <Zap className="w-3.5 h-3.5 text-white fill-white" />
                 </div>
               </div>
               
               <div className="space-y-2">
-                <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-indigo-500/10 border border-indigo-500/20 text-cyan-400 text-[11px] font-mono font-bold tracking-wider uppercase">
+                <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-primary/10 border border-primary/20 text-primary text-[11px] font-mono font-bold tracking-wider uppercase">
                   <Cpu className="w-3.5 h-3.5" />
                   Socratic Assessment Engine Active
                 </div>
-                <h1 className="font-heading text-2xl sm:text-4xl font-black tracking-tight text-foreground">
-                  Welcome back, {user?.firstName || 'Innovator'}!
+                <h1 className="font-heading text-2xl sm:text-4xl font-bold tracking-tight text-foreground">
+                  Welcome back, {user?.firstName || 'Innovator'}
                 </h1>
                 <p className="text-sm text-muted-foreground max-w-xl">
-                  You have completed <strong className="text-foreground">{completedInterviews.length}</strong> placement interview sessions. Your technical score is trending <span className="text-emerald-400 font-bold">{scoreTrend}</span>.
+                  You have completed <strong className="text-foreground tabular-nums">{completedInterviews.length}</strong> placement interview sessions. Your technical score is trending <span className="text-emerald-600 dark:text-emerald-400 font-bold tabular-nums">{scoreTrend}</span>.
                 </p>
               </div>
             </div>
@@ -209,64 +208,57 @@ export default function Dashboard() {
             <div className="flex flex-wrap items-center gap-3 shrink-0">
               {pendingInterview ? (
                 <Link href={`/interview/${pendingInterview.id}/room`}>
-                  <Button size="lg" className="rounded-xl px-7 h-12 bg-emerald-600 hover:bg-emerald-500 shadow-xl shadow-emerald-600/25 font-bold text-white text-xs">
+                  <Button size="lg" className="rounded-xl px-6 h-11 bg-emerald-600 hover:bg-emerald-500 shadow-sm font-bold text-white text-xs">
                     Resume Active Session
                     <Play className="w-4 h-4 ml-2 fill-white" />
                   </Button>
                 </Link>
               ) : (
                 <Link href="/interview/start">
-                  <Button size="lg" className="rounded-xl px-7 h-12 bg-indigo-600 hover:bg-indigo-500 text-white shadow-xl shadow-indigo-600/25 font-bold text-xs">
+                  <Button size="lg" className="rounded-xl px-6 h-11 bg-primary hover:bg-primary/90 text-primary-foreground shadow-sm font-bold text-xs">
                     Start Mock Interview
-                    <Play className="w-4 h-4 ml-2 fill-white" />
+                    <Play className="w-4 h-4 ml-2 fill-current" />
                   </Button>
                 </Link>
               )}
               <Link href="/resume">
-                <Button variant="outline" size="lg" className="rounded-xl px-6 h-12 border-border/80 bg-background/60 hover:bg-accent font-bold text-xs">
+                <Button variant="outline" size="lg" className="rounded-xl px-5 h-11 border-border hover:bg-accent font-bold text-xs">
                   Review ATS Resume
-                  <FileText className="w-4 h-4 ml-2 text-cyan-400" />
+                  <FileText className="w-4 h-4 ml-2 text-primary" />
                 </Button>
               </Link>
             </div>
           </div>
-          <BorderBeam size={360} duration={14} colorFrom="#6366F1" colorTo="#38BDF8" />
         </Card>
       </section>
 
       {/* =========================================================================
-          KEY TELEMETRY STAT CARDS (Obsidian Glassmorphism)
+          KEY TELEMETRY STAT CARDS
           ========================================================================= */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-5">
         {[
-          { title: "Technical Proficiency", val: avgTechnical, icon: Brain, color: "text-indigo-400", border: "border-indigo-500/20", bg: "from-indigo-500/10 to-transparent", desc: "Bloom's depth & code logic" },
-          { title: "Communication Mastery", val: avgHr, icon: Users, color: "text-cyan-400", border: "border-cyan-500/20", bg: "from-cyan-500/10 to-transparent", desc: "STAR articulation & brevity" },
-          { title: "Cognitive Composure", val: avgEmotion, icon: Heart, color: "text-pink-400", border: "border-pink-500/20", bg: "from-pink-500/10 to-transparent", desc: "Pressure handling & poise" },
-          { title: "Acoustic Confidence", val: avgVoice, icon: Mic, color: "text-emerald-400", border: "border-emerald-500/20", bg: "from-emerald-500/10 to-transparent", desc: "Speech cadence & clarity" },
-        ].map((stat, idx) => (
-          <motion.div
-            key={stat.title}
-            whileHover={{ y: -3 }}
-            transition={{ duration: 0.2 }}
-          >
-            <Card className={cn("rounded-2xl border bg-gradient-to-br p-5 relative overflow-hidden backdrop-blur-xl shadow-lg", stat.border, stat.bg)}>
-              <div className="flex items-start justify-between">
-                <div>
-                  <p className="text-xs font-mono font-bold uppercase tracking-wider text-muted-foreground">{stat.title}</p>
-                  <div className="flex items-baseline gap-2 mt-2">
-                    <span className="font-heading text-3xl font-black text-foreground">
-                      {stat.val !== null ? `${stat.val}%` : "--"}
-                    </span>
-                    <span className="text-[10px] font-mono text-emerald-400 font-bold">Verified</span>
-                  </div>
-                  <p className="text-[11px] text-muted-foreground/80 mt-1">{stat.desc}</p>
+          { title: "Technical Proficiency", val: avgTechnical, icon: Brain, color: "text-blue-600 dark:text-blue-400", border: "border-border", bg: "bg-card", desc: "Bloom's depth & code logic" },
+          { title: "Communication Mastery", val: avgHr, icon: Users, color: "text-sky-600 dark:text-sky-400", border: "border-border", bg: "bg-card", desc: "STAR articulation & brevity" },
+          { title: "Cognitive Composure", val: avgEmotion, icon: Heart, color: "text-amber-600 dark:text-amber-400", border: "border-border", bg: "bg-card", desc: "Pressure handling & poise" },
+          { title: "Acoustic Confidence", val: avgVoice, icon: Mic, color: "text-emerald-600 dark:text-emerald-400", border: "border-border", bg: "bg-card", desc: "Speech cadence & clarity" },
+        ].map((stat) => (
+          <Card key={stat.title} className={cn("rounded-2xl border p-5 relative overflow-hidden shadow-sm transition-colors hover:border-primary/40", stat.border, stat.bg)}>
+            <div className="flex items-start justify-between">
+              <div>
+                <p className="text-xs font-mono font-bold uppercase tracking-wider text-muted-foreground">{stat.title}</p>
+                <div className="flex items-baseline gap-2 mt-2">
+                  <span className="font-heading text-3xl font-bold tabular-nums text-foreground">
+                    {stat.val !== null ? `${stat.val}%` : "--"}
+                  </span>
+                  <span className="text-[10px] font-mono text-emerald-600 dark:text-emerald-400 font-bold">Verified</span>
                 </div>
-                <div className={cn("w-11 h-11 rounded-xl bg-background/60 border border-border/80 flex items-center justify-center shrink-0 shadow-sm", stat.color)}>
-                  <stat.icon className="w-5 h-5" />
-                </div>
+                <p className="text-[11px] text-muted-foreground mt-1">{stat.desc}</p>
               </div>
-            </Card>
-          </motion.div>
+              <div className={cn("w-10 h-10 rounded-xl bg-muted/70 border border-border flex items-center justify-center shrink-0", stat.color)}>
+                <stat.icon className="w-5 h-5" />
+              </div>
+            </div>
+          </Card>
         ))}
       </div>
 
@@ -282,7 +274,7 @@ export default function Dashboard() {
               <p className="text-xs text-muted-foreground">Historical records of autonomous Socratic evaluations</p>
             </div>
             <Link href="/interviews">
-              <Button variant="ghost" size="sm" className="rounded-full text-xs font-mono uppercase tracking-wider text-cyan-400 hover:bg-accent font-bold">
+              <Button variant="ghost" size="sm" className="rounded-lg text-xs font-mono uppercase tracking-wider text-primary hover:bg-accent font-bold">
                 Full History <ArrowRight className="w-3.5 h-3.5 ml-1" />
               </Button>
             </Link>
@@ -314,7 +306,7 @@ export default function Dashboard() {
               />
             ) : (
               <div className="text-center py-12 space-y-4">
-                <div className="w-16 h-16 bg-indigo-500/10 rounded-2xl flex items-center justify-center mx-auto text-indigo-400">
+                <div className="w-16 h-16 bg-primary/10 rounded-2xl flex items-center justify-center mx-auto text-primary">
                   <Brain className="w-8 h-8" />
                 </div>
                 <h4 className="font-heading text-lg font-bold">No Completed Sessions Yet</h4>
@@ -322,7 +314,7 @@ export default function Dashboard() {
                   Take a 15-minute Socratic mock interview to generate your verified cognitive taxonomy profile.
                 </p>
                 <Link href="/interview/start">
-                  <Button className="rounded-full px-6 font-bold text-xs bg-indigo-600 hover:bg-indigo-500 text-white">
+                  <Button className="rounded-xl px-6 font-bold text-xs bg-primary hover:bg-primary/90 text-primary-foreground">
                     Start Your First Session
                   </Button>
                 </Link>
@@ -334,13 +326,13 @@ export default function Dashboard() {
         {/* Right Column: Bloom's Taxonomy Cognitive Depth & Placement Forecast (Col 5) */}
         <div className="lg:col-span-5 space-y-8">
           {/* Bloom's Cognitive Taxonomy Breakdown Card */}
-          <Card className="rounded-[2rem] border border-border/80 bg-card/80 backdrop-blur-xl p-6 shadow-xl space-y-5">
-            <div className="flex items-center justify-between pb-3 border-b border-border/40">
+          <Card className="rounded-3xl border border-border bg-card p-6 shadow-sm space-y-5">
+            <div className="flex items-center justify-between pb-3 border-b border-border/60">
               <div className="flex items-center gap-2">
-                <Layers className="w-4 h-4 text-cyan-400" />
+                <Layers className="w-4 h-4 text-primary" />
                 <h3 className="font-heading text-base font-bold tracking-tight">Bloom's Cognitive Depth</h3>
               </div>
-              <Badge variant="outline" className="text-[10px] font-mono border-cyan-500/30 text-cyan-400">
+              <Badge variant="outline" className="text-[10px] font-mono border-primary/30 text-primary">
                 Rubric 6-Tier
               </Badge>
             </div>
@@ -374,10 +366,10 @@ export default function Dashboard() {
           </Card>
 
           {/* Placement Probability & Quick Company Tracks */}
-          <Card className="rounded-[2rem] border border-border/80 bg-card/80 backdrop-blur-xl p-6 shadow-xl space-y-4">
+          <Card className="rounded-3xl border border-border bg-card p-6 shadow-sm space-y-4">
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2">
-                <Target className="w-4 h-4 text-indigo-400" />
+                <Target className="w-4 h-4 text-primary" />
                 <h3 className="font-heading text-base font-bold tracking-tight">Placement Probability</h3>
               </div>
               <span className="text-[10px] font-mono text-muted-foreground uppercase">Campus Forecast</span>
@@ -395,13 +387,12 @@ export default function Dashboard() {
                   { val: placement.probability30Days, label: "30-Day Window" },
                   { val: placement.probability60Days, label: "60-Day Window" },
                   { val: placement.probability90Days, label: "90-Day Window" }
-                ].map((p, idx) => (
+                ].map((p) => (
                   <div key={p.label} className="flex flex-col items-center gap-2">
                     <ProgressRing
                       value={p.val || 0}
                       size={72}
                       strokeWidth={7}
-                      className="text-indigo-500 drop-shadow-[0_0_8px_rgba(99,102,241,0.3)]"
                     />
                     <span className="text-[10px] font-mono text-muted-foreground text-center">{p.label}</span>
                   </div>
@@ -414,7 +405,7 @@ export default function Dashboard() {
             )}
 
             <div className="pt-2 border-t border-border/40 flex items-center justify-between text-xs">
-              <Link href="/interview/start?type=company" className="text-cyan-400 hover:text-cyan-300 font-mono font-bold flex items-center gap-1">
+              <Link href="/interview/start?type=company" className="text-primary hover:underline font-mono font-bold flex items-center gap-1">
                 TCS / Infosys / Amazon Track Sim →
               </Link>
             </div>

@@ -89,7 +89,7 @@ export default function AdminStudentsPage() {
   const { toast } = useToast();
   const queryClient = useQueryClient();
 
-  
+
   const [selectedStudentForReports, setSelectedStudentForReports] = useState<User | null>(null);
   const [isReportModalOpen, setIsReportModalOpen] = useState(false);
 
@@ -129,7 +129,7 @@ export default function AdminStudentsPage() {
 
   const { data: students, isLoading: loadingStudents } = useQuery<User[]>({
     queryKey: ["/api/admin/students"],
-    refetchInterval: 5000, // Live poll every 5 seconds for real-time status updates
+    refetchInterval: 15000, // Live poll every 15s for real-time status updates
   });
 
   const toggleFolder = (branch: string) => {
@@ -249,9 +249,33 @@ export default function AdminStudentsPage() {
       branch: student.department || "",
       year: student.year ? String(student.year) : "",
       password: "",
-      slotDate: (student as any).slotDate || "",
-      slotStartTime: (student as any).slotStartTime || "",
-      slotEndTime: (student as any).slotEndTime || "",
+      slotDate: (() => {
+        const raw = String((student as any).slotDate || "").trim();
+        const dmy = raw.match(/^(\d{2})[-/](\d{2})[-/](\d{4})$/);
+        return dmy ? `${dmy[3]}-${dmy[2]}-${dmy[1]}` : raw;
+      })(),
+      slotStartTime: (() => {
+        const raw = String((student as any).slotStartTime || "").trim();
+        const ampm = raw.match(/^(\d{1,2}):(\d{2})\s*(AM|PM)$/i);
+        if (ampm) {
+          let h = Number(ampm[1]);
+          if (ampm[3].toUpperCase() === "PM" && h < 12) h += 12;
+          if (ampm[3].toUpperCase() === "AM" && h === 12) h = 0;
+          return `${String(h).padStart(2, "0")}:${ampm[2]}`;
+        }
+        return raw;
+      })(),
+      slotEndTime: (() => {
+        const raw = String((student as any).slotEndTime || "").trim();
+        const ampm = raw.match(/^(\d{1,2}):(\d{2})\s*(AM|PM)$/i);
+        if (ampm) {
+          let h = Number(ampm[1]);
+          if (ampm[3].toUpperCase() === "PM" && h < 12) h += 12;
+          if (ampm[3].toUpperCase() === "AM" && h === 12) h = 0;
+          return `${String(h).padStart(2, "0")}:${ampm[2]}`;
+        }
+        return raw;
+      })(),
       slotStatus: (student as any).slotStatus || "scheduled",
     });
     setIsEditDialogOpen(true);
@@ -345,7 +369,7 @@ export default function AdminStudentsPage() {
     <div className="space-y-8 max-w-[1600px] mx-auto">
       <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-6 mb-2">
         <div>
-          <h1 className="text-5xl font-black tracking-tight mb-3 bg-gradient-to-r from-foreground to-foreground/70 bg-clip-text text-transparent">
+          <h1 className="text-4xl font-bold tracking-tight mb-2 text-foreground">
             Student Management
           </h1>
           <p className="text-muted-foreground text-lg max-w-2xl">
@@ -680,6 +704,15 @@ export default function AdminStudentsPage() {
                                         >
                                           <Brain className="w-4 h-4 text-purple-500" />
                                         </Button>
+                                        <Button
+                                          variant="ghost"
+                                          size="icon"
+                                          className="h-8 w-8 rounded-lg hover:bg-destructive/10 hover:text-destructive transition-colors"
+                                          onClick={() => setStudentToDelete(student)}
+                                          title="Delete Student Record"
+                                        >
+                                          <Trash2 className="w-4 h-4 text-destructive/80 hover:text-destructive" />
+                                        </Button>
                                       </div>
                                     </TableCell>
                                   </TableRow>
@@ -855,19 +888,17 @@ export default function AdminStudentsPage() {
               </div>
               <div className="grid grid-cols-2 gap-3">
                 <div className="grid gap-1.5">
-                  <Label className="text-xs font-semibold">Start Time (e.g. 09:30 AM)</Label>
+                  <Label className="text-xs font-semibold">Start Time (24h)</Label>
                   <Input
-                    type="text"
-                    placeholder="09:30 AM"
+                    type="time"
                     value={editForm.slotStartTime}
                     onChange={(e) => handleEditFormChange("slotStartTime", e.target.value)}
                   />
                 </div>
                 <div className="grid gap-1.5">
-                  <Label className="text-xs font-semibold">End Time (e.g. 10:30 AM)</Label>
+                  <Label className="text-xs font-semibold">End Time (24h)</Label>
                   <Input
-                    type="text"
-                    placeholder="10:30 AM"
+                    type="time"
                     value={editForm.slotEndTime}
                     onChange={(e) => handleEditFormChange("slotEndTime", e.target.value)}
                   />

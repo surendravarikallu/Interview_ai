@@ -26,14 +26,6 @@ export function ProgressRing({
     return (
         <div className={cn("relative inline-flex items-center justify-center", className)}>
             <svg width={size} height={size} className="transform -rotate-90">
-                <defs>
-                    <linearGradient id="progress-gradient" x1="0%" y1="0%" x2="100%" y2="100%">
-                        <stop offset="0%" stopColor="#6366f1" />
-                        <stop offset="50%" stopColor="#a855f7" />
-                        <stop offset="100%" stopColor="#22d3ee" />
-                    </linearGradient>
-                </defs>
-
                 {/* Background circle */}
                 <circle
                     cx={size / 2}
@@ -42,7 +34,7 @@ export function ProgressRing({
                     stroke="currentColor"
                     strokeWidth={strokeWidth}
                     fill="none"
-                    className="text-muted/20"
+                    className="text-muted/25"
                 />
 
                 {/* Progress circle */}
@@ -50,26 +42,26 @@ export function ProgressRing({
                     cx={size / 2}
                     cy={size / 2}
                     r={radius}
-                    stroke={gradient ? "url(#progress-gradient)" : "currentColor"}
+                    stroke="currentColor"
                     strokeWidth={strokeWidth}
                     fill="none"
                     strokeLinecap="round"
                     strokeDasharray={circumference}
                     initial={{ strokeDashoffset: circumference }}
                     animate={{ strokeDashoffset: offset }}
-                    transition={{ duration: 1, ease: "easeOut" }}
-                    className={!gradient ? "text-primary" : ""}
+                    transition={{ duration: 0.7, ease: [0.16, 1, 0.3, 1] }}
+                    className={gradient ? "text-primary" : "text-emerald-600 dark:text-emerald-400"}
                 />
             </svg>
 
             {showValue && (
                 <motion.div
-                    initial={{ opacity: 0, scale: 0.5 }}
+                    initial={{ opacity: 0, scale: 0.9 }}
                     animate={{ opacity: 1, scale: 1 }}
-                    transition={{ delay: 0.3, duration: 0.5 }}
+                    transition={{ delay: 0.15, duration: 0.25 }}
                     className="absolute inset-0 flex items-center justify-center"
                 >
-                    <span className="text-2xl font-bold bg-gradient-to-r from-indigo-500 via-purple-500 to-cyan-400 bg-clip-text text-transparent">
+                    <span className="text-2xl font-bold tabular-nums text-foreground">
                         {Math.round(value)}%
                     </span>
                 </motion.div>

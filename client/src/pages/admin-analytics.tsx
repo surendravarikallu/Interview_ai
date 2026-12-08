@@ -65,13 +65,13 @@ interface AnalyticsData {
 }
 
 const TYPE_COLORS: Record<string, { bg: string; text: string; icon: string }> = {
-  technical: { bg: "bg-blue-500/10", text: "text-blue-500", icon: "from-blue-500 to-indigo-600" },
-  hr: { bg: "bg-emerald-500/10", text: "text-emerald-500", icon: "from-emerald-500 to-teal-600" },
-  behavioral: { bg: "bg-purple-500/10", text: "text-purple-500", icon: "from-purple-500 to-pink-600" },
-  company: { bg: "bg-orange-500/10", text: "text-orange-500", icon: "from-orange-500 to-red-600" },
-  gd: { bg: "bg-pink-500/10", text: "text-pink-500", icon: "from-pink-500 to-rose-600" },
-  project: { bg: "bg-amber-500/10", text: "text-amber-500", icon: "from-amber-500 to-yellow-600" },
-  communication: { bg: "bg-cyan-500/10", text: "text-cyan-500", icon: "from-cyan-500 to-sky-600" },
+  technical: { bg: "bg-blue-500/10", text: "text-blue-600 dark:text-blue-400", icon: "bg-primary" },
+  hr: { bg: "bg-emerald-500/10", text: "text-emerald-600 dark:text-emerald-400", icon: "bg-emerald-600" },
+  behavioral: { bg: "bg-sky-500/10", text: "text-sky-600 dark:text-sky-400", icon: "bg-sky-600" },
+  company: { bg: "bg-orange-500/10", text: "text-orange-600 dark:text-orange-400", icon: "bg-orange-600" },
+  gd: { bg: "bg-rose-500/10", text: "text-rose-600 dark:text-rose-400", icon: "bg-rose-600" },
+  project: { bg: "bg-amber-500/10", text: "text-amber-600 dark:text-amber-400", icon: "bg-amber-600" },
+  communication: { bg: "bg-teal-500/10", text: "text-teal-600 dark:text-teal-400", icon: "bg-teal-600" },
 };
 
 function ScoreBar({ label, value, max, color }: { label: string; value: number; max: number; color: string }) {
@@ -132,44 +132,44 @@ export default function AdminAnalyticsPage() {
       </div>
 
       {/* Summary Stat Cards */}
-      <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
-        <Card className="rounded-2xl glass-card overflow-hidden relative group">
+      <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 tabular-nums">
+        <Card className="rounded-2xl surface-raised overflow-hidden relative group">
           <CardContent className="p-6">
             <div className="flex items-center gap-3 mb-3">
-              <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-blue-500 to-cyan-400 flex items-center justify-center shadow-lg">
+              <div className="w-10 h-10 rounded-xl bg-sky-600 flex items-center justify-center shadow-sm">
                 <Users className="w-5 h-5 text-white" />
               </div>
             </div>
-            <p className="text-3xl font-black">{data?.totalStudents || 0}</p>
+            <p className="text-3xl font-bold">{data?.totalStudents || 0}</p>
             <p className="text-[10px] font-bold uppercase tracking-widest text-muted-foreground mt-1">Total Students</p>
           </CardContent>
         </Card>
-        <Card className="rounded-2xl glass-card overflow-hidden relative group">
+        <Card className="rounded-2xl surface-raised overflow-hidden relative group">
           <CardContent className="p-6">
             <div className="flex items-center gap-3 mb-3">
-              <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-indigo-500 to-purple-600 flex items-center justify-center shadow-lg">
-                <Brain className="w-5 h-5 text-white" />
+              <div className="w-10 h-10 rounded-xl bg-primary flex items-center justify-center shadow-sm">
+                <Brain className="w-5 h-5 text-primary-foreground" />
               </div>
             </div>
-            <p className="text-3xl font-black">{data?.totalInterviews || 0}</p>
+            <p className="text-3xl font-bold">{data?.totalInterviews || 0}</p>
             <p className="text-[10px] font-bold uppercase tracking-widest text-muted-foreground mt-1">Total Interviews</p>
           </CardContent>
         </Card>
-        <Card className="rounded-2xl glass-card overflow-hidden relative group">
+        <Card className="rounded-2xl surface-raised overflow-hidden relative group">
           <CardContent className="p-6">
             <div className="flex items-center gap-3 mb-3">
-              <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-emerald-500 to-teal-600 flex items-center justify-center shadow-lg">
+              <div className="w-10 h-10 rounded-xl bg-emerald-600 flex items-center justify-center shadow-sm">
                 <CheckCircle className="w-5 h-5 text-white" />
               </div>
             </div>
-            <p className="text-3xl font-black">{data?.statusSummary?.completed || 0}</p>
+            <p className="text-3xl font-bold">{data?.statusSummary?.completed || 0}</p>
             <p className="text-[10px] font-bold uppercase tracking-widest text-muted-foreground mt-1">Completed</p>
           </CardContent>
         </Card>
-        <Card className="rounded-2xl glass-card overflow-hidden relative group">
+        <Card className="rounded-2xl surface-raised overflow-hidden relative group">
           <CardContent className="p-6">
             <div className="flex items-center gap-3 mb-3">
-              <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-amber-500 to-orange-600 flex items-center justify-center shadow-lg">
+              <div className="w-10 h-10 rounded-xl bg-amber-600 flex items-center justify-center shadow-sm">
                 <Activity className="w-5 h-5 text-white" />
               </div>
             </div>

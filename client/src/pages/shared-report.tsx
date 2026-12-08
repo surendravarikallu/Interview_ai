@@ -148,7 +148,7 @@ export default function SharedReport() {
                     {interview.company || 'General Simulation'}
                   </Badge>
                   {interview.simulationMode === 'full' && (
-                    <Badge className="bg-purple-500 hover:bg-purple-600 text-[10px] uppercase font-bold px-2 py-0.5">Multi-Round</Badge>
+                    <Badge className="bg-primary hover:bg-primary/90 text-[10px] uppercase font-bold px-2 py-0.5">Multi-Round</Badge>
                   )}
                 </div>
                 <h1 className="text-3xl font-black tracking-tight">{candidate.name}</h1>
@@ -160,7 +160,7 @@ export default function SharedReport() {
               <div className="flex items-center gap-4 bg-muted/40 p-4 rounded-2xl border">
                 <div>
                   <p className="text-[10px] uppercase font-black tracking-wider text-muted-foreground mb-0.5">Overall Rating</p>
-                  <p className="text-4xl font-black text-primary">{Math.round(interview.overallScore || 0)}%</p>
+                  <p className="text-4xl font-bold font-mono tabular-nums text-primary">{Math.round(interview.overallScore || 0)}%</p>
                 </div>
                 <div className="h-10 w-px bg-border" />
                 <div className="space-y-0.5">
@@ -168,16 +168,16 @@ export default function SharedReport() {
                     {(interview.overallScore || 0) >= 80 ? 'Excellent' : 
                      (interview.overallScore || 0) >= 70 ? 'Good' : 'Qualified'}
                   </Badge>
-                  <p className="text-[9px] text-muted-foreground">Percentile: Top 15%</p>
+                  <p className="text-[9px] text-muted-foreground">Verified Evaluation</p>
                 </div>
               </div>
             </div>
 
             <div className="border-t pt-6 grid sm:grid-cols-4 gap-6">
-              <ScoreCircle score={interview.technicalScore} label="Technical" color="text-blue-500" />
-              <ScoreCircle score={interview.communicationScore} label="Communication" color="text-green-500" />
-              <ScoreCircle score={interview.emotionScore} label="Cognitive / Tone" color="text-purple-500" />
-              <ScoreCircle score={interview.voiceScore} label="Voice Modulation" color="text-orange-500" />
+              <ScoreCircle score={interview.technicalScore} label="Technical" color="text-blue-600 dark:text-blue-400" />
+              <ScoreCircle score={interview.communicationScore} label="Communication" color="text-emerald-600 dark:text-emerald-400" />
+              <ScoreCircle score={interview.emotionScore} label="Cognitive / Tone" color="text-sky-600 dark:text-sky-400" />
+              <ScoreCircle score={interview.voiceScore} label="Voice Modulation" color="text-amber-600 dark:text-amber-400" />
             </div>
           </CardContent>
         </Card>

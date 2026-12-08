@@ -114,14 +114,14 @@ export function UploadDropzone({
                             exit={{ opacity: 0 }}
                             className="flex flex-col items-center"
                         >
-                            <Loader2 className="w-16 h-16 text-indigo-500 animate-spin mb-4" />
+                            <Loader2 className="w-14 h-14 text-primary animate-spin mb-4" />
                             <p className="font-medium mb-2">Uploading...</p>
                             <div className="w-full max-w-xs h-2 bg-muted rounded-full overflow-hidden">
                                 <motion.div
-                                    className="h-full bg-gradient-to-r from-indigo-500 via-purple-500 to-cyan-400"
+                                    className="h-full bg-primary"
                                     initial={{ width: "0%" }}
                                     animate={{ width: `${uploadProgress}%` }}
-                                    transition={{ duration: 0.3 }}
+                                    transition={{ duration: 0.2 }}
                                 />
                             </div>
                         </motion.div>
@@ -155,7 +155,7 @@ export function UploadDropzone({
                 <motion.div
                     initial={{ opacity: 0 }}
                     animate={{ opacity: 1 }}
-                    className="absolute inset-0 border-2 border-dashed border-indigo-500 rounded-2xl pointer-events-none"
+                    className="absolute inset-0 border-2 border-dashed border-primary rounded-2xl pointer-events-none"
                 />
             )}
         </GlassCard>

@@ -2,7 +2,7 @@ import { useState, useRef } from "react";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { ThemeToggle } from "@/components/theme-toggle";
-import { motion, AnimatePresence, useScroll, useTransform } from "framer-motion";
+import { motion, useScroll, useTransform, useSpring, useMotionValueEvent } from "framer-motion";
 import { Link, useLocation } from "wouter";
 import { useAuth } from "@/hooks/useAuth";
 import {
@@ -160,48 +160,52 @@ export default function Landing() {
   const { isAuthenticated } = useAuth();
   const [activeStory, setActiveStory] = useState(0);
 
-  // Dedicated Blueprint Section Scroll Controller (for Desktop Zoom-Out Assembly)
+  // Dedicated Blueprint Section Scroll Controller (GPU-composited 60fps Zoom-Out Assembly)
   const blueprintSectionRef = useRef<HTMLDivElement>(null);
   const { scrollYProgress } = useScroll({
     target: blueprintSectionRef,
     offset: ["start start", "end end"],
   });
+  const smoothProgress = useSpring(scrollYProgress, {
+    stiffness: 220,
+    damping: 30,
+    mass: 0.25,
+  });
 
-  // Header above matrix: fades in as scroll enters
-  const headerOpacity = useTransform(scrollYProgress, [0.05, 0.22], [0, 1]);
+  const [centerInteractive, setCenterInteractive] = useState(true);
+  useMotionValueEvent(smoothProgress, "change", (v) => {
+    const next = v < 0.42;
+    if (next !== centerInteractive) setCenterInteractive(next);
+  });
 
-  // Central announcement card: starts large (scale 1.0), shrinks down to 0.18 between 0.12 and 0.62
-  const centerScale = useTransform(scrollYProgress, [0.12, 0.62], [1, 0.18]);
-  const centerTextOpacity = useTransform(scrollYProgress, [0.12, 0.35], [1, 0]);
-  const centerLogoScale = useTransform(scrollYProgress, [0.28, 0.62], [0.7, 2.4]);
-  const centerLogoOpacity = useTransform(scrollYProgress, [0.25, 0.45], [0, 1]);
-  const centerCardOpacity = useTransform(scrollYProgress, [0, 0.42, 0.58], [1, 1, 0]);
-  const centerPointerEvents = useTransform(scrollYProgress, (v) => (v < 0.42 ? "auto" : "none"));
+  // Header above matrix: fades in cleanly on enter
+  const headerOpacity = useTransform(smoothProgress, [0.02, 0.22], [0, 1]);
 
-  // Surrounding agent tiles: expand outward from center (scale 0.75 -> 1, opacity 0 -> 1)
-  const topRowY = useTransform(scrollYProgress, [0.18, 0.62], [120, 0]);
-  const topRowScale = useTransform(scrollYProgress, [0.18, 0.62], [0.75, 1]);
-  const topRowOpacity = useTransform(scrollYProgress, [0.18, 0.50], [0, 1]);
+  // Central announcement card: shrinks smoothly on transform layer only
+  const centerScale = useTransform(smoothProgress, [0.06, 0.65], [1, 0.2]);
+  const centerTextOpacity = useTransform(smoothProgress, [0.06, 0.32], [1, 0]);
+  const centerLogoScale = useTransform(smoothProgress, [0.24, 0.65], [0.75, 2.2]);
+  const centerLogoOpacity = useTransform(smoothProgress, [0.22, 0.44], [0, 1]);
+  const centerCardOpacity = useTransform(smoothProgress, [0, 0.45, 0.62], [1, 1, 0]);
 
-  const bottomRowY = useTransform(scrollYProgress, [0.18, 0.62], [-120, 0]);
-  const bottomRowScale = useTransform(scrollYProgress, [0.18, 0.62], [0.75, 1]);
-  const bottomRowOpacity = useTransform(scrollYProgress, [0.18, 0.50], [0, 1]);
-
-  const leftColX = useTransform(scrollYProgress, [0.18, 0.62], [110, 0]);
-  const rightColX = useTransform(scrollYProgress, [0.18, 0.62], [-110, 0]);
+  // Top & Bottom rows: single flattened transform per row (no nested child transforms or backdrop blur)
+  const topRowY = useTransform(smoothProgress, [0.1, 0.65], [72, 0]);
+  const rowScale = useTransform(smoothProgress, [0.1, 0.65], [0.86, 1]);
+  const rowOpacity = useTransform(smoothProgress, [0.1, 0.48], [0, 1]);
+  const bottomRowY = useTransform(smoothProgress, [0.1, 0.65], [-72, 0]);
 
   const handleCtaClick = () => {
     setLocation(isAuthenticated ? "/dashboard" : "/login");
   };
 
   return (
-    <div className="min-h-screen bg-[#F8FAFC] dark:bg-[#090D16] text-slate-900 dark:text-slate-100 selection:bg-indigo-500 selection:text-white font-sans antialiased">
+    <div className="min-h-screen bg-[#F8FAFC] dark:bg-[#090D16] text-slate-900 dark:text-white selection:bg-blue-600 selection:text-white font-sans antialiased">
       {/* Top Announcement Strip */}
-      <div className="bg-gradient-to-r from-indigo-950 via-slate-950 to-indigo-950 text-indigo-100 px-4 py-2 text-center text-xs font-semibold tracking-wide border-b border-indigo-900/60 shadow-sm">
-        <span className="opacity-90">
+      <div className="bg-slate-950 text-slate-100 px-4 py-2 text-center text-xs font-semibold tracking-wide border-b border-slate-800 shadow-sm">
+        <span className="text-slate-200">
           Skillnox AI is built for College Campus Placements — automated Socratic technical mock interviews, Bloom's scoring, and anti-proxy proctoring.
         </span>{" "}
-        <a href="#agents-stack" className="underline decoration-cyan-400 underline-offset-4 font-bold text-cyan-300 hover:text-white transition-colors ml-1">
+        <a href="#agents-stack" className="underline decoration-blue-400 underline-offset-4 font-bold text-blue-300 hover:text-white transition-colors ml-1">
           Explore the 6 Agents →
         </a>
       </div>
@@ -211,55 +215,55 @@ export default function Landing() {
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-6">
           {/* Logo & Brand */}
           <Link href="/" className="flex items-center gap-3 group">
-            <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-indigo-500 via-indigo-600 to-blue-700 flex items-center justify-center text-white font-black text-base shadow-lg shadow-indigo-500/25 transition-transform group-hover:scale-105">
+            <div className="w-9 h-9 rounded-lg bg-blue-600 flex items-center justify-center text-white font-black text-base shadow-sm transition-colors group-hover:bg-blue-500">
               S
             </div>
             <div className="flex items-baseline gap-1.5">
               <span className="font-heading text-xl font-extrabold tracking-tight text-slate-900 dark:text-white">
                 Skillnox
               </span>
-              <span className="text-[10px] font-mono font-bold uppercase tracking-widest text-indigo-600 dark:text-cyan-400">
+              <span className="text-[10px] font-mono font-bold uppercase tracking-widest text-blue-600 dark:text-blue-400">
                 AI
               </span>
             </div>
           </Link>
 
           {/* Center Navigation Links */}
-          <nav className="hidden lg:flex items-center gap-8 text-[13px] font-semibold tracking-wide text-slate-600 dark:text-slate-300">
-            <a href="#agents-stack" className="hover:text-indigo-600 dark:hover:text-cyan-400 transition-colors flex items-center gap-1">
+          <nav className="hidden lg:flex items-center gap-7 text-[13px] font-semibold tracking-wide text-slate-600 dark:text-slate-300 whitespace-nowrap">
+            <a href="#agents-stack" className="hover:text-blue-600 dark:hover:text-blue-400 transition-colors flex items-center gap-1">
               Agents Stack <ChevronDown className="w-3.5 h-3.5 opacity-60" />
             </a>
-            <a href="#socratic-deepdive" className="hover:text-indigo-600 dark:hover:text-cyan-400 transition-colors">
+            <a href="#socratic-deepdive" className="hover:text-blue-600 dark:hover:text-blue-400 transition-colors">
               Socratic Engine
             </a>
-            <a href="#metrics" className="hover:text-indigo-600 dark:hover:text-cyan-400 transition-colors">
+            <a href="#metrics" className="hover:text-blue-600 dark:hover:text-blue-400 transition-colors">
               Campus Impact
             </a>
-            <a href="#proctor" className="hover:text-indigo-600 dark:hover:text-cyan-400 transition-colors">
+            <a href="#proctor" className="hover:text-blue-600 dark:hover:text-blue-400 transition-colors">
               Anti-Proxy Proctor
             </a>
-            <a href="#stories" className="hover:text-indigo-600 dark:hover:text-cyan-400 transition-colors">
+            <a href="#stories" className="hover:text-blue-600 dark:hover:text-blue-400 transition-colors">
               Campus Stories
             </a>
-            <a href="#faq" className="hover:text-indigo-600 dark:hover:text-cyan-400 transition-colors">
+            <a href="#faq" className="hover:text-blue-600 dark:hover:text-blue-400 transition-colors">
               FAQ
             </a>
           </nav>
 
           {/* Right Action Buttons */}
-          <div className="flex items-center gap-3">
+          <div className="flex items-center gap-2 sm:gap-3 shrink-0">
             <ThemeToggle />
             <Button
               variant="ghost"
               size="sm"
-              className="text-xs font-bold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800"
+              className="text-xs font-bold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 whitespace-nowrap"
               onClick={handleCtaClick}
             >
               {isAuthenticated ? "Dashboard" : "Student Login"}
             </Button>
             <Button
               size="sm"
-              className="bg-gradient-to-r from-indigo-600 to-blue-600 hover:from-indigo-500 hover:to-blue-500 text-white text-xs font-bold rounded-full px-5 h-9 shadow-md shadow-indigo-500/20 transition-all hover:shadow-indigo-500/35"
+              className="hidden sm:inline-flex bg-blue-600 hover:bg-blue-500 text-white text-xs font-bold rounded-full px-5 h-9 shadow-sm transition-colors whitespace-nowrap"
               onClick={handleCtaClick}
             >
               {isAuthenticated ? "Launch Portal" : "Start Mock Interview"}
@@ -273,24 +277,15 @@ export default function Landing() {
           SECTION 1: HERO SECTION (High-Impact Campus Placement Portal)
           ========================================================================= */}
       <section className="relative min-h-[85vh] flex flex-col justify-center items-center px-4 py-16 sm:py-20 tech-radial-bg overflow-hidden border-b border-slate-200 dark:border-slate-800/80">
-        {/* Subtle grid background */}
         <div
-          className="absolute inset-0 pointer-events-none opacity-30 dark:opacity-20"
+          className="absolute inset-0 pointer-events-none opacity-25 dark:opacity-15"
           style={{
-            backgroundImage: "radial-gradient(#4F46E5 0.75px, transparent 0.75px)",
+            backgroundImage: "radial-gradient(#2563EB 0.75px, transparent 0.75px)",
             backgroundSize: "28px 28px"
           }}
         />
 
-        <div className="w-full max-w-5xl mx-auto text-center space-y-6 z-10">
-          {/* Campus Placements Tech Pill */}
-          <div className="inline-flex items-center gap-2.5 rounded-full border border-indigo-200 dark:border-indigo-900/60 bg-white/90 dark:bg-slate-900/90 py-1.5 px-4 backdrop-blur-md shadow-sm">
-            <span className="w-2 h-2 rounded-full bg-indigo-500 animate-pulse" />
-            <span className="text-xs font-mono font-bold uppercase tracking-wider text-indigo-700 dark:text-cyan-400">
-              BUILT FOR COLLEGE CAMPUS PLACEMENT DRIVES • GROQ LPU INFERENCE
-            </span>
-          </div>
-
+        <div className="w-full max-w-5xl mx-auto text-center space-y-6 z-10 pt-4">
           {/* Main Display Headline */}
           <h1 className="font-heading text-3xl sm:text-5xl md:text-6xl lg:text-7xl font-black tracking-tight text-slate-900 dark:text-white leading-[1.08] max-w-4xl mx-auto">
             The AI interview platform that prepares and verifies every student.
@@ -305,7 +300,7 @@ export default function Landing() {
           <div className="flex flex-wrap items-center justify-center gap-4 pt-2">
             <Button
               size="lg"
-              className="bg-indigo-600 hover:bg-indigo-500 text-white rounded-full px-8 h-12 text-sm font-bold shadow-lg shadow-indigo-600/25 transition-transform hover:-translate-y-0.5"
+              className="bg-blue-600 hover:bg-blue-500 text-white rounded-full px-8 h-12 text-sm font-bold shadow-sm transition-colors"
               onClick={handleCtaClick}
             >
               Start Student Mock Interview
@@ -313,7 +308,7 @@ export default function Landing() {
             </Button>
             <a
               href="#agents-stack"
-              className="inline-flex items-center justify-center rounded-full border border-slate-300 dark:border-slate-800 bg-white/80 dark:bg-slate-900/80 px-7 h-12 text-sm font-bold text-slate-800 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+              className="inline-flex items-center justify-center rounded-full border border-slate-300 dark:border-slate-800 bg-white/90 dark:bg-slate-900/90 px-7 h-12 text-sm font-bold text-slate-800 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
             >
               Explore the 6 Agents ↓
             </a>
@@ -334,21 +329,21 @@ export default function Landing() {
                 >
                   <div className="logo-card">
                     {/* Front Face */}
-                    <div className="logo-face bg-white/90 dark:bg-slate-900/90 border border-slate-200 dark:border-slate-800 rounded-xl shadow-sm">
+                    <div className="logo-face bg-white/95 dark:bg-slate-900/95 border border-slate-200 dark:border-slate-800 rounded-xl shadow-sm">
                       <div className="flex flex-col items-center">
                         <span className="font-heading text-base sm:text-lg font-bold tracking-tight text-slate-800 dark:text-slate-200">
                           {item.front}
                         </span>
-                        <span className="text-[9px] font-mono text-indigo-600 dark:text-cyan-400 opacity-80">
+                        <span className="text-[9px] font-mono text-blue-600 dark:text-blue-400 opacity-85">
                           Campus Partner
                         </span>
                       </div>
                     </div>
 
                     {/* Back Face (Rotated 180deg) */}
-                    <div className="logo-face logo-back bg-indigo-50/80 dark:bg-slate-800/90 border border-indigo-200 dark:border-indigo-900/60 rounded-xl shadow-sm">
+                    <div className="logo-face logo-back bg-blue-50/90 dark:bg-slate-800/95 border border-blue-200 dark:border-blue-900/60 rounded-xl shadow-sm">
                       <div className="flex flex-col items-center">
-                        <span className="font-heading text-base sm:text-lg font-bold tracking-tight text-indigo-600 dark:text-indigo-400">
+                        <span className="font-heading text-base sm:text-lg font-bold tracking-tight text-blue-600 dark:text-blue-400">
                           {item.back}
                         </span>
                         <span className="text-[9px] font-mono text-slate-500 dark:text-slate-400">
@@ -363,7 +358,7 @@ export default function Landing() {
           </div>
 
           {/* Scroll Cue Indicator */}
-          <div className="pt-4 flex items-center justify-center gap-2 text-xs font-mono text-slate-500 dark:text-slate-400 animate-bounce">
+          <div className="pt-4 flex items-center justify-center gap-2 text-xs font-mono text-slate-500 dark:text-slate-400">
             <span>Scroll to unveil the 6-Agent Blueprint</span>
             <ChevronDown className="w-4 h-4" />
           </div>
@@ -371,26 +366,23 @@ export default function Landing() {
       </section>
 
       {/* =========================================================================
-          SECTION 2: SIGNATURE PINNED BLUEPRINT MATRIX (BerriBot-Style Zoom-Out Assembly)
+          SECTION 2: SIGNATURE PINNED BLUEPRINT MATRIX (Zoom-Out Assembly)
           ========================================================================= */}
       <section
         id="agents-stack"
         ref={blueprintSectionRef}
-        className="relative h-[320vh] bg-[#F8FAFC] dark:bg-[#070A11] border-b border-slate-200 dark:border-slate-800/80"
+        className="relative h-[210vh] bg-[#F8FAFC] dark:bg-[#070A11] border-b border-slate-200 dark:border-slate-800/80"
       >
         {/* Sticky 100vh Viewport */}
-        <div className="sticky top-16 h-[calc(100vh-4rem)] overflow-hidden flex flex-col justify-center items-center px-4 sm:px-6 lg:px-8 blueprint-grid-canvas">
-          {/* Subtle Ambient Radial Lighting */}
-          <div className="absolute inset-0 pointer-events-none tech-radial-bg opacity-70" />
-
+        <div className="sticky top-16 h-[calc(100vh-4rem)] overflow-hidden flex flex-col justify-center items-center px-4 sm:px-6 lg:px-8">
           {/* Desktop Pinned Zoom-Out Assembly (hidden on mobile) */}
           <div className="hidden lg:flex flex-col items-center justify-center w-full max-w-7xl relative z-10 py-2">
             {/* Header: Fades in as user scrolls into the section */}
             <motion.div
-              style={{ opacity: headerOpacity }}
+              style={{ opacity: headerOpacity, willChange: "opacity" }}
               className="text-center max-w-2xl mx-auto mb-4 space-y-1.5 shrink-0"
             >
-              <div className="inline-flex items-center gap-1.5 px-3 py-0.5 rounded-full bg-indigo-500/10 text-indigo-600 dark:text-cyan-400 text-[11px] font-mono font-bold uppercase tracking-wider border border-indigo-500/20">
+              <div className="inline-flex items-center gap-1.5 px-3 py-0.5 rounded-full bg-blue-500/10 text-blue-600 dark:text-blue-400 text-[11px] font-mono font-bold uppercase tracking-wider border border-blue-500/20">
                 Autonomous Agent Stack • Closed-Loop Placement Pipeline
               </div>
               <h2 className="font-heading text-2xl sm:text-3xl font-bold tracking-tight text-slate-900 dark:text-white">
@@ -398,21 +390,21 @@ export default function Landing() {
               </h2>
             </motion.div>
 
-            {/* Matrix Container holding the 7 Blueprint Tiles + Central Morphing Card */}
+            {/* Matrix Container holding the Blueprint Tiles + Central Morphing Card */}
             <div className="relative w-full max-w-7xl">
               {/* ================= ROW 1 (Top Cards: Tutor, MasterMind, Proctor, Connect) ================= */}
               <motion.div
                 style={{
                   y: topRowY,
-                  scale: topRowScale,
-                  opacity: topRowOpacity,
+                  scale: rowScale,
+                  opacity: rowOpacity,
+                  willChange: "transform, opacity",
                 }}
-                className="grid grid-cols-12 gap-3 mb-3"
+                className="grid grid-cols-12 gap-3 mb-3 transform-gpu"
               >
                 {/* 1. Skillnox Tutor (Col 2, Light Surface) */}
-                <motion.div
-                  style={{ x: leftColX }}
-                  className="col-span-2 rounded-2xl bg-white/95 dark:bg-slate-900/90 text-slate-900 dark:text-white p-4 flex flex-col justify-between shadow-md border border-slate-200 dark:border-slate-800 hover:-translate-y-1 transition-transform h-[255px]"
+                <div
+                  className="col-span-2 rounded-2xl bg-white dark:bg-slate-900 text-slate-900 dark:text-white p-4 flex flex-col justify-between shadow-sm border border-slate-200 dark:border-slate-800 h-[255px]"
                 >
                   <div className="space-y-1">
                     <div className="flex items-center justify-between">
@@ -433,10 +425,10 @@ export default function Landing() {
                         <GraduationCap className="w-3.5 h-3.5 text-amber-500" />
                         <span className="text-[11px]">Curriculum Drill</span>
                       </div>
-                      <div className="w-2.5 h-2.5 rounded-full bg-amber-400 animate-mi-swing" />
+                      <div className="w-2.5 h-2.5 rounded-full bg-amber-400" />
                     </div>
                     <p className="text-[10px] text-slate-500 dark:text-slate-400 truncate">
-                      DBMS Indexing & OOP Concepts
+                      DBMS Indexing &amp; OOP Concepts
                     </p>
                     <div className="text-[9px] text-amber-600 dark:text-amber-400 font-mono font-bold">
                       ★ Personalized Mentorship
@@ -446,17 +438,16 @@ export default function Landing() {
                   <span className="text-[10px] font-mono text-slate-500 dark:text-slate-400">
                     Actionable feedback drill
                   </span>
-                </motion.div>
+                </div>
 
-                {/* 2. Skillnox MasterMind (Col 5, Wide Premium Obsidian Surface) */}
-                <div className="col-span-5 rounded-2xl bg-slate-950/95 text-white p-5 flex flex-col justify-between relative overflow-hidden group shadow-2xl border border-indigo-500/40 h-[255px]">
-                  <BorderBeam size={220} duration={8} delay={4} colorFrom="#818CF8" colorTo="#3B82F6" />
+                {/* 2. Skillnox MasterMind (Col 5, Obsidian Surface) */}
+                <div className="col-span-5 rounded-2xl bg-slate-950 text-white p-5 flex flex-col justify-between relative overflow-hidden shadow-lg border border-blue-500/35 h-[255px]">
                   <div className="relative z-10 space-y-1.5">
                     <div className="flex items-center justify-between">
-                      <span className="text-[10px] font-mono font-bold uppercase tracking-widest text-indigo-400">
+                      <span className="text-[10px] font-mono font-bold uppercase tracking-widest text-blue-400">
                         Socratic Spoken Interview
                       </span>
-                      <span className="w-6 h-6 rounded-full bg-white/10 flex items-center justify-center text-xs font-bold text-white group-hover:scale-110 transition-transform">
+                      <span className="w-6 h-6 rounded-full bg-white/10 flex items-center justify-center text-xs font-bold text-white">
                         ↗
                       </span>
                     </div>
@@ -471,34 +462,23 @@ export default function Landing() {
                   </div>
 
                   {/* Equalizer Waveform & Prompt Visual */}
-                  <div className="my-1.5 p-3 rounded-xl bg-slate-900/90 border border-slate-800 space-y-2">
+                  <div className="my-1.5 p-3 rounded-xl bg-slate-900 border border-slate-800 space-y-2">
                     <div className="flex items-center justify-between text-[10px] font-mono">
-                      <span className="text-cyan-400 flex items-center gap-1.5 font-bold">
-                        <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
+                      <span className="text-emerald-400 flex items-center gap-1.5 font-bold">
+                        <span className="w-2 h-2 rounded-full bg-emerald-400" />
                         Groq LPU Active • 0.04s TTFT
                       </span>
-                      <span className="text-indigo-400 font-bold">Decision: PROBE</span>
+                      <span className="text-blue-400 font-bold">Decision: PROBE</span>
                     </div>
                     <p className="text-[11px] text-slate-200 italic line-clamp-1">
                       "Can you elaborate on how runtime dispatch works internally in the JVM vtable?"
                     </p>
                     <div className="flex items-end gap-1.5 h-5 pt-0.5">
-                      {[
-                        { delay: "0s" },
-                        { delay: "0.2s" },
-                        { delay: "0.4s" },
-                        { delay: "0.15s" },
-                        { delay: "0.35s" },
-                        { delay: "0.05s" },
-                        { delay: "0.25s" },
-                        { delay: "0.45s" },
-                        { delay: "0.1s" },
-                        { delay: "0.3s" },
-                      ].map((bar, i) => (
+                      {[45, 78, 95, 62, 88, 52, 92, 68, 84, 58].map((pct, i) => (
                         <div
                           key={i}
-                          className="flex-1 bg-gradient-to-t from-indigo-500 to-cyan-400 rounded-full animate-mi-voice"
-                          style={{ height: "100%", animationDelay: bar.delay }}
+                          className="flex-1 bg-blue-500/85 rounded-full"
+                          style={{ height: `${pct}%` }}
                         />
                       ))}
                     </div>
@@ -511,7 +491,7 @@ export default function Landing() {
                 </div>
 
                 {/* 3. Skillnox Proctor (Col 3, Light Surface) */}
-                <div className="col-span-3 rounded-2xl bg-white/95 dark:bg-slate-900/90 text-slate-900 dark:text-white p-4 flex flex-col justify-between shadow-md border border-slate-200 dark:border-slate-800 hover:-translate-y-1 transition-transform h-[255px]">
+                <div className="col-span-3 rounded-2xl bg-white dark:bg-slate-900 text-slate-900 dark:text-white p-4 flex flex-col justify-between shadow-sm border border-slate-200 dark:border-slate-800 h-[255px]">
                   <div className="space-y-1">
                     <div className="flex items-center justify-between">
                       <span className="text-[10px] font-mono font-bold uppercase tracking-wider text-emerald-600 dark:text-emerald-400">
@@ -521,24 +501,23 @@ export default function Landing() {
                     </div>
                     <h4 className="font-heading text-lg font-bold">Skillnox Proctor</h4>
                     <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-snug">
-                      The student answering is the student verified. Gaze telemetry & proxy lock.
+                      The student answering is the student verified. Gaze telemetry &amp; proxy lock.
                     </p>
                   </div>
 
-                  {/* Eye Pupil & Recording Dot */}
                   <div className="my-2 p-2.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 space-y-1.5">
                     <div className="flex items-center justify-between text-xs font-bold">
-                      <span className="flex items-center gap-1.5 text-indigo-600 dark:text-cyan-400 text-[11px]">
+                      <span className="flex items-center gap-1.5 text-blue-600 dark:text-blue-400 text-[11px]">
                         <ShieldCheck className="w-3.5 h-3.5" /> Integrity Monitor
                       </span>
                       <div className="flex items-center gap-1.5">
-                        <span className="w-2 h-2 rounded-full bg-red-500 animate-mi-rec" />
+                        <span className="w-2 h-2 rounded-full bg-emerald-500" />
                         <span className="text-emerald-600 dark:text-emerald-400 font-mono text-[10px]">100%</span>
                       </div>
                     </div>
                     <div className="flex items-center justify-center py-1">
-                      <div className="w-12 h-6 rounded-full border border-indigo-500/40 dark:border-cyan-400/40 flex items-center justify-center relative overflow-hidden bg-white/50 dark:bg-black/40">
-                        <div className="w-3.5 h-3.5 rounded-full bg-indigo-600 dark:bg-cyan-400 animate-mi-look" />
+                      <div className="w-12 h-6 rounded-full border border-blue-500/40 flex items-center justify-center bg-white dark:bg-black/40">
+                        <div className="w-3.5 h-3.5 rounded-full bg-blue-600 dark:bg-blue-400" />
                       </div>
                     </div>
                     <div className="flex items-center justify-between text-[9px] text-slate-500 dark:text-slate-400 pt-0.5">
@@ -552,14 +531,13 @@ export default function Landing() {
                   </span>
                 </div>
 
-                {/* 4. Skillnox Connect (Col 2, Deep Slate Obsidian Surface) */}
-                <motion.div
-                  style={{ x: rightColX }}
-                  className="col-span-2 rounded-2xl bg-slate-900/95 text-white p-4 flex flex-col justify-between shadow-md border border-slate-800 hover:-translate-y-1 transition-transform h-[255px]"
+                {/* 4. Skillnox Connect (Col 2, Obsidian Surface) */}
+                <div
+                  className="col-span-2 rounded-2xl bg-slate-900 text-white p-4 flex flex-col justify-between shadow-sm border border-slate-800 h-[255px]"
                 >
                   <div className="space-y-1">
                     <div className="flex items-center justify-between">
-                      <span className="text-[10px] font-mono font-bold uppercase tracking-wider text-cyan-400">
+                      <span className="text-[10px] font-mono font-bold uppercase tracking-wider text-blue-400">
                         Email Outreach
                       </span>
                       <span className="text-xs opacity-60">↗</span>
@@ -572,11 +550,11 @@ export default function Landing() {
 
                   <div className="my-2 p-2.5 rounded-xl bg-slate-950 border border-slate-800 space-y-1.5 relative">
                     <div className="flex items-center justify-between">
-                      <div className="flex items-center gap-1.5 text-xs font-bold text-cyan-400">
+                      <div className="flex items-center gap-1.5 text-xs font-bold text-blue-400">
                         <Mail className="w-3.5 h-3.5" />
                         <span className="text-[11px]">Email Dispatch</span>
                       </div>
-                      <div className="w-3.5 h-3.5 rounded-full border border-cyan-400 animate-mi-wave" />
+                      <div className="w-3.5 h-3.5 rounded-full border border-blue-400" />
                     </div>
                     <p className="text-[10px] text-slate-300 line-clamp-1">
                       Unique interview tokens delivered.
@@ -589,75 +567,67 @@ export default function Landing() {
                   <span className="text-[10px] font-mono text-slate-400">
                     Email-only compliance
                   </span>
-                </motion.div>
+                </div>
               </motion.div>
 
               {/* ================= ROW 2 (Bottom Cards: Search & Match, 360 Loop, Campus Talent) ================= */}
               <motion.div
                 style={{
                   y: bottomRowY,
-                  scale: bottomRowScale,
-                  opacity: bottomRowOpacity,
+                  scale: rowScale,
+                  opacity: rowOpacity,
+                  willChange: "transform, opacity",
                 }}
-                className="grid grid-cols-12 gap-3"
+                className="grid grid-cols-12 gap-3 transform-gpu"
               >
                 {/* 5. Search & Match (Col 4, Light Surface) */}
-                <motion.div
-                  style={{ x: leftColX }}
-                  className="col-span-4 rounded-2xl bg-white/95 dark:bg-slate-900/90 text-slate-900 dark:text-white p-5 flex flex-col justify-between shadow-md border border-slate-200 dark:border-slate-800 hover:-translate-y-1 transition-transform h-[275px]"
+                <div
+                  className="col-span-4 rounded-2xl bg-white dark:bg-slate-900 text-slate-900 dark:text-white p-5 flex flex-col justify-between shadow-sm border border-slate-200 dark:border-slate-800 h-[275px]"
                 >
                   <div className="space-y-1">
                     <div className="flex items-center justify-between">
-                      <span className="text-[10px] font-mono font-bold uppercase tracking-wider text-indigo-600 dark:text-cyan-400">
+                      <span className="text-[10px] font-mono font-bold uppercase tracking-wider text-blue-600 dark:text-blue-400">
                         Source · Rank
                       </span>
                       <span className="text-xs opacity-60">↗</span>
                     </div>
-                    <h4 className="font-heading text-lg font-bold">Search & Match</h4>
+                    <h4 className="font-heading text-lg font-bold">Search &amp; Match</h4>
                     <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-snug">
                       Upload batch student resumes against company JDs. Rank eligible percentiles with explainable skills.
                     </p>
                   </div>
 
-                  {/* Scanning Magnifier Icon */}
                   <div className="my-2 p-3 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 space-y-1.5 relative overflow-hidden">
                     <div className="flex justify-between text-[11px] font-bold">
                       <span>Candidate Match</span>
-                      <span className="text-emerald-600 dark:text-emerald-400 font-mono">94% Fit</span>
+                      <span className="text-emerald-600 dark:text-emerald-400 font-mono tabular-nums">94% Fit</span>
                     </div>
                     <div className="w-full bg-slate-200 dark:bg-slate-800 h-1.5 rounded-full overflow-hidden">
-                      <div className="bg-indigo-600 dark:bg-cyan-400 h-full w-[94%]" />
+                      <div className="bg-blue-600 dark:bg-blue-400 h-full w-[94%]" />
                     </div>
                     <div className="flex flex-wrap gap-1 pt-0.5">
-                      <span className="text-[9px] px-1.5 py-0.5 rounded bg-white dark:bg-slate-900 border text-indigo-600 dark:text-cyan-400 font-mono">
+                      <span className="text-[9px] px-1.5 py-0.5 rounded bg-white dark:bg-slate-900 border text-blue-600 dark:text-blue-400 font-mono">
                         PostgreSQL
                       </span>
-                      <span className="text-[9px] px-1.5 py-0.5 rounded bg-white dark:bg-slate-900 border text-indigo-600 dark:text-cyan-400 font-mono">
+                      <span className="text-[9px] px-1.5 py-0.5 rounded bg-white dark:bg-slate-900 border text-blue-600 dark:text-blue-400 font-mono">
                         System Design
                       </span>
-                    </div>
-
-                    <div className="absolute -bottom-1 -right-1 pointer-events-none animate-mi-scan">
-                      <div className="w-6 h-6 rounded-full border-2 border-indigo-600 dark:border-cyan-400 bg-indigo-500/20 flex items-center justify-center">
-                        <div className="w-1.5 h-1.5 rounded-full bg-indigo-600 dark:bg-cyan-400" />
-                      </div>
                     </div>
                   </div>
 
                   <span className="text-[10px] font-mono text-slate-500 dark:text-slate-400">
                     Zero-bias JD extraction
                   </span>
-                </motion.div>
+                </div>
 
-                {/* 6. Skillnox 360 Loop (Col 5, Wide Premium Obsidian Surface) */}
-                <div className="col-span-5 rounded-2xl bg-slate-950/95 text-white p-4 flex flex-col justify-between relative overflow-hidden group shadow-2xl border border-cyan-500/40 h-[275px]">
-                  <BorderBeam size={220} duration={8} colorFrom="#38BDF8" colorTo="#4F46E5" />
+                {/* 6. Skillnox 360 Loop (Col 5, Obsidian Surface) */}
+                <div className="col-span-5 rounded-2xl bg-slate-950 text-white p-4 flex flex-col justify-between relative overflow-hidden shadow-lg border border-blue-500/35 h-[275px]">
                   <div className="relative z-10 space-y-0.5">
                     <div className="flex items-center justify-between">
-                      <span className="text-[10px] font-mono font-bold uppercase tracking-widest text-cyan-400">
+                      <span className="text-[10px] font-mono font-bold uppercase tracking-widest text-blue-400">
                         The Whole Loop
                       </span>
-                      <span className="w-6 h-6 rounded-full bg-white/10 flex items-center justify-center text-xs font-bold text-white group-hover:scale-110 transition-transform">
+                      <span className="w-6 h-6 rounded-full bg-white/10 flex items-center justify-center text-xs font-bold text-white">
                         ↗
                       </span>
                     </div>
@@ -671,25 +641,23 @@ export default function Landing() {
                     </div>
                   </div>
 
-                  {/* High-Tech Perspective 360 Loop Animation */}
                   <div className="my-0.5 w-full">
                     <Skillnox360Orbit />
                   </div>
 
-                  <div className="pt-1.5 border-t border-slate-800/80 flex items-center justify-between text-[10px] text-cyan-400 font-semibold">
+                  <div className="pt-1.5 border-t border-slate-800 flex items-center justify-between text-[10px] text-emerald-400 font-semibold">
                     <span>Campus Placement Command</span>
                     <span>Zero Tool Fragmentation</span>
                   </div>
                 </div>
 
                 {/* 7. Campus Talent / Placed (Col 3, Light Surface) */}
-                <motion.div
-                  style={{ x: rightColX }}
-                  className="col-span-3 rounded-2xl bg-white/95 dark:bg-slate-900/90 text-slate-900 dark:text-white p-5 flex flex-col justify-between shadow-md border border-slate-200 dark:border-slate-800 hover:-translate-y-1 transition-transform h-[275px]"
+                <div
+                  className="col-span-3 rounded-2xl bg-white dark:bg-slate-900 text-slate-900 dark:text-white p-5 flex flex-col justify-between shadow-sm border border-slate-200 dark:border-slate-800 h-[275px]"
                 >
                   <div className="space-y-1">
                     <div className="flex items-center justify-between">
-                      <span className="text-[10px] font-mono font-bold uppercase tracking-wider text-indigo-600 dark:text-cyan-400">
+                      <span className="text-[10px] font-mono font-bold uppercase tracking-wider text-blue-600 dark:text-blue-400">
                         Placed Graduates
                       </span>
                       <span className="text-xs opacity-60">↗</span>
@@ -710,7 +678,7 @@ export default function Landing() {
                         <div className="text-[9px] text-slate-500 dark:text-slate-400">Verified by Placement Cell</div>
                       </div>
                     </div>
-                    <div className="flex items-center justify-between text-[9px] font-mono text-indigo-600 dark:text-cyan-400 pt-1 border-t border-slate-200/60 dark:border-slate-800/60">
+                    <div className="flex items-center justify-between text-[9px] font-mono text-blue-600 dark:text-blue-400 pt-1 border-t border-slate-200/60 dark:border-slate-800/60">
                       <span>Tier-1 Shortlist</span>
                       <span>100% Verifiable</span>
                     </div>
@@ -719,26 +687,28 @@ export default function Landing() {
                   <span className="text-[10px] font-mono text-slate-500 dark:text-slate-400">
                     Faculty-certified portfolios
                   </span>
-                </motion.div>
+                </div>
               </motion.div>
 
-              {/* ================= CENTRAL TRANSFORMING CARD (The Signature BerriBot Zoom Morph) ================= */}
+              {/* ================= CENTRAL TRANSFORMING CARD (Lightweight GPU Transform) ================= */}
               <motion.div
                 style={{
                   scale: centerScale,
                   opacity: centerCardOpacity,
                   x: "-50%",
                   y: "-50%",
-                  pointerEvents: centerPointerEvents as any,
+                  willChange: "transform, opacity",
                 }}
-                className="absolute top-1/2 left-1/2 z-30 w-full max-w-lg rounded-3xl bg-slate-950 text-white border border-indigo-500/50 shadow-2xl backdrop-blur-2xl p-7 flex flex-col justify-between overflow-hidden"
+                className={cn(
+                  "absolute top-1/2 left-1/2 z-30 w-full max-w-lg rounded-3xl bg-slate-950 text-white border border-blue-500/45 shadow-2xl p-7 flex flex-col justify-between overflow-hidden transform-gpu",
+                  centerInteractive ? "pointer-events-auto" : "pointer-events-none"
+                )}
               >
-                <BorderBeam size={260} duration={8} colorFrom="#38BDF8" colorTo="#4F46E5" />
 
                 {/* Text Content that fades out as the card shrinks */}
                 <motion.div style={{ opacity: centerTextOpacity }} className="space-y-3 relative z-10">
-                  <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-indigo-500/20 text-cyan-400 text-[10px] font-mono font-bold uppercase tracking-wider">
-                    <span className="w-2 h-2 rounded-full bg-cyan-400 animate-ping" />
+                  <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-blue-500/20 text-blue-300 text-[10px] font-mono font-bold uppercase tracking-wider">
+                    <span className="w-2 h-2 rounded-full bg-emerald-400" />
                     THE WHOLE CAMPUS STACK
                   </div>
                   <h3 className="font-heading text-2xl sm:text-3xl font-black tracking-tight text-white leading-tight">
@@ -747,9 +717,9 @@ export default function Landing() {
                   <p className="text-xs text-slate-300 leading-relaxed">
                     Search & Match, Connect, MasterMind, Proctor, Tutor, and Talent unified into one autonomous placement readiness loop.
                   </p>
-                  <div className="pt-2 flex items-center gap-2 text-[11px] font-mono text-cyan-400">
+                  <div className="pt-2 flex items-center gap-2 text-[11px] font-mono text-blue-300">
                     <span>Scroll to expand the 6 specialized agents</span>
-                    <ChevronDown className="w-3.5 h-3.5 animate-bounce" />
+                    <ChevronDown className="w-3.5 h-3.5" />
                   </div>
                 </motion.div>
 
@@ -758,7 +728,7 @@ export default function Landing() {
                   style={{ scale: centerLogoScale, opacity: centerLogoOpacity }}
                   className="absolute inset-0 flex items-center justify-center pointer-events-none"
                 >
-                  <div className="w-14 h-14 rounded-2xl bg-gradient-to-br from-indigo-500 via-indigo-600 to-blue-700 flex items-center justify-center text-white font-black text-2xl shadow-xl border border-white/20">
+                  <div className="w-14 h-14 rounded-2xl bg-blue-600 flex items-center justify-center text-white font-black text-2xl shadow-xl border border-white/20">
                     S
                   </div>
                 </motion.div>
@@ -769,27 +739,27 @@ export default function Landing() {
           {/* Mobile Fluid Bento Grid (Fallback for mobile/tablet screens) */}
           <div className="lg:hidden w-full max-w-xl mx-auto py-8 space-y-4 overflow-y-auto max-h-[85vh] relative z-10">
             <div className="text-center space-y-1 mb-4">
-              <span className="text-[10px] font-mono font-bold uppercase text-indigo-600 dark:text-cyan-400">
+              <span className="text-[10px] font-mono font-bold uppercase text-blue-600 dark:text-blue-400">
                 Autonomous Agent Stack
               </span>
               <h3 className="font-heading text-xl font-bold">Six specialized agents. One loop.</h3>
             </div>
 
             {/* Mobile Stack: MasterMind */}
-            <div className="rounded-2xl bg-slate-950 text-white p-5 space-y-3 border border-indigo-500/40 shadow-lg">
-              <span className="text-[10px] font-mono font-bold uppercase text-indigo-400">MasterMind</span>
+            <div className="rounded-2xl bg-slate-950 text-white p-5 space-y-3 border border-blue-500/40 shadow-lg">
+              <span className="text-[10px] font-mono font-bold uppercase text-blue-400">MasterMind</span>
               <h4 className="font-heading text-lg font-bold">Socratic Spoken Interview</h4>
               <p className="text-xs text-slate-300">
                 Autonomous two-way spoken technical interviews powered by Groq LPU inference. Evaluates Bloom's Cognitive Taxonomy.
               </p>
-              <div className="p-2.5 rounded-lg bg-slate-900 border border-slate-800 text-[11px] text-cyan-400 font-mono">
+              <div className="p-2.5 rounded-lg bg-slate-900 border border-slate-800 text-[11px] text-emerald-400 font-mono">
                 Groq LPU Active • 0.04s TTFT
               </div>
             </div>
 
             {/* Mobile Stack: Skillnox 360 */}
-            <div className="rounded-2xl bg-slate-950 text-white p-5 space-y-3 border border-cyan-500/40 shadow-lg">
-              <span className="text-[10px] font-mono font-bold uppercase text-cyan-400">Skillnox 360</span>
+            <div className="rounded-2xl bg-slate-950 text-white p-5 space-y-3 border border-blue-500/40 shadow-lg">
+              <span className="text-[10px] font-mono font-bold uppercase text-blue-400">Skillnox 360</span>
               <h4 className="font-heading text-lg font-bold">The Whole Placement Loop</h4>
               <p className="text-xs text-slate-300">
                 Match resumes against company JDs, schedule student slots, and conduct spoken interviews in one automated flow.
@@ -810,7 +780,7 @@ export default function Landing() {
 
             {/* Mobile Stack: Search & Match */}
             <div className="rounded-2xl bg-white dark:bg-slate-900 p-5 space-y-3 border border-slate-200 dark:border-slate-800 shadow-md">
-              <span className="text-[10px] font-mono font-bold uppercase text-indigo-600 dark:text-cyan-400">Search & Match</span>
+              <span className="text-[10px] font-mono font-bold uppercase text-blue-600 dark:text-blue-400">Search & Match</span>
               <h4 className="font-heading text-lg font-bold">Source & Rank</h4>
               <p className="text-xs text-slate-500 dark:text-slate-400">
                 Batch resume parsing against company JDs with explainable fit scores.
@@ -961,8 +931,8 @@ export default function Landing() {
       {/* Campus Placement Metrics: Real Drive Impact */}
       <section id="metrics" className="py-24 px-4 bg-white dark:bg-[#070B12] border-t border-slate-200 dark:border-slate-800">
         <div className="max-w-7xl mx-auto space-y-16">
-          <div className="max-w-3xl space-y-3">
-            <span className="text-xs font-mono font-bold uppercase tracking-widest text-indigo-600 dark:text-cyan-400">
+          <div className="text-center max-w-3xl mx-auto space-y-3">
+            <span className="text-xs font-mono font-bold uppercase tracking-widest text-blue-600 dark:text-blue-400">
               Campus Placement Results
             </span>
             <h2 className="font-heading text-3xl sm:text-5xl font-black tracking-tight text-slate-900 dark:text-white">
@@ -977,23 +947,23 @@ export default function Landing() {
             {impactMetrics.map((m, i) => (
               <div
                 key={i}
-                className="p-8 rounded-3xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 flex flex-col justify-between space-y-6 hover:border-indigo-500/50 transition-colors shadow-sm"
+                className="p-8 rounded-3xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 flex flex-col justify-between space-y-6 hover:border-blue-500/45 transition-colors shadow-sm"
               >
                 <div className="space-y-2">
                   <span className="text-xs font-mono font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
                     {m.label}
                   </span>
                   <div className="pt-2">
-                    <div className="text-xs line-through text-slate-400 font-mono">
+                    <div className="text-xs line-through text-slate-400 font-mono tabular-nums">
                       Manual: {m.manual}
                     </div>
-                    <div className="text-3xl font-heading font-black text-indigo-600 dark:text-cyan-400 mt-0.5">
+                    <div className="text-3xl font-heading font-black tabular-nums text-blue-600 dark:text-blue-400 mt-0.5">
                       {m.withAi}
                     </div>
                   </div>
                 </div>
                 <div className="pt-4 border-t border-slate-200 dark:border-slate-800 space-y-1">
-                  <span className="inline-block px-2.5 py-0.5 rounded-full bg-indigo-50 dark:bg-indigo-950/60 text-indigo-600 dark:text-indigo-400 text-[10px] font-mono font-bold">
+                  <span className="inline-block px-2.5 py-0.5 rounded-full bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300 text-[10px] font-mono font-bold">
                     {m.highlight}
                   </span>
                   <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed pt-1">
@@ -1115,7 +1085,7 @@ export default function Landing() {
       <section id="stories" className="py-24 px-4 bg-white dark:bg-[#070B12] border-t border-slate-200 dark:border-slate-800">
         <div className="max-w-7xl mx-auto space-y-12">
           <div className="text-center max-w-2xl mx-auto space-y-3">
-            <span className="text-xs font-mono font-bold uppercase tracking-widest text-indigo-600 dark:text-cyan-400">
+            <span className="text-xs font-mono font-bold uppercase tracking-widest text-blue-600 dark:text-blue-400">
               Campus Testimonials
             </span>
             <h2 className="font-heading text-3xl sm:text-5xl font-black tracking-tight text-slate-900 dark:text-white">
@@ -1133,12 +1103,12 @@ export default function Landing() {
                   className={cn(
                     "w-full text-left p-4 rounded-2xl transition-all border flex items-center justify-between",
                     activeStory === idx
-                      ? "bg-indigo-50 dark:bg-slate-900 border-indigo-500/50 shadow-md text-indigo-900 dark:text-white"
+                      ? "bg-blue-50 dark:bg-slate-900 border-blue-500/50 shadow-md text-slate-900 dark:text-white"
                       : "bg-transparent border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-400 hover:bg-slate-50 dark:hover:bg-slate-900/50"
                   )}
                 >
                   <div>
-                    <div className="text-[10px] font-mono font-bold uppercase tracking-wider text-indigo-600 dark:text-cyan-400">
+                    <div className="text-[10px] font-mono font-bold uppercase tracking-wider text-blue-600 dark:text-blue-400">
                       0{idx + 1} • {item.badge}
                     </div>
                     <div className="text-sm font-bold text-slate-900 dark:text-white mt-0.5">
@@ -1148,7 +1118,7 @@ export default function Landing() {
                       {item.role}
                     </div>
                   </div>
-                  <ChevronRight className={cn("w-4 h-4 transition-transform", activeStory === idx ? "text-indigo-600 dark:text-cyan-400 translate-x-1" : "opacity-40")} />
+                  <ChevronRight className={cn("w-4 h-4 transition-transform", activeStory === idx ? "text-blue-600 dark:text-blue-400 translate-x-1" : "opacity-40")} />
                 </button>
               ))}
             </div>
@@ -1156,8 +1126,8 @@ export default function Landing() {
             {/* Active Quotation Display */}
             <div className="lg:col-span-8">
               <div className="p-8 sm:p-12 rounded-3xl bg-slate-900 text-white border border-slate-800 shadow-2xl space-y-6 relative overflow-hidden">
-                <BorderBeam size={280} duration={10} colorFrom="#4F46E5" colorTo="#38BDF8" />
-                <div className="text-5xl font-serif text-indigo-400/40 select-none">“</div>
+                <BorderBeam size={280} duration={10} colorFrom="#2563EB" colorTo="#10B981" />
+                <div className="text-5xl font-serif text-blue-400/40 select-none">“</div>
                 <p className="text-lg sm:text-2xl font-heading font-medium leading-relaxed text-slate-100">
                   {campusStories[activeStory].quote}
                 </p>
@@ -1201,7 +1171,7 @@ export default function Landing() {
       <section id="faq" className="py-24 px-4 bg-slate-50 dark:bg-[#090D16] border-t border-slate-200 dark:border-slate-800">
         <div className="max-w-4xl mx-auto space-y-12">
           <div className="text-center space-y-3">
-            <span className="text-xs font-mono font-bold uppercase tracking-widest text-indigo-600 dark:text-cyan-400">
+            <span className="text-xs font-mono font-bold uppercase tracking-widest text-blue-600 dark:text-blue-400">
               Frequently Asked Questions
             </span>
             <h2 className="font-heading text-3xl sm:text-4xl font-black tracking-tight text-slate-900 dark:text-white">
@@ -1216,7 +1186,7 @@ export default function Landing() {
                 value={`item-${i}`}
                 className="rounded-2xl border border-slate-200 dark:border-slate-800/80 bg-white dark:bg-slate-900 px-6 py-2 shadow-sm"
               >
-                <AccordionTrigger className="text-left font-heading text-base font-bold text-slate-900 dark:text-slate-100 hover:text-indigo-600 dark:hover:text-cyan-400">
+                <AccordionTrigger className="text-left font-heading text-base font-bold text-slate-900 dark:text-slate-100 hover:text-blue-600 dark:hover:text-blue-400">
                   {faq.question}
                 </AccordionTrigger>
                 <AccordionContent className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed pt-2 pb-4">
@@ -1229,9 +1199,9 @@ export default function Landing() {
       </section>
 
       {/* Final Call to Action Strip */}
-      <section className="py-20 px-4 bg-gradient-to-br from-indigo-950 via-slate-950 to-slate-900 text-white border-t border-indigo-900/50 text-center">
+      <section className="py-20 px-4 bg-slate-950 text-white border-t border-slate-800 text-center">
         <div className="max-w-3xl mx-auto space-y-6">
-          <span className="text-xs font-mono font-bold uppercase tracking-widest text-cyan-400">
+          <span className="text-xs font-mono font-bold uppercase tracking-widest text-emerald-400">
             Empower Your Campus Placement Cell
           </span>
           <h2 className="font-heading text-3xl sm:text-5xl font-black tracking-tight">
@@ -1243,7 +1213,7 @@ export default function Landing() {
           <div className="pt-4 flex flex-wrap items-center justify-center gap-4">
             <Button
               size="lg"
-              className="bg-indigo-600 hover:bg-indigo-500 text-white rounded-full px-8 h-13 text-sm font-bold shadow-xl shadow-indigo-600/30"
+              className="bg-blue-600 hover:bg-blue-500 text-white rounded-full px-8 h-12 text-sm font-bold shadow-sm transition-colors"
               onClick={handleCtaClick}
             >
               Start Student Mock Interview
@@ -1252,10 +1222,10 @@ export default function Landing() {
             <Button
               size="lg"
               variant="outline"
-              className="rounded-full border-slate-700 bg-slate-800 text-white hover:bg-slate-700 px-7 h-13 text-sm font-bold"
+              className="rounded-full border-slate-700 bg-slate-800 text-white hover:bg-slate-700 px-7 h-12 text-sm font-bold"
               onClick={handleCtaClick}
             >
-              T&P Faculty Login
+              T&amp;P Faculty Login
             </Button>
           </div>
         </div>
@@ -1265,7 +1235,7 @@ export default function Landing() {
       <footer className="py-12 px-4 bg-slate-950 text-slate-400 border-t border-slate-800 text-xs font-medium">
         <div className="max-w-7xl mx-auto flex flex-col md:flex-row items-center justify-between gap-6">
           <div className="flex items-center gap-3">
-            <div className="w-6 h-6 rounded-lg bg-indigo-600 flex items-center justify-center text-white font-black text-xs">
+            <div className="w-6 h-6 rounded-lg bg-blue-600 flex items-center justify-center text-white font-black text-xs">
               S
             </div>
             <span className="font-heading font-bold text-slate-200 text-sm">

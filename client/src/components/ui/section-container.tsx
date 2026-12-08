@@ -47,7 +47,7 @@ export function SectionContainer({
                         {title && (
                             <h2 className="text-3xl font-bold mb-2 relative inline-block">
                                 {title}
-                                <span className="absolute bottom-0 left-0 w-full h-1 bg-gradient-to-r from-indigo-500 via-purple-500 to-cyan-400 rounded-full"></span>
+                                <span className="absolute -bottom-1 left-0 w-12 h-0.5 bg-primary rounded-full"></span>
                             </h2>
                         )}
                         {subtitle && (

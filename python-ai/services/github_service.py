@@ -22,9 +22,15 @@ jinja_env = Environment(loader=FileSystemLoader(str(TEMPLATE_DIR)), trim_blocks=
 
 import hashlib
 
+_last_prune_ts = 0.0
+
 def _prune_expired_cache():
+    global _last_prune_ts
+    now = time.time()
+    if now - _last_prune_ts < 600:
+        return
+    _last_prune_ts = now
     try:
-        now = time.time()
         for f in CACHE_DIR.glob("gh_*.json"):
             try:
                 if now - f.stat().st_mtime > 86400: # 24 hours
@@ -87,7 +93,7 @@ def _fetch_github_api(api_url: str, params: Optional[dict] = None) -> tuple[int,
         return 500, {}
 
 async def _fetch_github_api_async(api_url: str, params: Optional[dict] = None) -> tuple[int, Any]:
-    _prune_expired_cache()
+    await asyncio.to_thread(_prune_expired_cache)
     headers = {
         "Accept": "application/vnd.github.v3+json"
     }
@@ -96,33 +102,38 @@ async def _fetch_github_api_async(api_url: str, params: Optional[dict] = None) -
         headers["Authorization"] = f"token {github_token}"
 
     cache_file = _create_cache_filename(api_url, params)
-    
-    # Check cache (1 hour expiry for development)
-    if cache_file.exists():
-        try:
+
+    def _read_cache():
+        if cache_file.exists():
             mtime = cache_file.stat().st_mtime
-            if time.time() - mtime < 3600: # 1 hour
-                logger.info(f"Loading cached GitHub data from {cache_file.name}")
-                return 200, json.loads(cache_file.read_text(encoding="utf-8"))
-        except Exception as e:
-            logger.warning(f"Error reading cache file {cache_file}: {e}")
+            if time.time() - mtime < 3600:
+                return json.loads(cache_file.read_text(encoding="utf-8"))
+        return None
+
+    try:
+        cached = await asyncio.to_thread(_read_cache)
+        if cached is not None:
+            logger.info(f"Loading cached GitHub data from {cache_file.name}")
+            return 200, cached
+    except Exception as e:
+        logger.warning(f"Error reading cache file {cache_file}: {e}")
 
     try:
         async with httpx.AsyncClient(timeout=10.0) as client:
             response = await client.get(api_url, headers=headers, params=params)
             status_code = response.status_code
-            
-            # Check rate limiting headers
+
             remaining = response.headers.get("X-RateLimit-Remaining")
             if remaining:
                 logger.info(f"GitHub API Rate Limit Remaining: {remaining}")
                 if int(remaining) < 3:
                     logger.warning("GitHub API Rate Limit is critically low!")
-            
+
             if status_code == 200:
                 data = response.json()
                 try:
-                    cache_file.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
+                    payload_txt = json.dumps(data, indent=2, ensure_ascii=False)
+                    await asyncio.to_thread(cache_file.write_text, payload_txt, "utf-8")
                 except Exception as e:
                     logger.error(f"Error caching GitHub data to {cache_file}: {e}")
                 return status_code, data

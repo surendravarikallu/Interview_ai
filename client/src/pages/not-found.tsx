@@ -8,27 +8,23 @@ import { BorderBeam } from "@/components/ui/border-beam";
 export default function NotFound() {
   return (
     <div className="min-h-screen flex items-center justify-center bg-background relative overflow-hidden p-6">
-      {/* Background Ambience */}
-      <div className="absolute top-0 left-0 w-full h-full bg-[radial-gradient(circle_at_50%_50%,_rgba(99,102,241,0.05)_0%,_transparent_50%)]" />
-      <div className="absolute -top-24 -left-24 w-96 h-96 bg-primary/10 rounded-full blur-[120px]" />
-      <div className="absolute -bottom-24 -right-24 w-96 h-96 bg-purple-500/10 rounded-full blur-[120px]" />
+      <div className="absolute inset-0 tech-radial-bg pointer-events-none" />
 
       <motion.div
-        initial={{ opacity: 0, scale: 0.95, y: 20 }}
+        initial={{ opacity: 0, scale: 0.98, y: 12 }}
         animate={{ opacity: 1, scale: 1, y: 0 }}
-        transition={{ duration: 0.5, ease: "easeOut" }}
+        transition={{ duration: 0.25, ease: [0.16, 1, 0.3, 1] }}
         className="w-full max-w-lg relative z-10"
       >
-        <Card className="rounded-[2.5rem] glass-card overflow-hidden border-border relative">
-          <CardContent className="p-12 text-center">
-            <div className="flex items-center justify-center mb-8">
-              <div className="w-20 h-20 rounded-3xl bg-primary/10 border border-primary/20 flex items-center justify-center shadow-inner relative group">
-                <SearchX className="w-10 h-10 text-primary group-hover:scale-110 transition-transform" />
-                <div className="absolute inset-0 bg-primary/20 blur-xl opacity-0 group-hover:opacity-100 transition-opacity rounded-full" />
+        <Card className="rounded-3xl surface-raised overflow-hidden border-border relative shadow-lg">
+          <CardContent className="p-10 text-center">
+            <div className="flex items-center justify-center mb-6">
+              <div className="w-16 h-16 rounded-2xl bg-primary/10 border border-primary/20 flex items-center justify-center">
+                <SearchX className="w-8 h-8 text-primary" />
               </div>
             </div>
 
-            <div className="text-8xl font-black tracking-tighter text-primary/20 mb-2 select-none">
+            <div className="text-7xl font-bold font-mono tabular-nums tracking-tighter text-primary/25 mb-2 select-none">
               404
             </div>
 

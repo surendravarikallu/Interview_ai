@@ -111,17 +111,17 @@ export default function PersonalityPage() {
   return (
     <div className="max-w-4xl mx-auto space-y-8">
       <div>
-        <h1 className="text-3xl font-bold" data-testid="text-page-title">Personality Profile</h1>
-        <p className="text-muted-foreground mt-1">
-          Based on your interview responses and communication patterns
+        <h1 className="text-3xl font-bold tracking-tight" data-testid="text-page-title">Personality Profile</h1>
+        <p className="text-muted-foreground mt-1 max-w-2xl">
+          Behavioral indicators synthesized from your interview transcripts and response structure
         </p>
       </div>
 
-      <Card className="bg-gradient-to-br from-primary/5 to-primary/10 border-primary/20">
+      <Card className="surface-raised border-border">
         <CardContent className="p-6">
-          <div className="flex items-start gap-6 flex-wrap">
-            <div className="w-24 h-24 rounded-full bg-primary/20 flex items-center justify-center">
-              <Sparkles className="w-12 h-12 text-primary" />
+          <div className="flex items-start gap-5 flex-wrap">
+            <div className="w-16 h-16 rounded-2xl bg-primary/10 border border-primary/20 flex items-center justify-center shrink-0">
+              <Sparkles className="w-8 h-8 text-primary" />
             </div>
             <div className="flex-1 min-w-[200px]">
               <h2 className="text-xl font-semibold mb-2">Your Personality Summary</h2>

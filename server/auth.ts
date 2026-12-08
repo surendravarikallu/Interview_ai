@@ -72,31 +72,27 @@ const scryptAsync = promisify(scrypt);
 // Compare password (supports Argon2, Bcrypt, and Scrypt for kitaghire shared credentials)
 export async function comparePassword(password: string, hash: string): Promise<boolean> {
   if (!password || !hash) return false;
-  
+
   // 1. Argon2id compare (Kitaghire unified standard)
   if (hash.startsWith("$argon2")) {
     try {
       return await argon2.verify(hash, password);
-    } catch (e) {
-      // ignore
+    } catch {
+      return false;
     }
   }
 
   // 2. Standard bcrypt compare
   if (hash.startsWith("$2a$") || hash.startsWith("$2b$") || hash.startsWith("$2y$")) {
     try {
-      const match = await bcrypt.compare(password, hash);
-      if (match) return true;
-      // Case-insensitive bcrypt attempt
-      const matchUpper = await bcrypt.compare(password.toUpperCase(), hash);
-      if (matchUpper) return true;
-    } catch (e) {
-      // ignore
+      return await bcrypt.compare(password, hash);
+    } catch {
+      return false;
     }
   }
 
   // 3. Legacy Scrypt compare (hex.salt from College Portal)
-  if (hash.includes(".")) {
+  if (/^[0-9a-f]+\.[0-9a-f]+$/i.test(hash)) {
     try {
       const [hashed, salt] = hash.split(".");
       if (hashed && salt) {
@@ -106,17 +102,13 @@ export async function comparePassword(password: string, hash: string): Promise<b
           return true;
         }
       }
-    } catch (e) {
-      // ignore
+      return false;
+    } catch {
+      return false;
     }
   }
 
-  // 4. Fallback bcrypt for standard or un-prefixed hashes
-  try {
-    return await bcrypt.compare(password, hash);
-  } catch (e) {
-    return false;
-  }
+  return false;
 }
 
 // Authentication middleware
@@ -189,7 +181,7 @@ export async function registerHandler(req: any, res: any) {
       maxAge: 7 * 24 * 60 * 60 * 1000, // 7 days
     });
 
-    // Return user and token
+    // Return sanitized user profile (JWT travels strictly in httpOnly cookie)
     res.json({
       user: {
         id: user.id,
@@ -198,7 +190,6 @@ export async function registerHandler(req: any, res: any) {
         lastName: user.lastName,
         role: user.role,
       },
-      token,
     });
   } catch (error) {
     if (error instanceof z.ZodError) {
@@ -291,7 +282,7 @@ export async function loginHandler(req: any, res: any) {
       maxAge: 7 * 24 * 60 * 60 * 1000, // 7 days
     });
 
-    // Return user and token
+    // Return sanitized user profile (JWT travels strictly in httpOnly cookie)
     res.json({
       user: {
         id: user.id,
@@ -300,7 +291,6 @@ export async function loginHandler(req: any, res: any) {
         lastName: user.lastName,
         role: user.role,
       },
-      token,
     });
   } catch (error) {
     if (error instanceof z.ZodError) {
@@ -313,11 +303,10 @@ export async function loginHandler(req: any, res: any) {
 
 // Logout endpoint handler
 export async function logoutHandler(req: any, res: any) {
-  res.cookie("token", "", {
+  res.clearCookie("token", {
     httpOnly: true,
-    secure: process.env.NODE_ENV === "production",
+    secure: req.secure || req.headers["x-forwarded-proto"] === "https",
     sameSite: "lax",
-    maxAge: 0,
   });
   res.json({ message: "Logged out successfully" });
 }

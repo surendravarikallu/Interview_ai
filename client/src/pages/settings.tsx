@@ -149,8 +149,8 @@ export default function Settings() {
             <div className="max-w-4xl mx-auto space-y-6">
                 <div>
                     <h1 className="text-3xl font-bold tracking-tight">Settings</h1>
-                    <p className="text-muted-foreground mt-2">
-                        Manage your account settings and preferences
+                    <p className="text-muted-foreground mt-1 text-sm">
+                        Manage your account details, password, and display preferences
                     </p>
                 </div>
 

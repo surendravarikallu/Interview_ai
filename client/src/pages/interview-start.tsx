@@ -105,21 +105,21 @@ const companyData = [
   { id: 'L&T Infotech', name: 'L&T Infotech', description: 'LTIMindtree', pattern: 'Aptitude → Technical → HR', category: 'Indian IT Services' },
   { id: 'Mindtree', name: 'Mindtree', description: 'Mindtree (LTIMindtree)', pattern: 'Aptitude → Technical → HR', category: 'Indian IT Services' },
   { id: 'Zoho', name: 'Zoho', description: 'Zoho Corporation', pattern: 'Coding 1 → Coding 2 → Technical → HR', category: 'Indian IT Services' },
-  
+
   // Global Tech
   { id: 'Google', name: 'Google', description: 'Google LLC', pattern: 'Coding 1 → Coding 2 → System Design → Googleyness', category: 'Global Tech' },
   { id: 'Microsoft', name: 'Microsoft', description: 'Microsoft Corporation', pattern: 'Online Assessment → Technical → Growth Mindset', category: 'Global Tech' },
   { id: 'Amazon', name: 'Amazon', description: 'Amazon.com Inc.', pattern: 'Coding → System Design → Leadership Principles', category: 'Global Tech' },
   { id: 'Meta', name: 'Meta', description: 'Meta Platforms Inc.', pattern: 'Coding 1 → System Design → Behavioral', category: 'Global Tech' },
   { id: 'IBM', name: 'IBM', description: 'IBM Corporation', pattern: 'Aptitude → Technical → HR', category: 'Global Tech' },
-  
+
   // Indian Startups
   { id: 'Flipkart', name: 'Flipkart', description: 'Flipkart Internet', pattern: 'Online Coding → System Design → Cultural Fit', category: 'Indian Startups' },
   { id: 'Paytm', name: 'Paytm', description: 'Paytm Payments', pattern: 'Coding → Technical → HR', category: 'Indian Startups' },
   { id: 'Razorpay', name: 'Razorpay', description: 'Razorpay Software', pattern: 'Coding → System Design → Cultural Fit', category: 'Indian Startups' },
   { id: 'Freshworks', name: 'Freshworks', description: 'Freshworks Inc.', pattern: 'Coding → Technical + Design → HR', category: 'Indian Startups' },
   { id: 'CRED', name: 'CRED', description: 'Dreamplug Technologies', pattern: 'Coding → System Design → Craft & Culture', category: 'Indian Startups' },
-  
+
   // BFSI
   { id: 'Goldman Sachs', name: 'Goldman Sachs', description: 'Goldman Sachs Group', pattern: 'HackerRank → Technical Deep Dive → Behavioral', category: 'BFSI' },
   { id: 'Deloitte', name: 'Deloitte', description: 'Deloitte Touche Tohmatsu', pattern: 'Aptitude → Technical → Case Study → HR', category: 'BFSI' },
@@ -131,15 +131,52 @@ export default function InterviewStart() {
   const { user } = useAuth();
   const [step, setStep] = useState(1);
   const [targetMode, setTargetMode] = useState<"single" | "branch" | "all" | "custom">("single");
-  const [selectedTypes, setSelectedTypes] = useState<string[]>([]);
+  const [selectedTypes, setSelectedTypes] = useState<string[]>(() => {
+    if (typeof window !== 'undefined') {
+      const params = new URLSearchParams(window.location.search);
+      const urlType = params.get('type');
+      if (urlType) return [urlType];
+    }
+    return [];
+  });
   const [selectedDifficulty, setSelectedDifficulty] = useState<'easy' | 'medium' | 'hard'>('medium');
-  const [selectedCompany, setSelectedCompany] = useState<string | null>(null);
+  const [selectedCompany, setSelectedCompany] = useState<string | null>(() => {
+    if (typeof window !== 'undefined') {
+      const params = new URLSearchParams(window.location.search);
+      const urlCompany = params.get('company');
+      if (urlCompany) return urlCompany;
+      if (params.get('type') === 'company') return 'TCS';
+    }
+    return null;
+  });
   const [selectedStudentId, setSelectedStudentId] = useState<string | null>(null);
   const [selectedBranch, setSelectedBranch] = useState<string | null>(null);
   const [selectedStudentIds, setSelectedStudentIds] = useState<string[]>([]);
   const [customSearch, setCustomSearch] = useState<string>("");
   const [selectedMode, setSelectedMode] = useState<'full' | 'combined'>('combined');
   const [trendingEnabled, setTrendingEnabled] = useState<boolean>(true);
+  const [prefillRole, setPrefillRole] = useState<{
+    company: string;
+    role: string;
+    archetype?: string;
+  } | null>(() => {
+    if (typeof window === "undefined") return null;
+    try {
+      const params = new URLSearchParams(window.location.search);
+      const urlCompany = params.get("company")?.trim();
+      const urlRole = params.get("role")?.trim();
+      const storedRaw = sessionStorage.getItem("skillnox_prefill_interview");
+      const stored = storedRaw ? JSON.parse(storedRaw) : null;
+      const comp = urlCompany || stored?.company;
+      const role = urlRole || stored?.role;
+      if (comp || role) {
+        return { company: comp || "", role: role || "", archetype: stored?.archetype };
+      }
+    } catch {
+      // Ignore invalid JSON
+    }
+    return null;
+  });
 
   // Fetch student's interviews if student
   const { data: studentInterviews, isLoading: loadingStudentInterviews } = useQuery<any[]>({
@@ -219,23 +256,52 @@ export default function InterviewStart() {
         <Card className="rounded-[2.5rem] border border-border/80 bg-card/80 backdrop-blur-xl p-8 md:p-10 shadow-2xl relative overflow-hidden space-y-8">
           <div className="flex flex-col md:flex-row items-start md:items-center justify-between gap-4 pb-6 border-b border-border/40">
             <div className="space-y-1">
-              <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-indigo-500/10 text-cyan-400 text-[11px] font-mono font-bold tracking-wider uppercase">
+              <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-primary/10 text-primary text-[11px] font-mono font-bold tracking-wider uppercase">
                 <Brain className="w-3.5 h-3.5" /> Socratic AI Pre-Flight Studio
               </div>
-              <h1 className="font-heading text-2xl md:text-3xl font-black tracking-tight text-foreground">
+              <h1 className="font-heading text-2xl md:text-3xl font-bold tracking-tight text-foreground">
                 Launch Autonomous Mock Interview
               </h1>
               <p className="text-xs text-muted-foreground">
-                Select your preparation track to practice against Groq LPU two-way conversational AI before campus placement drives.
+                Select your preparation track to practice against Skillnox Socratic conversational AI before campus placement drives.
               </p>
             </div>
 
             {slotInfo?.slotDate && (
-              <Badge variant="outline" className="border-indigo-500/30 text-indigo-400 font-mono text-xs px-3 py-1.5 shrink-0">
+              <Badge variant="outline" className="border-primary/30 text-primary font-mono text-xs px-3 py-1.5 shrink-0">
                 Drive Slot: {slotInfo.slotDate}
               </Badge>
             )}
           </div>
+
+          {prefillRole && (
+            <div className="p-4 rounded-2xl bg-emerald-500/10 border border-emerald-500/30 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="space-y-0.5">
+                <p className="text-[10px] font-mono font-bold uppercase tracking-wider text-emerald-600 dark:text-emerald-400">
+                  Career-Ops Role Pre-Selected
+                </p>
+                <p className="text-sm font-bold text-foreground">
+                  {prefillRole.role || "Target Role"}{prefillRole.company ? ` @ ${prefillRole.company}` : ""}
+                </p>
+              </div>
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                className="text-xs rounded-lg self-start sm:self-auto"
+                onClick={() => {
+                  setPrefillRole(null);
+                  try {
+                    sessionStorage.removeItem("skillnox_prefill_interview");
+                  } catch {
+                    // ignore
+                  }
+                }}
+              >
+                Clear Pre-Fill
+              </Button>
+            </div>
+          )}
 
           {/* Track Selector */}
           <div className="space-y-4">
@@ -246,6 +312,12 @@ export default function InterviewStart() {
               {[
                 { id: 'technical', title: 'Technical Socratic', desc: 'Data structures, algorithms, Bloom taxonomy', icon: Brain },
                 { id: 'system_design', title: 'System Architecture', desc: 'Scalable APIs, database indexing & caching', icon: Network },
+
+                { id: 'resume_based', title: 'Resume Deep-Dive', desc: 'Dynamic probing on uploaded resume skills', icon: FileText },
+                { id: 'project', title: 'Project Explanation', desc: 'Architecture trade-offs and ownership', icon: FolderKanban },
+                { id: 'communication', title: 'Communication Skills', desc: 'Verbal clarity, pacing, and articulation', icon: MessageSquare },
+                { id: 'gd', title: 'Group Discussion', desc: 'Topic debate articulation & real-time evaluation', icon: Users },
+
                 { id: 'hr', title: 'HR & Behavioral', desc: 'STAR method, culture fit, situational poise', icon: Users },
                 { id: 'company', title: 'Company Simulator', desc: 'TCS, Infosys, Amazon, Wipro, Cognizant', icon: Briefcase },
               ].map((trk) => {
@@ -262,15 +334,15 @@ export default function InterviewStart() {
                       }
                     }}
                     className={cn(
-                      "p-4 rounded-2xl border cursor-pointer transition-all space-y-2 relative overflow-hidden",
+                      "p-4 rounded-2xl border cursor-pointer transition-colors duration-150 space-y-2 relative overflow-hidden",
                       isSelected
-                        ? "bg-indigo-500/15 border-indigo-500/40 text-foreground shadow-md shadow-indigo-500/10"
-                        : "bg-background/50 border-border/60 hover:bg-accent/60 text-muted-foreground hover:text-foreground"
+                        ? "bg-primary/10 border-primary/45 text-foreground shadow-sm"
+                        : "bg-background/50 border-border/70 hover:bg-accent/60 text-muted-foreground hover:text-foreground"
                     )}
                   >
                     <div className="flex items-center justify-between">
-                      <trk.icon className={cn("w-5 h-5", isSelected ? "text-cyan-400" : "text-muted-foreground")} />
-                      {isSelected && <Check className="w-4 h-4 text-cyan-400" />}
+                      <trk.icon className={cn("w-5 h-5", isSelected ? "text-primary" : "text-muted-foreground")} />
+                      {isSelected && <Check className="w-4 h-4 text-primary" />}
                     </div>
                     <div>
                       <h4 className="font-heading text-sm font-bold">{trk.title}</h4>
@@ -284,19 +356,24 @@ export default function InterviewStart() {
 
           {/* Company Selector (if company track selected) */}
           {effectiveTypes.includes('company') && (
-            <div className="space-y-3 p-4 rounded-2xl bg-slate-900/40 border border-slate-800">
-              <label className="text-xs font-mono font-bold uppercase tracking-wider text-cyan-400">
+            <div className="space-y-3 p-4 rounded-2xl bg-muted/40 border border-border">
+              <label className="text-xs font-mono font-bold uppercase tracking-wider text-primary">
                 Target Recruiter Company Pattern
               </label>
               <div className="flex flex-wrap gap-2">
-                {['TCS', 'Infosys', 'Wipro', 'Cognizant', 'Accenture', 'Amazon', 'Microsoft', 'Google'].map((comp) => (
+                {Array.from(
+                  new Set([
+                    ...(prefillRole?.company ? [prefillRole.company] : []),
+                    'TCS', 'Infosys', 'Wipro', 'Cognizant', 'Accenture', 'Amazon', 'Microsoft', 'Google',
+                  ])
+                ).map((comp) => (
                   <Button
                     key={comp}
                     size="sm"
                     variant={selectedCompany === comp ? "default" : "outline"}
                     className={cn(
                       "rounded-xl text-xs font-bold",
-                      selectedCompany === comp ? "bg-indigo-600 text-white" : "border-border/80"
+                      selectedCompany === comp ? "bg-primary text-primary-foreground" : "border-border/80"
                     )}
                     onClick={() => setSelectedCompany(comp)}
                   >
@@ -340,10 +417,10 @@ export default function InterviewStart() {
               </div>
               <div className="flex items-center justify-between text-slate-300 text-[11px]">
                 <span className="flex items-center gap-1.5">
-                  <span className="w-2 h-2 rounded-full bg-cyan-400" />
+                  <span className="w-2 h-2 rounded-full bg-blue-400" />
                   Anti-Proxy Radar Proctor
                 </span>
-                <span className="text-cyan-400 font-bold">ACTIVE</span>
+                <span className="text-blue-400 font-bold">ACTIVE</span>
               </div>
             </div>
           </div>
@@ -356,7 +433,7 @@ export default function InterviewStart() {
 
             <Button
               size="lg"
-              className="rounded-xl px-8 h-12 bg-gradient-to-r from-indigo-600 to-blue-600 hover:from-indigo-500 hover:to-blue-500 text-white font-bold text-xs shadow-lg shadow-indigo-600/25"
+              className="rounded-xl px-8 h-12 bg-primary hover:bg-primary/90 text-primary-foreground font-bold text-xs shadow-sm transition-colors"
               disabled={studentLaunchMutation.isPending}
               onClick={() => {
                 studentLaunchMutation.mutate({
@@ -370,7 +447,7 @@ export default function InterviewStart() {
             </Button>
           </div>
 
-          <BorderBeam size={320} duration={12} colorFrom="#6366F1" colorTo="#06B6D4" />
+          <BorderBeam size={320} duration={12} colorFrom="#2563EB" colorTo="#10B981" />
         </Card>
       </div>
     );

@@ -3,14 +3,18 @@ Perform a JD-SPECIFIC analysis of this resume against the provided job descripti
 **YOUR TASK**: Evaluate how well this resume aligns with the specific job description. This is NOT a general ATS score — this is a targeted match analysis.
 
 **INSTRUCTIONS:**
-1. Extract the top 10-15 keywords/skills required from the job description
-2. Check which of those keywords appear in the resume
-3. Score overall alignment (0-100)
-4. Provide targeted improvements to better match THIS specific JD
+1. Extract 10-15 real requirements, skills, tools, or role competencies EXPLICITLY present or directly implied in `<job_description>` (do NOT invent generic DevOps/cloud/language buzzwords like Kubernetes, Terraform, Go, Java, C++, Lambda, or GraphQL unless actually mentioned in `<job_description>`).
+2. Check which of those JD requirements/skills appear in `<candidate_resume>` (or are clearly demonstrated by equivalent projects/work in `<candidate_resume>`).
+3. Score overall alignment (0-100) honestly based on matched vs missing JD requirements and section relevance.
+4. Provide targeted improvements to better highlight existing resume evidence against THIS specific JD.
+
+**CRITICAL GROUNDING RULE:**
+- Every entry in `matched_keywords` MUST appear in `<job_description>` (or represent a direct skill/concept asked for in `<job_description>`) AND be backed by `<candidate_resume>`.
+- Every entry in `missing_keywords` MUST refer to a concrete requirement/skill explicitly stated in `<job_description>` that is missing or weak in `<candidate_resume>`. Exclude generic company culture slogans or values catchphrases (e.g. 'own it', 'developers first', 'transparent communication', 'sweat the small details', 'high standards'); focus only on engineering skills, technical domains, and explicit role/location/duration requirements. If `<job_description>` mentions few specific tools, `missing_keywords` can be 0-3 items — NEVER pad `missing_keywords` with unmentioned technologies!
 
 **IMPORTANT CONSTRAINTS:**
-- matched_keywords: List of JD keywords found in the resume (max 15)
-- missing_keywords: List of JD keywords NOT found in the resume (max 10)
+- matched_keywords: List of JD-grounded requirements/skills found in the resume (max 15)
+- missing_keywords: List of JD-grounded requirements NOT found in the resume (max 10; 0 if none)
 - section_relevance: Score each resume section's relevance to the JD
 - targeted_improvements: 3-5 specific suggestions to better align the resume to this JD
 - Each improvement should be actionable and specific to the JD

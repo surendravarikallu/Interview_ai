@@ -96,6 +96,43 @@ export const jobDescriptions = pgTable("job_descriptions", {
   index("idx_job_descriptions_user_id").on(table.userId),
 ]);
 
+// Career-Ops Applications & Tailored CV table
+export const careerApplications = pgTable("career_applications", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  userId: varchar("user_id").notNull().references(() => users.id, { onDelete: 'cascade' }),
+  resumeId: varchar("resume_id").references(() => resumes.id, { onDelete: 'set null' }),
+  jobTitle: varchar("job_title").notNull(),
+  company: varchar("company").notNull(),
+  sourceUrl: text("source_url"),
+  jdText: text("jd_text").notNull(),
+  archetype: varchar("archetype"),
+  careerOpsScore: real("career_ops_score"), // 1.0 - 5.0 Career-Ops scale
+  decision: varchar("decision").notNull().default('Consider'), // Apply | Consider | Research first | Skip
+  decisionBand: varchar("decision_band"), // strong_apply | apply | maybe | skip
+  confidenceTier: varchar("confidence_tier"), // High | Medium | Low
+  legitimacyTier: varchar("legitimacy_tier"), // High Confidence | Proceed with Caution | Suspicious
+  baselineMatchScore: real("baseline_match_score"), // Original CV 0-100 score
+  tailoredMatchScore: real("tailored_match_score"), // New Tailored CV 0-100 score ("new copied score")
+  tailoredCareerOpsScore: real("tailored_career_ops_score"), // New Tailored CV 1.0-5.0 score
+  keywordCoverageBefore: real("keyword_coverage_before"),
+  keywordCoverageAfter: real("keyword_coverage_after"),
+  matchedKeywords: text("matched_keywords").array(),
+  missingKeywords: text("missing_keywords").array(),
+  evaluationMarkdown: text("evaluation_markdown"),
+  evaluationReport: jsonb("evaluation_report"), // { skillGapBuckets, machineSummary, reportPath, keywordDetails }
+  tailoredHtmlPath: text("tailored_html_path"),
+  tailoredPdfPath: text("tailored_pdf_path"),
+  tailoredPlainText: text("tailored_plain_text"),
+  factGateResult: jsonb("fact_gate_result"), // { passed, status, findings, warnings }
+  status: varchar("status").notNull().default('Evaluated'), // Evaluated | CV Ready | Applied | Interview | Offer | Skipped
+  notes: text("notes"),
+  appliedAt: timestamp("applied_at"),
+  createdAt: timestamp("created_at").defaultNow(),
+  updatedAt: timestamp("updated_at").defaultNow(),
+}, (table) => [
+  index("idx_career_applications_user_id").on(table.userId),
+]);
+
 // Interview table
 export const interviews = pgTable("interviews", {
   id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
@@ -289,6 +326,17 @@ export const jobDescriptionsRelations = relations(jobDescriptions, ({ one }) => 
   }),
 }));
 
+export const careerApplicationsRelations = relations(careerApplications, ({ one }) => ({
+  user: one(users, {
+    fields: [careerApplications.userId],
+    references: [users.id],
+  }),
+  resume: one(resumes, {
+    fields: [careerApplications.resumeId],
+    references: [resumes.id],
+  }),
+}));
+
 export const interviewsRelations = relations(interviews, ({ one, many }) => ({
   user: one(users, {
     fields: [interviews.userId],
@@ -361,6 +409,12 @@ export const insertJobDescriptionSchema = createInsertSchema(jobDescriptions).om
   createdAt: true,
 });
 
+export const insertCareerApplicationSchema = createInsertSchema(careerApplications).omit({
+  id: true,
+  createdAt: true,
+  updatedAt: true,
+});
+
 export const insertInterviewSchema = createInsertSchema(interviews).omit({
   id: true,
   createdAt: true,
@@ -423,6 +477,9 @@ export type InsertResume = z.infer<typeof insertResumeSchema>;
 
 export type JobDescription = typeof jobDescriptions.$inferSelect;
 export type InsertJobDescription = z.infer<typeof insertJobDescriptionSchema>;
+
+export type CareerApplication = typeof careerApplications.$inferSelect;
+export type InsertCareerApplication = z.infer<typeof insertCareerApplicationSchema>;
 
 export type Interview = typeof interviews.$inferSelect;
 export type InsertInterview = z.infer<typeof insertInterviewSchema>;

@@ -172,7 +172,7 @@ export default function AdminScheduler() {
             <Calendar className="w-3 h-3" />
             Dynamic Campaign Engine
           </div>
-          <h1 className="text-4xl font-black tracking-tight mb-2">Dynamic Interview Scheduler</h1>
+          <h1 className="text-3xl md:text-4xl font-bold tracking-tight mb-1.5">Dynamic Interview Scheduler</h1>
           <p className="text-muted-foreground text-lg max-w-2xl">
             Auto-generate consecutive-day slot schedules for entire branches with an explicit admin approval workflow.
           </p>
@@ -227,15 +227,15 @@ export default function AdminScheduler() {
                 <div className="grid grid-cols-2 md:grid-cols-4 gap-4 p-4 rounded-2xl bg-background/80 border border-border">
                   <div>
                     <span className="text-[10px] font-black uppercase tracking-widest text-muted-foreground block mb-1">Total Target</span>
-                    <span className="text-2xl font-black">{draftProposal.studentCount} Students</span>
+                    <span className="text-2xl font-bold tabular-nums">{draftProposal.studentCount} Students</span>
                   </div>
                   <div>
-                    <span className="text-[10px] font-black uppercase tracking-widest text-muted-foreground block mb-1">Slots Assigned</span>
-                    <span className="text-2xl font-black text-emerald-500">{draftProposal.scheduledCount}</span>
+                    <span className="text-[10px] font-bold uppercase tracking-widest text-muted-foreground block mb-1">Slots Assigned</span>
+                    <span className="text-2xl font-bold tabular-nums text-emerald-600 dark:text-emerald-400">{draftProposal.scheduledCount}</span>
                   </div>
                   <div>
-                    <span className="text-[10px] font-black uppercase tracking-widest text-muted-foreground block mb-1">Unassigned</span>
-                    <span className="text-2xl font-black text-amber-500">{draftProposal.unassignedCount}</span>
+                    <span className="text-[10px] font-bold uppercase tracking-widest text-muted-foreground block mb-1">Unassigned</span>
+                    <span className="text-2xl font-bold tabular-nums text-amber-600 dark:text-amber-400">{draftProposal.unassignedCount}</span>
                   </div>
                   <div>
                     <span className="text-[10px] font-black uppercase tracking-widest text-muted-foreground block mb-1">Daily Operating Window</span>

@@ -12,6 +12,10 @@ module.exports = {
       autorestart: true,
       restart_delay: 2000,
       min_uptime: '5s',
+      wait_ready: true,
+      listen_timeout: 15000,
+      kill_timeout: 12000,
+      shutdown_with_message: true,
       watch: false,
       max_memory_restart: '1G'
     },
@@ -21,8 +25,9 @@ module.exports = {
       cwd: './python-ai',
       interpreter: 'python',
       env: {
+        NODE_ENV: 'production',
         PYTHON_AI_PORT: 8060,
-        PYTHON_AI_WORKERS: 4
+        PYTHON_AI_WORKERS: 1
       },
       instances: 1,
       exec_mode: 'fork',
@@ -34,4 +39,4 @@ module.exports = {
       max_memory_restart: '2G'
     }
   ]
-};
+};

@@ -43,8 +43,8 @@ export function TimelineList({ items, className }: TimelineListProps) {
                         hover
                         glow
                         className={cn(
-                            "p-4 cursor-pointer group",
-                            item.onClick && "hover:border-indigo-500/50"
+                            "p-4 cursor-pointer group transition-colors duration-200",
+                            item.onClick && "hover:border-primary/45"
                         )}
                         onClick={item.onClick}
                     >
@@ -53,11 +53,11 @@ export function TimelineList({ items, className }: TimelineListProps) {
                             <div className="flex items-center gap-4 flex-1">
                                 {/* Timeline dot */}
                                 <div className="relative">
-                                    <div className="w-10 h-10 rounded-full bg-primary/10 flex items-center justify-center">
-                                        <div className="w-3 h-3 rounded-full bg-gradient-to-r from-indigo-500 to-purple-500" />
+                                    <div className="w-10 h-10 rounded-full bg-primary/10 border border-primary/20 flex items-center justify-center">
+                                        <div className="w-2.5 h-2.5 rounded-full bg-primary" />
                                     </div>
                                     {index < items.length - 1 && (
-                                        <div className="absolute top-10 left-1/2 -translate-x-1/2 w-0.5 h-8 bg-gradient-to-b from-indigo-500/50 to-transparent" />
+                                        <div className="absolute top-10 left-1/2 -translate-x-1/2 w-0.5 h-8 bg-border" />
                                     )}
                                 </div>
 
@@ -95,7 +95,7 @@ export function TimelineList({ items, className }: TimelineListProps) {
                                     </Badge>
                                 )}
                                 {item.score !== undefined && item.score !== null && (
-                                    <span className="font-semibold text-lg min-w-[3rem] text-right">
+                                    <span className="font-semibold tabular-nums text-lg min-w-[3rem] text-right">
                                         {Math.round(item.score)}%
                                     </span>
                                 )}
