@@ -36,6 +36,7 @@ except Exception:
 
 from inference.inference_service import InferenceService
 from models.llm_models import get_llm, _sanitize_untrusted, _extract_json_payload
+from utils import redis_cache
 
 # Load .env files cleanly across workspace & python-ai without premature break
 base_dir = Path(__file__).resolve().parent.parent.parent
@@ -84,6 +85,10 @@ async def lifespan(app: FastAPI):
         await llm.close()
     except Exception as e:
         print(f"[WARN] Shutdown warning: {e}")
+    try:
+        await redis_cache.close_redis()
+    except Exception:
+        pass
     print("[OK] Cleanup complete")
 
 

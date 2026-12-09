@@ -10,9 +10,13 @@ if (!process.env.DATABASE_URL) {
 
 export const pool = new pg.Pool({
   connectionString: process.env.DATABASE_URL,
-  max: parseInt(process.env.DB_POOL_MAX || "15", 10),
+  max: parseInt(process.env.DB_POOL_MAX || "20", 10),
   idleTimeoutMillis: 30000,
   connectionTimeoutMillis: 10000,
+  keepAlive: true,
+  keepAliveInitialDelayMillis: 10000,
+  statement_timeout: parseInt(process.env.DB_STATEMENT_TIMEOUT_MS || "20000", 10),
+  query_timeout: parseInt(process.env.DB_QUERY_TIMEOUT_MS || "25000", 10),
 });
 
 pool.on('error', (err) => {

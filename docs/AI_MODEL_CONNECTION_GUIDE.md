@@ -1,97 +1,64 @@
 # AI Model Connection Guide
 
-## Architecture Overview
+## Production Architecture Overview
 
-Skilnox AI combines a fast **Node.js/Express** application server with a high-performance **Python FastAPI** AI microservice.
+Skillnox AI separates its **Node.js/Express** cluster (`skillnoxai-prod` on port `5070`) from **two load-balanced Python FastAPI AI instances** (`skillnox-ai-engine` on port `8060` and `skillnox-ai-engine-standby` on port `8061`). Both Python services share rate-limit state and evaluation caches through the dedicated `skillnoxai-redis` container (`127.0.0.1:6382`).
 
 ```
-┌─────────────────────────┐               ┌─────────────────────────┐
-│     Client (React)      │               │     Node.js Server      │
-│  http://localhost:5000  │ ────────────> │  http://localhost:5000  │
-└─────────────────────────┘               └───────────┬─────────────┘
-                                                      │
-                                                      │ HTTP / REST
-                                                      │ (Failover Enabled)
-                                                      ▼
-                                          ┌─────────────────────────┐
-                                          │    Python AI Service    │
-                                          │  http://localhost:8000  │
-                                          │   (FastAPI + PyTorch)   │
-                                          └─────────────────────────┘
-```
-
----
-
-## Connection & Health Verification
-
-### 1. Verification via Web Dashboard
-
-Navigate to `http://localhost:5000/ai-status` in your browser. The page queries the `/api/ai/health` backend route, which checks the Python microservice status and reports:
-- Connection Status (`connected` / `degraded` / `disconnected`)
-- Loaded ML Models (LLM, Resume Parser, Evaluator, Voice/Emotion Models)
-- Latency (ms)
-- Active STT/TTS Providers (Groq Cloud / Local Faster-Whisper / Edge-TTS)
-
-### 2. Verification via Command Line
-
-#### Direct Python Service Health Check
-```bash
-# Test raw Python service health
-curl http://localhost:8000/health
-
-# Run automated Python diagnostic script
-cd python-ai
-python test_connection.py
-```
-
-#### Node.js Connection Test
-```bash
-# Run Node.js integration health check
-npm run test:python
+┌───────────────────────────┐         ┌──────────────────────────────────────┐
+│    Client (React / WS)    │         │  skillnoxai-prod (4x PM2 Cluster)    │
+│    https / localhost:5070 │ ──────> │  server/pythonAI.ts (Round-Robin)    │
+└───────────────────────────┘         └─────────┬──────────────────┬─────────┘
+                                                │                  │
+                              127.0.0.1:8060    ▼                  ▼  127.0.0.1:8061
+                                   ┌───────────────────┐  ┌───────────────────┐
+                                   │ skillnox-ai-engine│  │  ai-engine-standby│
+                                   │   FastAPI + Cloud │  │  FastAPI + Cloud  │
+                                   └─────────┬─────────┘  └─────────┬─────────┘
+                                             └──────────┬───────────┘
+                                                        ▼
+                                     ┌─────────────────────────────────────┐
+                                     │ Groq Cloud Pool + NVIDIA NIM Pool   │
+                                     │ Coordinated via skillnoxai-redis    │
+                                     └─────────────────────────────────────┘
 ```
 
 ---
 
-## Configuration & Environment Variables
+## Cloud LLM & Multimodal Routing (Zero Local Ollama RAM Overhead)
 
-The connection between Node.js and Python, as well as cloud API providers, is configured in your `.env` file:
+Skillnox AI does **not** load local LLM weights or require an Ollama daemon in production RAM. All generation and transcription run over async `httpx` cloud pools (`CLOUD_LLM_CONCURRENCY=150` per Python worker, `httpx.Limits(max_keepalive_connections=120, max_connections=250)`):
 
-```env
-# Python AI Service URL (Default: http://localhost:8000)
-PYTHON_AI_SERVICE_URL=http://localhost:8000
-
-# NVIDIA NIM Cloud API Key (Primary LLM & Vision Engine)
-NVIDIA_API_KEY=nvapi-your_nvidia_api_key
-# NVIDIA_API_KEYS=nvapi-key1,nvapi-key2  # Multi-key rotation
-NVIDIA_MODEL=meta/llama-3.1-8b-instruct
-
-# Groq Cloud Speech-to-Text Keys
-GROQ_API_KEYS=gsk_key1,gsk_key2
-GROQ_STT_MODEL=whisper-large-v3-turbo
-
-# Local Ollama Fallback Engine
-OLLAMA_BASE_URL=http://localhost:11434
-OLLAMA_MODEL=qwen3.5:9b
-```
-
----
-
-## Resilient Fallback Mechanics
-
-Skilnox AI implements multi-tier graceful degradation:
-
-1. **NVIDIA NIM LLM Cloud API → Local Ollama Fallback**: If `NVIDIA_API_KEY` is present, all question generation, answer evaluations, and resume analyses use NVIDIA NIM (`meta/llama-3.1-8b-instruct`). If the NVIDIA API key is missing or fails, requests fail over to the local Ollama LLM (`qwen3.5:9b`).
-2. **NVIDIA Vision API → HSEmotion Fallback**: Webcam frame emotion analysis uses NVIDIA Vision (`meta/llama-3.2-11b-vision-instruct`). If unavailable, it falls back to local PyTorch `HSEmotionRecognizer`.
-3. **Groq Cloud STT → Local Whisper Fallback**: Speech-to-Text uses Groq Cloud Whisper API (3-key failover for ~0.15s responses). If Groq is unavailable, it fails over to local `Faster-Whisper`.
-4. **Question Bank Fallback**: If LLM services time out (>60s) or fail, Node backend loads fallback questions from `COMPANY_QUESTION_BANK` in `server/company-questions.ts`.
+1. **Primary Cloud LLM — Groq Cloud (`openai/gpt-oss-20b`):**
+   - Configured via `GROQ_API_KEYS` (multi-key round-robin pool) and `GROQ_LLM_MODEL`.
+   - `reasoning_effort: "low"` is enabled for low-latency JSON interview evaluation, resume analysis, and Career-Ops prompts.
+2. **Secondary Cloud LLM — NVIDIA NIM (`nvidia/nemotron-3.5-bolt-e4b`):**
+   - Configured via `NVIDIA_API_KEYS` / `NVIDIA_API_KEY` and `NVIDIA_MODEL`.
+   - Automatically takes over when all Groq keys hit `429` or payloads exceed Groq request limits.
+3. **Shared Redis `429` Cooldown Tracking ([python-ai/utils/redis_cache.py](file:///C:/Users/Admin/Documents/skillnox_ai/python-ai/utils/redis_cache.py)):**
+   - Whenever any key returns HTTP `429`, its SHA fingerprint is marked in Redis (`skillnoxai:ai:cooldown:{provider}:{hash}`) for the `Retry-After` duration (default `8s–10s`).
+   - Both `:8060` and `:8061` check cooldowns in a single `MGET` round trip and skip saturated keys in `0ms`.
+4. **Shared Evaluation & ATS Caches:**
+   - `ai:resume:{sha256}` (`24h` TTL) and `ai:eval:{sha256}` (`10m` TTL) mirror `resume_eval_cache` and `eval_cache` in Redis so both Python engines reuse identical cached results.
+5. **Speech-to-Text & Text-to-Speech:**
+   - **STT:** Groq Cloud Whisper (`whisper-large-v3-turbo`) with automatic failover to local `Faster-Whisper` (`_local_stt_semaphore = Semaphore(2)`).
+   - **TTS:** Edge-TTS / NVIDIA NIM audio synthesis.
+6. **Deterministic Node Fallbacks:**
+   - Interview question generation falls back to `COMPANY_QUESTION_BANK` ([server/company-questions.ts](file:///C:/Users/Admin/Documents/skillnox_ai/server/company-questions.ts)).
+   - Resume ATS scoring falls back to `buildLocalFallbackResumeAnalysis` ([server/routes.ts](file:///C:/Users/Admin/Documents/skillnox_ai/server/routes.ts)) so valid PDFs/DOCX uploads never save `Score=0` even under upstream cloud saturation.
 
 ---
 
-## Troubleshooting Checklist
+## Round-Robin Failover in Node (`server/pythonAI.ts`)
 
-| Symptom | Cause | Resolution |
-| :--- | :--- | :--- |
-| `/api/ai/health` returns `disconnected` | Python service not running | Start Python service: `cd python-ai && python services/api_service.py` |
-| `ECONNREFUSED 127.0.0.1:8000` | Port mismatch | Verify `PYTHON_AI_SERVICE_URL` in `.env` matches the Python service port |
-| `401 Unauthorized` | API Key mismatch | Ensure `AI_SERVICE_API_KEY` matches in both `.env` and Python config |
-| Long response times (>10s) | First-time LLM model download | Wait for model weights download to complete in `python-ai/models/` |
+- [server/pythonAI.ts](file:///C:/Users/Admin/Documents/skillnox_ai/server/pythonAI.ts) alternates requests across `PYTHON_AI_SERVICE_URL` (`http://127.0.0.1:8060`) and `PYTHON_AI_STANDBY_URL` (`http://127.0.0.1:8061`).
+- On `502`/`503`/`504`, `ECONNREFUSED`, `ECONNRESET`, or timeout, the failing upstream is marked unhealthy locally for `10s` (`_unhealthyPythonUntil`) and the request immediately fails over to the surviving Python instance.
+
+---
+
+## Verification & Health Endpoints
+
+- **Primary Engine Health:** `http://127.0.0.1:8060/health`
+- **Standby Engine Health:** `http://127.0.0.1:8061/health`
+- **Node Web Status Page:** `http://127.0.0.1:5070/ai-status` (`GET /api/ai/health`)
+- **Syntax Compile Check:** `python -m py_compile python-ai/services/api_service.py python-ai/models/llm_models.py python-ai/utils/redis_cache.py`

@@ -43,6 +43,7 @@ const AIStatusPage = lazyWithRetry(() => import("@/pages/ai-status"));
 const Settings = lazyWithRetry(() => import("@/pages/settings"));
 const AdminScheduler = lazyWithRetry(() => import("@/pages/admin-scheduler"));
 const AdminAnalyticsPage = lazyWithRetry(() => import("@/pages/admin-analytics"));
+const AdminCareerOpsPage = lazyWithRetry(() => import("@/pages/admin-career-ops"));
 const SharedReport = lazyWithRetry(() => import("@/pages/shared-report"));
 const PrivacyPage = lazyWithRetry(() => import("@/pages/privacy"));
 
@@ -92,6 +93,7 @@ function AuthenticatedRoutes() {
           <Route path="/admin/assign">{() => <AdminGuard component={AdminAssignPage} />}</Route>
           <Route path="/admin/scheduler">{() => <AdminGuard component={AdminScheduler} />}</Route>
           <Route path="/admin/analytics">{() => <AdminGuard component={AdminAnalyticsPage} />}</Route>
+          <Route path="/admin/career-ops">{() => <AdminGuard component={AdminCareerOpsPage} />}</Route>
           <Route path="/ai-status" component={AIStatusPage} />
           <Route path="/settings" component={Settings} />
           <Route component={NotFound} />

@@ -1,6 +1,7 @@
 {
-    "syncedAt":  "2026-12-08T17:54:18.4073356+05:30",
-    "version":  "1.41.0",
-    "upstreamCommit":  "9bfd903",
-    "upstreamDate":  "2026-12-08T08:42:42Z"
+  "syncedAt": "2026-12-09T06:55:19.041Z",
+  "version": "1.41.0",
+  "upstreamCommit": "f98f544f",
+  "upstreamFullCommit": "f98f544f46711d41180df2ebcebb74cfb568fd6c",
+  "upstreamDate": "2026-12-08T11:39:56Z"
 }

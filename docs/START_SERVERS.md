@@ -1,93 +1,81 @@
-# Server Startup Methods & Ecosystem Management
+# Server Startup, PM2 Cluster & Zero-Downtime Deployment
 
 ## Overview
 
-Skilnox AI requires running both the **Node.js Express backend** (Port 5000) and the **Python FastAPI AI microservice** (Port 8000). Several convenience helper scripts and production process managers are provided.
+In production, Skillnox AI runs four coordinated local runtime layers on Windows:
+
+1. **`skillnoxai-redis` (Docker, `127.0.0.1:6382`)** via [docker-compose.redis.yml](file:///C:/Users/Admin/Documents/skillnox_ai/docker-compose.redis.yml)
+2. **PostgreSQL 18 (`127.0.0.1:5432`)** (`kitaghire` database shared with other KITS portal apps)
+3. **`skillnox-ai-engine` (`:8060`) & `skillnox-ai-engine-standby` (`:8061`)** (Python FastAPI AI engines via PM2)
+4. **`skillnoxai-prod` (`:5070`)** (4-instance Express + React cluster via PM2, serving API, WebSocket interviews, and Career-Ops)
 
 ---
 
-## Method 1: Windows Batch / PowerShell Helpers (Recommended for Dev)
+## Step 1: Start Dedicated Redis Container
 
-### Batch Script (`start-servers.bat`)
-Double-click `start-servers.bat` in the root folder or execute from Command Prompt:
-```cmd
-start-servers.bat
-```
-This automatically launches both services in separate terminal windows.
-
-### PowerShell Script (`start-servers.ps1`)
-Execute in PowerShell:
 ```powershell
-.\start-servers.ps1
+cd C:\Users\Admin\Documents\skillnox_ai
+docker compose -f docker-compose.redis.yml up -d
+docker exec skillnoxai-redis redis-cli ping
+# Expected: PONG
 ```
 
 ---
 
-## Method 2: Manual Startup (Multi-Terminal)
+## Step 2: Build Production Bundle (Zero-Downtime Staging)
 
-### Terminal 1: Python AI Service
-```bash
+[script/build.ts](file:///C:/Users/Admin/Documents/skillnox_ai/script/build.ts) builds Vite client assets and the bundled Node server (`dist_staging/index.cjs`) into a staging folder first, then swaps assets safely into `dist/` without breaking live requests:
+
+```powershell
+npm run check
+npm run build
+```
+
+---
+
+## Step 3: Start or Reload via PM2 (`ecosystem.config.cjs`)
+
+[ecosystem.config.cjs](file:///C:/Users/Admin/Documents/skillnox_ai/ecosystem.config.cjs) defines:
+- `skillnoxai-prod`: `script: 'dist/index.cjs'`, `instances: 4`, `exec_mode: 'cluster'`, `PORT: 5070`, `wait_ready: true`, `listen_timeout: 15000`, `kill_timeout: 12000`, `shutdown_with_message: true`
+- `skillnox-ai-engine`: `PYTHON_AI_PORT: 8060`, `CLOUD_LLM_CONCURRENCY: 150`
+- `skillnox-ai-engine-standby`: `PYTHON_AI_PORT: 8061`, `CLOUD_LLM_CONCURRENCY: 150`
+
+### Zero-Downtime Rolling Reload (When Live Students Are Active)
+```powershell
+# Roll Node workers one-by-one cleanly (sends IPC 'shutdown', triggers gracefulShutdown + closeAllConnections fallback)
+pm2 reload ecosystem.config.cjs --only skillnoxai-prod --update-env
+
+# Stagger Python restarts by ~20s so one engine stays online during FastAPI cold import
+pm2 restart ecosystem.config.cjs --only skillnox-ai-engine --update-env
+Start-Sleep -Seconds 20
+pm2 restart ecosystem.config.cjs --only skillnox-ai-engine-standby --update-env
+```
+
+### Reset Counters & Persist Process List
+```powershell
+pm2 reset all
+pm2 save
+pm2 status
+```
+
+---
+
+## Development Mode (Single-Node)
+
+```powershell
+# Terminal 1: Python AI Service (:8060)
 cd python-ai
 python services/api_service.py
-```
-*Port*: `http://localhost:8000`
 
-### Terminal 2: Express Backend & React Vite Frontend
-```bash
+# Terminal 2: Express + Vite Dev Server (:5070)
 npm run dev
-```
-*Port*: `http://localhost:5000`
-
----
-
-## Method 3: PM2 Ecosystem Manager (Production Mode)
-
-For background process management on production Linux servers or Windows servers, use PM2 with `ecosystem.config.cjs`:
-
-```bash
-# Install PM2 globally
-npm install -g pm2
-
-# Start all applications configured in ecosystem.config.cjs
-pm2 start ecosystem.config.cjs
-
-# Check process status
-pm2 status
-
-# View live application logs
-pm2 logs
-```
-
-### `ecosystem.config.cjs` Configuration
-```javascript
-module.exports = {
-  apps: [
-    {
-      name: 'skilnox-node-server',
-      script: 'dist/index.cjs',
-      env: {
-        NODE_ENV: 'production',
-        PORT: 5000
-      }
-    },
-    {
-      name: 'skilnox-python-ai',
-      script: 'python-ai/services/api_service.py',
-      interpreter: 'python',
-      env: {
-        PORT: 8000
-      }
-    }
-  ]
-};
 ```
 
 ---
 
 ## Verification Endpoints
 
-Once servers are started, verify that both ports respond:
-
-- **Web Portal**: `http://localhost:5000`
-- **AI Status Health Route**: `http://localhost:5000/ai-status`
-- **FastAPI Direct Health**: `http://localhost:8000/health`
+- **Web & API:** `http://127.0.0.1:5070/`
+- **Python AI Primary:** `http://127.0.0.1:8060/health`
+- **Python AI Standby:** `http://127.0.0.1:8061/health`
+- **Redis Cache:** `docker exec skillnoxai-redis redis-cli ping`

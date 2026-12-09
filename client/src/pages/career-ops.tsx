@@ -35,9 +35,18 @@ import {
   Building2,
   Mail,
   RefreshCw,
+  Zap,
+  MapPin,
+  Clock,
+  LayoutList,
+  LayoutGrid,
+  Pin,
+  ChevronLeft,
+  ChevronRight,
 } from "lucide-react";
 import { apiRequest, queryClient } from "@/lib/queryClient";
 import { useToast } from "@/hooks/use-toast";
+import { useAuth } from "@/hooks/useAuth";
 import { BorderBeam } from "@/components/ui/border-beam";
 import type { Resume, CareerApplication } from "@shared/schema";
 import { cn } from "@/lib/utils";
@@ -67,8 +76,56 @@ function decisionIcon(decision: string) {
   }
 }
 
+interface InstantPreMatchInfo {
+  preMatchScore: number;
+  matchedMustHaves: string[];
+  missingMustHaves: string[];
+  matchedNiceToHaves: string[];
+  mustHaveTotal: number;
+  niceToHaveTotal: number;
+  yoeEligibility: "eligible" | "stretch" | "senior_mismatch";
+  yearsLabel: string;
+  isHydrated: boolean;
+}
+
+interface ScannedJobFeedItem {
+  id: string;
+  canonicalUrl: string;
+  sourceUrl: string;
+  ats: string;
+  company: string;
+  title: string;
+  location: string | null;
+  department: string | null;
+  isRemote: boolean;
+  archetype: string | null;
+  experienceBand: string;
+  minYearsRequired: number | null;
+  yearsDisplay: string | null;
+  mustHaveSkills: string[] | null;
+  niceToHaveSkills: string[] | null;
+  postedAt: string | null;
+  lastScannedAt: string | null;
+  isPinned?: boolean;
+  clarityScore?: number | null;
+  softVerbHeavy?: boolean;
+  preMatch: InstantPreMatchInfo;
+  studentApplication: {
+    applicationId: string;
+    careerOpsScore: number | null;
+    baselineMatchScore: number | null;
+    tailoredMatchScore: number | null;
+    decision: string;
+    decisionBand: string | null;
+    status: string;
+    hasTailoredPdf: boolean;
+  } | null;
+}
+
 export default function CareerOpsPage() {
   const { toast } = useToast();
+  const { user } = useAuth();
+  const isAdminUser = user?.role === "admin";
   const [, setLocation] = useLocation();
   const [sourceUrl, setSourceUrl] = useState("");
   const [company, setCompany] = useState("");
@@ -78,8 +135,31 @@ export default function CareerOpsPage() {
   const [maxPages, setMaxPages] = useState<1 | 2>(1);
   const [autoTailor, setAutoTailor] = useState(true);
   const [pdfPreview, setPdfPreview] = useState<{ appId: string; kind: "cv" | "cover" } | null>(null);
-  const [activeSection, setActiveSection] = useState<"studio" | "boards" | "upskill">("studio");
+  const [activeSection, setActiveSection] = useState<"jobs" | "studio" | "boards" | "upskill">("jobs");
   const [activeTab, setActiveTab] = useState<"overview" | "answers" | "report">("overview");
+
+  // Cached Campus Jobs feed filters (default students to 0-2 yrs Entry & Intern so Senior 5+ yr roles don't flood the feed)
+  const [scannedQuery, setScannedQuery] = useState("");
+  const [debouncedScannedQuery, setDebouncedScannedQuery] = useState("");
+  const [scannedBand, setScannedBand] = useState<"all" | "fresher_entry" | "intern" | "mid" | "senior">("fresher_entry");
+  const [scannedArchetype, setScannedArchetype] = useState("all");
+  const [scannedCompany, setScannedCompany] = useState("all");
+  const [scannedSort, setScannedSort] = useState<"best_fit" | "recent">("best_fit");
+  const [scannedEligibleOnly, setScannedEligibleOnly] = useState(false);
+  const [scannedRemoteOnly, setScannedRemoteOnly] = useState(false);
+  const [scannedFresh7d, setScannedFresh7d] = useState(false);
+  const [scannedViewMode, setScannedViewMode] = useState<"list" | "cards">("list");
+  const [scannedPage, setScannedPage] = useState(1);
+  const [previewJobId, setPreviewJobId] = useState<string | null>(null);
+  const [matchingScannedJobId, setMatchingScannedJobId] = useState<string | null>(null);
+
+  useEffect(() => {
+    const t = setTimeout(() => {
+      setDebouncedScannedQuery(scannedQuery);
+      setScannedPage(1);
+    }, 260);
+    return () => clearTimeout(t);
+  }, [scannedQuery]);
   const [postingCheckPreview, setPostingCheckPreview] = useState<{
     verdict: string;
     live: string;
@@ -104,12 +184,18 @@ export default function CareerOpsPage() {
     api?: string;
   } | null>(null);
   const [boardJobs, setBoardJobs] = useState<Array<{
+    id?: string;
+    scannedJobId?: string;
     title: string;
     url: string;
     company: string;
     location: string;
     department?: string;
     description?: string;
+    yearsDisplay?: string | null;
+    mustHaveSkills?: string[];
+    fromCache?: boolean;
+    preMatch?: InstantPreMatchInfo;
   }>>([]);
   const [pipelineJob, setPipelineJob] = useState<{
     jobId: string;
@@ -147,6 +233,99 @@ export default function CareerOpsPage() {
   }>({
     queryKey: ["/api/career-ops/upskill"],
     enabled: activeSection === "upskill",
+  });
+
+  const { data: scannedJobsData, isLoading: loadingScannedJobs, refetch: refetchScannedJobs } = useQuery<{
+    items: ScannedJobFeedItem[];
+    total: number;
+    page: number;
+    limit: number;
+    totalPages: number;
+    hasResume: boolean;
+    studentSkillsCount: number;
+    stats: {
+      totalActive: number;
+      totalExpired: number;
+      totalArchived?: number;
+      totalHydrated: number;
+      pinnedCount?: number;
+      remoteCount?: number;
+      lastScannedAt: string | null;
+      byBand?: {
+        all: number;
+        fresher_entry: number;
+        intern: number;
+        mid: number;
+        senior: number;
+      };
+      topCompanies?: Array<{ company: string; count: number }>;
+      archetypes?: Array<{ archetype: string; count: number }>;
+    };
+  }>({
+    queryKey: [
+      "/api/career-ops/scanned-jobs",
+      debouncedScannedQuery,
+      scannedBand,
+      scannedArchetype,
+      scannedCompany,
+      scannedSort,
+      scannedEligibleOnly,
+      scannedRemoteOnly,
+      scannedFresh7d,
+      scannedPage,
+    ],
+    queryFn: async () => {
+      const qs = new URLSearchParams({
+        q: debouncedScannedQuery,
+        experienceBand: scannedBand,
+        archetype: scannedArchetype,
+        company: scannedCompany,
+        sort: scannedSort,
+        eligibleOnly: String(scannedEligibleOnly),
+        remoteOnly: String(scannedRemoteOnly),
+        ...(scannedFresh7d ? { freshDays: "7" } : {}),
+        page: String(scannedPage),
+        limit: "12",
+      });
+      const res = await apiRequest("GET", `/api/career-ops/scanned-jobs?${qs.toString()}`);
+      return res.json();
+    },
+  });
+
+  const { data: previewJobData, isLoading: loadingPreviewJob } = useQuery<{
+    id: string;
+    title: string;
+    company: string;
+    ats: string;
+    location: string | null;
+    department: string | null;
+    canonicalUrl: string;
+    experienceBand: string;
+    yearsDisplay: string | null;
+    isRemote: boolean;
+    isPinned: boolean;
+    archetype: string | null;
+    mustHaveSkills: string[];
+    niceToHaveSkills: string[];
+    cleanJdText: string;
+    clarityScore: number;
+    softVerbHeavy: boolean;
+    roleClarity: {
+      counts: { present: number; partial: number; missing: number };
+      points: Array<{ id: string; label: string; status: string; evidence: string[] }>;
+      softVerbs: { count: number; heavy: boolean };
+      askBeforeYouCommit: boolean;
+      questions: Array<{ id: string; status: string; question: string }>;
+    };
+    preMatch: InstantPreMatchInfo;
+    studentApplication: ScannedJobFeedItem["studentApplication"];
+  }>({
+    queryKey: ["/api/career-ops/scanned-jobs", previewJobId, "detail"],
+    queryFn: async () => {
+      const res = await apiRequest("GET", `/api/career-ops/scanned-jobs/${encodeURIComponent(previewJobId!)}`);
+      return res.json();
+    },
+    enabled: Boolean(previewJobId),
   });
 
   const { data: boardsData, isLoading: loadingBoards } = useQuery<{
@@ -233,22 +412,100 @@ export default function CareerOpsPage() {
   });
 
   const fetchBoardJobsMutation = useMutation({
-    mutationFn: async (board: { ats: string; board: string; name: string; careers_url: string; api?: string }) => {
-      setSelectedBoard(board);
+    mutationFn: async (params: {
+      board: { ats: string; board: string; name: string; careers_url: string; api?: string };
+      refresh?: boolean;
+    }) => {
+      setSelectedBoard(params.board);
       const res = await apiRequest("POST", "/api/career-ops/boards/fetch-jobs", {
-        careersUrl: board.careers_url,
-        name: board.name,
-        ats: board.ats,
-        api: board.api,
+        careersUrl: params.board.careers_url,
+        name: params.board.name,
+        ats: params.board.ats,
+        api: params.board.api,
+        refresh: Boolean(params.refresh),
       });
       return res.json() as Promise<{ jobs: typeof boardJobs }>;
     },
     onSuccess: (data) => {
       setBoardJobs(Array.isArray(data?.jobs) ? data.jobs : []);
+      queryClient.invalidateQueries({ queryKey: ["/api/career-ops/scanned-jobs"] });
     },
     onError: (err: Error) => {
       setBoardJobs([]);
       toast({ title: "Board Fetch Unavailable", description: err.message, variant: "destructive" });
+    },
+  });
+
+  const matchScannedJobMutation = useMutation({
+    mutationFn: async (payload: {
+      jobId: string;
+      autoTailor: boolean;
+      maxPages?: 1 | 2;
+      forceRefresh?: boolean;
+    }) => {
+      setMatchingScannedJobId(payload.jobId);
+      const res = await apiRequest("POST", `/api/career-ops/scanned-jobs/${encodeURIComponent(payload.jobId)}/match`, {
+        autoTailor: payload.autoTailor,
+        maxPages: payload.maxPages ?? maxPages,
+        forceRefresh: Boolean(payload.forceRefresh),
+      });
+      return res.json() as Promise<{
+        jobId: string;
+        stage: string;
+        pct: number;
+        message: string;
+        cacheHit?: boolean;
+        applicationId?: string;
+        application?: CareerApplication;
+      }>;
+    },
+    onSuccess: (data) => {
+      if (data.cacheHit && data.application) {
+        setMatchingScannedJobId(null);
+        queryClient.invalidateQueries({ queryKey: ["/api/career-ops/applications"] });
+        queryClient.invalidateQueries({ queryKey: ["/api/career-ops/scanned-jobs"] });
+        setSelectedId(data.application.id);
+        setActiveTab("overview");
+        setActiveSection("studio");
+        toast({
+          title: `Instant Cache Hit (${data.application.decision.toUpperCase()})`,
+          description: `Loaded verified match for ${data.application.company} in 0s with zero redundant LLM tokens.`,
+        });
+        return;
+      }
+      setPipelineJob({
+        jobId: data.jobId,
+        stage: data.stage,
+        pct: data.pct ?? 10,
+        message: data.message || "Matching against cached JD...",
+      });
+    },
+    onError: (err: Error) => {
+      setMatchingScannedJobId(null);
+      queryClient.invalidateQueries({ queryKey: ["/api/career-ops/scanned-jobs"] });
+      toast({ title: "Job Match Failed", description: err.message, variant: "destructive" });
+    },
+  });
+
+  const adminScanNowMutation = useMutation({
+    mutationFn: async () => {
+      const res = await apiRequest("POST", "/api/career-ops/admin/scan-now", {
+        maxBoards: 30,
+        ignoreBackoff: true,
+        wait: true,
+      });
+      return res.json();
+    },
+    onSuccess: (data) => {
+      queryClient.invalidateQueries({ queryKey: ["/api/career-ops/scanned-jobs"] });
+      const count = data?.summary?.jobsUpserted ?? 0;
+      toast({
+        title: "Job Cache Synced",
+        description: `Pre-hydrated ${count} active engineering & campus roles into PostgreSQL cache.`,
+      });
+    },
+    onError: (err: Error) => {
+      toast({ title: "Scan Sync Failed", description: err.message, variant: "destructive" });
     },
   });
 
@@ -289,8 +546,10 @@ export default function CareerOpsPage() {
           message: data.message || "",
         });
         if (data.stage === "completed") {
+          setMatchingScannedJobId(null);
           queryClient.invalidateQueries({ queryKey: ["/api/career-ops/applications"] });
           queryClient.invalidateQueries({ queryKey: ["/api/career-ops/upskill"] });
+          queryClient.invalidateQueries({ queryKey: ["/api/career-ops/scanned-jobs"] });
           if (data.application?.id) setSelectedId(data.application.id);
           setSourceUrl("");
           setCompany("");
@@ -298,6 +557,7 @@ export default function CareerOpsPage() {
           setDescription("");
           setPostingCheckPreview(null);
           setActiveTab("overview");
+          setActiveSection("studio");
           const app = data.application as CareerApplication | undefined;
           toast({
             title: app ? `Verdict: ${app.decision.toUpperCase()} (${(app.tailoredCareerOpsScore ?? app.careerOpsScore)?.toFixed(1) || "—"}/5)` : "Pipeline Complete",
@@ -307,6 +567,7 @@ export default function CareerOpsPage() {
           });
           setTimeout(() => !cancelled && setPipelineJob(null), 1500);
         } else if (data.stage === "error") {
+          setMatchingScannedJobId(null);
           toast({ title: "Career-Ops Evaluation Error", description: data.error || "Pipeline failed.", variant: "destructive" });
           setTimeout(() => !cancelled && setPipelineJob(null), 2000);
         }
@@ -315,7 +576,10 @@ export default function CareerOpsPage() {
       }
     };
 
-    const timer = setInterval(poll, 1200);
+    const timer = setInterval(() => {
+      if (typeof document !== "undefined" && document.hidden) return;
+      void poll();
+    }, 3000);
     return () => {
       cancelled = true;
       clearInterval(timer);
@@ -452,9 +716,14 @@ export default function CareerOpsPage() {
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5">
-          <div className="inline-flex items-center gap-1 p-1 rounded-xl bg-muted/60 border border-border/60">
+          <div className="inline-flex flex-wrap items-center gap-1 p-1 rounded-xl bg-muted/60 border border-border/60">
             {(
               [
+                {
+                  id: "jobs",
+                  label: `Campus Jobs${typeof scannedJobsData?.total === "number" ? ` (${scannedJobsData.total})` : ""}`,
+                  icon: Zap,
+                },
                 { id: "studio", label: "CV Studio", icon: Target },
                 { id: "boards", label: `ATS Boards (${engineInfo?.employerBoardCount ? engineInfo.employerBoardCount.toLocaleString() : "50k+"})`, icon: Building2 },
                 { id: "upskill", label: "Upskill Map", icon: GraduationCap },
@@ -503,6 +772,759 @@ export default function CareerOpsPage() {
           <Link href="/resume">
             <Button className="rounded-xl font-bold text-xs">Go to Resume Upload</Button>
           </Link>
+        </Card>
+      )}
+
+      {isPipelineActive && pipelineJob && activeSection !== "studio" && (
+        <Card className="rounded-2xl border-primary/40 bg-primary/5 p-4 space-y-2">
+          <div className="flex items-center justify-between text-xs font-mono">
+            <span className="font-bold flex items-center gap-2 text-foreground">
+              <Loader2 className="w-4 h-4 animate-spin text-primary" />
+              {pipelineJob.message}
+            </span>
+            <span className="tabular-nums text-primary font-black">{pipelineJob.pct}%</span>
+          </div>
+          <div className="h-1.5 w-full bg-muted rounded-full overflow-hidden">
+            <div
+              className="h-full bg-primary transition-all duration-300"
+              style={{ width: `${Math.max(8, Math.min(100, pipelineJob.pct))}%` }}
+            />
+          </div>
+        </Card>
+      )}
+
+      {activeSection === "jobs" && (
+        <Card className="rounded-[2rem] glass-card p-6 md:p-8 space-y-5">
+          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+            <div>
+              <div className="flex items-center gap-2.5 flex-wrap">
+                <h2 className="text-xl font-black flex items-center gap-2">
+                  <Zap className="w-5 h-5 text-primary" />
+                  Pre-Scanned Campus &amp; Engineering Jobs
+                </h2>
+                <Badge variant="outline" className="text-[11px] font-bold border-sky-500/40 text-sky-500 bg-sky-500/10">
+                  India Only
+                </Badge>
+                <Badge variant="secondary" className="text-[11px] font-bold tabular-nums">
+                  {scannedJobsData?.total ?? 0} Matching
+                  {scannedJobsData?.stats?.totalActive && scannedJobsData.total !== scannedJobsData.stats.totalActive
+                    ? ` of ${scannedJobsData.stats.totalActive} Cached`
+                    : " Live Roles"}
+                </Badge>
+                {scannedJobsData?.hasResume && (
+                  <Badge variant="outline" className="text-[11px] font-bold border-emerald-500/40 text-emerald-500 bg-emerald-500/10">
+                    Instant Pre-Match ({scannedJobsData.studentSkillsCount} Skills)
+                  </Badge>
+                )}
+              </div>
+              <p className="text-xs text-muted-foreground mt-1">
+                Filtered to India onsite, hybrid &amp; Remote-India roles · Defaulted to Intern &amp; Entry (0–2 yrs) with clean 12-per-page pagination. Click any title to preview the sanitized JD or launch an instant jobId match &amp; 1-page CV.
+              </p>
+            </div>
+
+            <div className="flex items-center gap-2 flex-wrap">
+              <div className="inline-flex items-center p-0.5 rounded-xl bg-muted/50 border border-border/60">
+                <button
+                  type="button"
+                  onClick={() => setScannedViewMode("list")}
+                  title="Compact List View"
+                  className={cn(
+                    "px-2.5 py-1.5 rounded-lg text-xs font-bold flex items-center gap-1 transition-colors",
+                    scannedViewMode === "list" ? "bg-background text-foreground shadow-sm" : "text-muted-foreground hover:text-foreground"
+                  )}
+                >
+                  <LayoutList className="w-3.5 h-3.5" />
+                  List
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setScannedViewMode("cards")}
+                  title="Card Grid View"
+                  className={cn(
+                    "px-2.5 py-1.5 rounded-lg text-xs font-bold flex items-center gap-1 transition-colors",
+                    scannedViewMode === "cards" ? "bg-background text-foreground shadow-sm" : "text-muted-foreground hover:text-foreground"
+                  )}
+                >
+                  <LayoutGrid className="w-3.5 h-3.5" />
+                  Cards
+                </button>
+              </div>
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => refetchScannedJobs()}
+                className="rounded-xl text-xs font-bold gap-1.5"
+              >
+                <RefreshCw className={cn("w-3.5 h-3.5", loadingScannedJobs && "animate-spin")} />
+                Reload
+              </Button>
+              {isAdminUser && (
+                <>
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    disabled={adminScanNowMutation.isPending}
+                    onClick={() => adminScanNowMutation.mutate()}
+                    className="rounded-xl text-xs font-bold gap-1.5"
+                  >
+                    {adminScanNowMutation.isPending ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <Sparkles className="w-3.5 h-3.5 text-primary" />
+                    )}
+                    Sync ATS
+                  </Button>
+                  <Link href="/admin/career-ops">
+                    <Button size="sm" variant="outline" className="rounded-xl text-xs font-bold gap-1">
+                      Admin Controls
+                      <ArrowUpRight className="w-3.5 h-3.5" />
+                    </Button>
+                  </Link>
+                </>
+              )}
+            </div>
+          </div>
+
+          {/* Search & Filter Toolbar */}
+          <div className="space-y-3">
+            <div className="flex flex-col lg:flex-row gap-2.5">
+              <div className="relative flex-1">
+                <Search className="w-4 h-4 text-muted-foreground absolute left-3.5 top-1/2 -translate-y-1/2" />
+                <Input
+                  value={scannedQuery}
+                  onChange={(e) => setScannedQuery(e.target.value)}
+                  placeholder="Search role, company, location, or skill (e.g. Python, React, PostgreSQL, Razorpay)..."
+                  className="pl-9 rounded-xl bg-muted/30"
+                />
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <Select
+                  value={scannedBand}
+                  onValueChange={(v: any) => {
+                    setScannedBand(v);
+                    setScannedPage(1);
+                  }}
+                >
+                  <SelectTrigger className="w-[205px] rounded-xl text-xs font-bold">
+                    <SelectValue placeholder="Experience Band" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="fresher_entry" className="text-xs font-semibold">
+                      Intern &amp; Entry 0–2 yrs ({scannedJobsData?.stats?.byBand?.fresher_entry ?? "—"})
+                    </SelectItem>
+                    <SelectItem value="intern" className="text-xs">
+                      Internships Only ({scannedJobsData?.stats?.byBand?.intern ?? "—"})
+                    </SelectItem>
+                    <SelectItem value="mid" className="text-xs">
+                      Mid-Level 2–4 yrs ({scannedJobsData?.stats?.byBand?.mid ?? "—"})
+                    </SelectItem>
+                    <SelectItem value="senior" className="text-xs">
+                      Senior 5+ yrs ({scannedJobsData?.stats?.byBand?.senior ?? "—"})
+                    </SelectItem>
+                    <SelectItem value="all" className="text-xs">
+                      All Levels ({scannedJobsData?.stats?.byBand?.all ?? "—"})
+                    </SelectItem>
+                  </SelectContent>
+                </Select>
+
+                <Select
+                  value={scannedArchetype}
+                  onValueChange={(v) => {
+                    setScannedArchetype(v);
+                    setScannedPage(1);
+                  }}
+                >
+                  <SelectTrigger className="w-[185px] rounded-xl text-xs font-bold">
+                    <SelectValue placeholder="All Domains" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="all" className="text-xs">All Domains</SelectItem>
+                    {(scannedJobsData?.stats?.archetypes || []).map((a) => (
+                      <SelectItem key={a.archetype} value={a.archetype} className="text-xs">
+                        {a.archetype} ({a.count})
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+
+                <Select
+                  value={scannedSort}
+                  onValueChange={(v: "best_fit" | "recent") => {
+                    setScannedSort(v);
+                    setScannedPage(1);
+                  }}
+                >
+                  <SelectTrigger className="w-[165px] rounded-xl text-xs font-bold">
+                    <SelectValue placeholder="Sort by" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="best_fit" className="text-xs font-semibold">Best Fit for Resume</SelectItem>
+                    <SelectItem value="recent" className="text-xs font-semibold">Most Recent</SelectItem>
+                  </SelectContent>
+                </Select>
+
+                <Button
+                  type="button"
+                  size="sm"
+                  variant={scannedEligibleOnly ? "default" : "outline"}
+                  onClick={() => {
+                    setScannedEligibleOnly((v) => !v);
+                    setScannedPage(1);
+                  }}
+                  className="rounded-xl text-xs font-bold"
+                >
+                  Eligible YOE
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant={scannedRemoteOnly ? "default" : "outline"}
+                  onClick={() => {
+                    setScannedRemoteOnly((v) => !v);
+                    setScannedPage(1);
+                  }}
+                  className="rounded-xl text-xs font-bold"
+                >
+                  Remote
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant={scannedFresh7d ? "default" : "outline"}
+                  onClick={() => {
+                    setScannedFresh7d((v) => !v);
+                    setScannedPage(1);
+                  }}
+                  className="rounded-xl text-xs font-bold"
+                >
+                  &lt; 7d
+                </Button>
+              </div>
+            </div>
+
+            {/* Quick Company Filter Chips */}
+            {(scannedJobsData?.stats?.topCompanies?.length ?? 0) > 0 && (
+              <div className="flex items-center gap-1.5 flex-wrap pt-0.5">
+                <span className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground mr-1">
+                  Companies:
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setScannedCompany("all");
+                    setScannedPage(1);
+                  }}
+                  className={cn(
+                    "px-2.5 py-0.5 rounded-full text-[11px] font-semibold border transition-colors",
+                    scannedCompany === "all"
+                      ? "bg-primary text-primary-foreground border-primary"
+                      : "bg-muted/40 text-muted-foreground border-border/60 hover:text-foreground",
+                  )}
+                >
+                  All
+                </button>
+                {scannedJobsData!.stats.topCompanies!.slice(0, 10).map((c) => {
+                  const active = scannedCompany.toLowerCase() === c.company.toLowerCase();
+                  return (
+                    <button
+                      key={c.company}
+                      type="button"
+                      onClick={() => {
+                        setScannedCompany(active ? "all" : c.company);
+                        setScannedPage(1);
+                      }}
+                      className={cn(
+                        "px-2.5 py-0.5 rounded-full text-[11px] font-semibold border transition-colors",
+                        active
+                          ? "bg-primary text-primary-foreground border-primary"
+                          : "bg-muted/40 text-muted-foreground border-border/60 hover:text-foreground",
+                      )}
+                    >
+                      {c.company}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+
+          {/* Job List / Cards */}
+          {loadingScannedJobs ? (
+            <div className="space-y-2.5">
+              <Skeleton className="h-16 rounded-2xl" />
+              <Skeleton className="h-16 rounded-2xl" />
+              <Skeleton className="h-16 rounded-2xl" />
+              <Skeleton className="h-16 rounded-2xl" />
+            </div>
+          ) : !scannedJobsData?.items || scannedJobsData.items.length === 0 ? (
+            <div className="py-12 text-center space-y-3">
+              <p className="text-sm font-bold text-foreground">
+                {scannedJobsData?.stats?.totalActive === 0
+                  ? "Warming up the Campus Job Cache from verified employer ATS feeds..."
+                  : "No cached jobs match your current filters."}
+              </p>
+              <p className="text-xs text-muted-foreground max-w-md mx-auto">
+                {scannedJobsData?.stats?.totalActive === 0
+                  ? "The background scanner is indexing roles right now. Click Reload in a few seconds, or browse any company in ATS Boards."
+                  : "Try resetting filters or switching to All Levels / Mid-Level."}
+              </p>
+              <div className="flex items-center justify-center gap-2 pt-1 flex-wrap">
+                {scannedBand !== "all" && (
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={() => {
+                      setScannedBand("all");
+                      setScannedCompany("all");
+                      setScannedArchetype("all");
+                      setScannedEligibleOnly(false);
+                      setScannedRemoteOnly(false);
+                      setScannedFresh7d(false);
+                      setScannedQuery("");
+                      setScannedPage(1);
+                    }}
+                    className="rounded-xl text-xs font-bold"
+                  >
+                    Show All {scannedJobsData?.stats?.totalActive ?? 0} Roles
+                  </Button>
+                )}
+                <Button variant="secondary" size="sm" onClick={() => setActiveSection("boards")} className="rounded-xl text-xs font-bold">
+                  Browse 50k+ Employer Boards
+                </Button>
+              </div>
+            </div>
+          ) : scannedViewMode === "list" ? (
+            <div className="divide-y divide-border/50 rounded-2xl border border-border/60 overflow-hidden bg-muted/15">
+              {scannedJobsData.items.map((job) => {
+                const pm = job.preMatch;
+                const app = job.studentApplication;
+                const isMatchingThis =
+                  matchingScannedJobId === job.id && (matchScannedJobMutation.isPending || isPipelineActive);
+                const fitColor =
+                  pm.preMatchScore >= 72
+                    ? "bg-emerald-500/15 text-emerald-500 border-emerald-500/40"
+                    : pm.preMatchScore >= 54
+                      ? "bg-primary/15 text-primary border-primary/35"
+                      : "bg-amber-500/15 text-amber-500 border-amber-500/35";
+                const yoeColor =
+                  pm.yoeEligibility === "eligible"
+                    ? "text-emerald-600 dark:text-emerald-400"
+                    : pm.yoeEligibility === "stretch"
+                      ? "text-amber-500"
+                      : "text-rose-500";
+
+                return (
+                  <div
+                    key={job.id}
+                    className="px-4 py-3.5 hover:bg-muted/35 transition-colors flex flex-col lg:flex-row lg:items-center justify-between gap-3"
+                  >
+                    <div className="min-w-0 flex-1 space-y-1">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        {job.isPinned && (
+                          <Badge className="text-[10px] py-0 px-1.5 bg-primary/20 text-primary border border-primary/30 gap-1">
+                            <Pin className="w-2.5 h-2.5" />
+                            Campus Pick
+                          </Badge>
+                        )}
+                        <span className="text-xs font-black uppercase tracking-wider text-primary">
+                          {job.company}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => setPreviewJobId(job.id)}
+                          className="font-bold text-sm text-foreground hover:text-primary text-left transition-colors truncate max-w-[520px]"
+                        >
+                          {job.title}
+                        </button>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-muted-foreground">
+                        {job.location && (
+                          <span className="inline-flex items-center gap-1">
+                            <MapPin className="w-3 h-3" />
+                            {job.location}
+                          </span>
+                        )}
+                        <span className={cn("font-semibold inline-flex items-center gap-1", yoeColor)}>
+                          <Clock className="w-3 h-3" />
+                          {pm.yearsLabel}
+                        </span>
+                        {typeof job.clarityScore === "number" && (
+                          <span className="text-muted-foreground/80">Clarity {job.clarityScore}/6</span>
+                        )}
+                        {pm.matchedMustHaves.slice(0, 3).map((sk) => (
+                          <span
+                            key={`lm-${sk}`}
+                            className="px-1.5 py-0 rounded text-[10px] font-semibold bg-emerald-500/10 text-emerald-600 dark:text-emerald-300"
+                          >
+                            ✓ {sk}
+                          </span>
+                        ))}
+                        {pm.missingMustHaves.slice(0, 2).map((sk) => (
+                          <span key={`lg-${sk}`} className="px-1.5 py-0 rounded text-[10px] bg-muted text-muted-foreground">
+                            {sk}
+                          </span>
+                        ))}
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2 shrink-0">
+                      <Badge variant="outline" className={cn("text-xs font-black tabular-nums px-2.5 py-0.5", fitColor)}>
+                        {pm.preMatchScore}% Fit
+                      </Badge>
+                      {app && (
+                        <Badge variant="outline" className={cn("text-[10px] font-black py-0.5 px-2", decisionStyles(app.decision))}>
+                          {Math.round(app.tailoredMatchScore ?? app.baselineMatchScore ?? pm.preMatchScore)}% · {app.decision}
+                        </Badge>
+                      )}
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        onClick={() => setPreviewJobId(job.id)}
+                        className="h-8 rounded-xl text-xs font-semibold px-2.5"
+                      >
+                        <Eye className="w-3.5 h-3.5 mr-1" />
+                        Preview
+                      </Button>
+                      {/^https?:\/\//i.test(job.canonicalUrl || "") && (
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          asChild
+                          className="h-8 rounded-xl text-xs font-bold gap-1 border-primary/35 text-primary hover:bg-primary/10"
+                        >
+                          <a href={job.canonicalUrl} target="_blank" rel="noopener noreferrer">
+                            Apply
+                            <ExternalLink className="w-3 h-3" />
+                          </a>
+                        </Button>
+                      )}
+                      {app ? (
+                        <>
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            onClick={() => {
+                              setSelectedId(app.applicationId);
+                              setActiveTab("overview");
+                              setActiveSection("studio");
+                            }}
+                            className="h-8 rounded-xl text-xs font-bold"
+                          >
+                            View Report
+                          </Button>
+                          {app.hasTailoredPdf ? (
+                            <Button size="sm" asChild className="h-8 rounded-xl text-xs font-bold gap-1">
+                              <a href={`/api/career-ops/applications/${app.applicationId}/download-cv`}>
+                                <Download className="w-3.5 h-3.5" />
+                                1-Page CV
+                              </a>
+                            </Button>
+                          ) : (
+                            <Button
+                              size="sm"
+                              disabled={!hasBaseResume || isMatchingThis || isPipelineActive}
+                              onClick={() =>
+                                matchScannedJobMutation.mutate({
+                                  jobId: job.id,
+                                  autoTailor: true,
+                                  maxPages,
+                                })
+                              }
+                              className="h-8 rounded-xl text-xs font-bold gap-1"
+                            >
+                              {isMatchingThis ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <FileText className="w-3.5 h-3.5" />}
+                              Prepare CV
+                            </Button>
+                          )}
+                        </>
+                      ) : (
+                        <>
+                          <Button
+                            size="sm"
+                            variant="secondary"
+                            disabled={!hasBaseResume || isMatchingThis || isPipelineActive}
+                            onClick={() =>
+                              matchScannedJobMutation.mutate({
+                                jobId: job.id,
+                                autoTailor: false,
+                                maxPages,
+                              })
+                            }
+                            className="h-8 rounded-xl text-xs font-bold gap-1"
+                          >
+                            {isMatchingThis ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Target className="w-3.5 h-3.5" />}
+                            Match
+                          </Button>
+                          <Button
+                            size="sm"
+                            disabled={!hasBaseResume || isMatchingThis || isPipelineActive}
+                            onClick={() =>
+                              matchScannedJobMutation.mutate({
+                                jobId: job.id,
+                                autoTailor: true,
+                                maxPages,
+                              })
+                            }
+                            className="h-8 rounded-xl text-xs font-bold gap-1"
+                          >
+                            {isMatchingThis ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Sparkles className="w-3.5 h-3.5" />}
+                            Match &amp; CV
+                          </Button>
+                        </>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          ) : (
+            <div className="grid md:grid-cols-2 gap-4">
+              {scannedJobsData.items.map((job) => {
+                const pm = job.preMatch;
+                const app = job.studentApplication;
+                const isMatchingThis =
+                  matchingScannedJobId === job.id && (matchScannedJobMutation.isPending || isPipelineActive);
+                const fitColor =
+                  pm.preMatchScore >= 72
+                    ? "bg-emerald-500/15 text-emerald-500 border-emerald-500/40"
+                    : pm.preMatchScore >= 54
+                      ? "bg-primary/15 text-primary border-primary/35"
+                      : "bg-amber-500/15 text-amber-500 border-amber-500/35";
+                const yoeColor =
+                  pm.yoeEligibility === "eligible"
+                    ? "border-emerald-500/30 text-emerald-600 dark:text-emerald-400 bg-emerald-500/5"
+                    : pm.yoeEligibility === "stretch"
+                      ? "border-amber-500/30 text-amber-500 bg-amber-500/5"
+                      : "border-rose-500/30 text-rose-500 bg-rose-500/5";
+
+                return (
+                  <div
+                    key={job.id}
+                    className="p-5 rounded-2xl bg-muted/25 border border-border/60 hover:border-primary/35 transition-all flex flex-col justify-between gap-4"
+                  >
+                    <div className="space-y-2.5">
+                      <div className="flex items-start justify-between gap-3">
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-2 flex-wrap">
+                            {job.isPinned && (
+                              <Badge className="text-[10px] py-0 px-1.5 bg-primary/20 text-primary border border-primary/30 gap-1">
+                                <Pin className="w-2.5 h-2.5" />
+                                Campus Pick
+                              </Badge>
+                            )}
+                            <span className="text-xs font-black uppercase tracking-wider text-primary">
+                              {job.company}
+                            </span>
+                            <Badge variant="outline" className="text-[10px] uppercase py-0 px-1.5 font-mono">
+                              {job.ats}
+                            </Badge>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => setPreviewJobId(job.id)}
+                            className="font-bold text-base text-foreground hover:text-primary leading-snug mt-0.5 line-clamp-2 text-left"
+                          >
+                            {job.title}
+                          </button>
+                        </div>
+
+                        <Badge variant="outline" className={cn("shrink-0 text-xs font-black tabular-nums px-2.5 py-1", fitColor)}>
+                          {pm.preMatchScore}% Pre-Fit
+                        </Badge>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-2 text-[11px] text-muted-foreground">
+                        {job.location && (
+                          <span className="inline-flex items-center gap-1">
+                            <MapPin className="w-3 h-3" />
+                            {job.location}
+                          </span>
+                        )}
+                        <Badge variant="outline" className={cn("text-[10px] font-bold py-0 px-2", yoeColor)}>
+                          <Clock className="w-2.5 h-2.5 mr-1 inline" />
+                          {pm.yearsLabel}
+                        </Badge>
+                        {typeof job.clarityScore === "number" && (
+                          <Badge variant="secondary" className="text-[10px] py-0 px-1.5">
+                            Clarity {job.clarityScore}/6
+                          </Badge>
+                        )}
+                        {app && (
+                          <Badge variant="outline" className={cn("text-[10px] font-black py-0 px-2", decisionStyles(app.decision))}>
+                            Cached: {Math.round(app.tailoredMatchScore ?? app.baselineMatchScore ?? pm.preMatchScore)}% · {app.decision}
+                          </Badge>
+                        )}
+                      </div>
+
+                      {(pm.matchedMustHaves.length > 0 || pm.missingMustHaves.length > 0) && (
+                        <div className="flex flex-wrap gap-1 pt-0.5">
+                          {pm.matchedMustHaves.slice(0, 5).map((sk) => (
+                            <span
+                              key={`m-${sk}`}
+                              className="px-2 py-0.5 rounded-md text-[10px] font-semibold bg-emerald-500/10 text-emerald-600 dark:text-emerald-300 border border-emerald-500/25"
+                            >
+                              ✓ {sk}
+                            </span>
+                          ))}
+                          {pm.missingMustHaves.slice(0, 3).map((sk) => (
+                            <span
+                              key={`g-${sk}`}
+                              className="px-2 py-0.5 rounded-md text-[10px] font-medium bg-muted/60 text-muted-foreground border border-border/60"
+                            >
+                              {sk}
+                            </span>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-border/40">
+                      <div className="flex items-center gap-3">
+                        <button
+                          type="button"
+                          onClick={() => setPreviewJobId(job.id)}
+                          className="text-[11px] font-semibold text-muted-foreground hover:text-primary inline-flex items-center gap-1"
+                        >
+                          <Eye className="w-3 h-3" />
+                          Preview JD
+                        </button>
+                        {/^https?:\/\//i.test(job.canonicalUrl || "") && (
+                          <a
+                            href={job.canonicalUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="text-[11px] font-bold text-primary hover:underline inline-flex items-center gap-1"
+                          >
+                            Apply Link
+                            <ExternalLink className="w-3 h-3" />
+                          </a>
+                        )}
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {app ? (
+                          <>
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              onClick={() => {
+                                setSelectedId(app.applicationId);
+                                setActiveTab("overview");
+                                setActiveSection("studio");
+                              }}
+                              className="h-8 rounded-xl text-xs font-bold gap-1"
+                            >
+                              <Eye className="w-3.5 h-3.5" />
+                              View Match
+                            </Button>
+                            {app.hasTailoredPdf ? (
+                              <Button size="sm" asChild className="h-8 rounded-xl text-xs font-bold gap-1">
+                                <a href={`/api/career-ops/applications/${app.applicationId}/download-cv`}>
+                                  <Download className="w-3.5 h-3.5" />
+                                  1-Page CV
+                                </a>
+                              </Button>
+                            ) : (
+                              <Button
+                                size="sm"
+                                disabled={!hasBaseResume || isMatchingThis || isPipelineActive}
+                                onClick={() =>
+                                  matchScannedJobMutation.mutate({
+                                    jobId: job.id,
+                                    autoTailor: true,
+                                    maxPages,
+                                  })
+                                }
+                                className="h-8 rounded-xl text-xs font-bold gap-1"
+                              >
+                                {isMatchingThis ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <FileText className="w-3.5 h-3.5" />}
+                                Prepare CV
+                              </Button>
+                            )}
+                          </>
+                        ) : (
+                          <>
+                            <Button
+                              size="sm"
+                              variant="secondary"
+                              disabled={!hasBaseResume || isMatchingThis || isPipelineActive}
+                              onClick={() =>
+                                matchScannedJobMutation.mutate({
+                                  jobId: job.id,
+                                  autoTailor: false,
+                                  maxPages,
+                                })
+                              }
+                              className="h-8 rounded-xl text-xs font-bold gap-1"
+                            >
+                              {isMatchingThis ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Target className="w-3.5 h-3.5" />}
+                              Match Score
+                            </Button>
+                            <Button
+                              size="sm"
+                              disabled={!hasBaseResume || isMatchingThis || isPipelineActive}
+                              onClick={() =>
+                                matchScannedJobMutation.mutate({
+                                  jobId: job.id,
+                                  autoTailor: true,
+                                  maxPages,
+                                })
+                              }
+                              className="h-8 rounded-xl text-xs font-bold gap-1"
+                            >
+                              {isMatchingThis ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Sparkles className="w-3.5 h-3.5" />}
+                              Match &amp; 1-Page CV
+                            </Button>
+                          </>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+
+          {/* Clean Pagination Bar */}
+          {scannedJobsData && scannedJobsData.total > 0 && (
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-2 border-t border-border/40 text-xs">
+              <span className="text-muted-foreground tabular-nums">
+                Showing{" "}
+                <strong className="text-foreground">
+                  {(scannedJobsData.page - 1) * scannedJobsData.limit + 1}–
+                  {Math.min(scannedJobsData.page * scannedJobsData.limit, scannedJobsData.total)}
+                </strong>{" "}
+                of <strong className="text-foreground">{scannedJobsData.total}</strong> matching roles
+              </span>
+              <div className="flex items-center gap-2">
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={scannedJobsData.page <= 1}
+                  onClick={() => setScannedPage((p) => Math.max(1, p - 1))}
+                  className="h-8 rounded-xl text-xs font-bold gap-1"
+                >
+                  <ChevronLeft className="w-3.5 h-3.5" />
+                  Prev
+                </Button>
+                <span className="px-2 font-mono text-xs tabular-nums">
+                  Page {scannedJobsData.page} / {scannedJobsData.totalPages}
+                </span>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={scannedJobsData.page >= scannedJobsData.totalPages}
+                  onClick={() => setScannedPage((p) => Math.min(scannedJobsData.totalPages, p + 1))}
+                  className="h-8 rounded-xl text-xs font-bold gap-1"
+                >
+                  Next
+                  <ChevronRight className="w-3.5 h-3.5" />
+                </Button>
+              </div>
+            </div>
+          )}
         </Card>
       )}
 
@@ -660,7 +1682,7 @@ export default function CareerOpsPage() {
                       size="sm"
                       variant="secondary"
                       disabled={fetchBoardJobsMutation.isPending && selectedBoard?.board === b.board}
-                      onClick={() => fetchBoardJobsMutation.mutate(b)}
+                      onClick={() => fetchBoardJobsMutation.mutate({ board: b })}
                       className="rounded-xl text-xs font-bold shrink-0"
                     >
                       {fetchBoardJobsMutation.isPending && selectedBoard?.board === b.board ? (
@@ -686,12 +1708,24 @@ export default function CareerOpsPage() {
                 </p>
               </div>
               {selectedBoard && (
-                <Button variant="outline" size="sm" asChild className="rounded-xl text-xs font-bold gap-1">
-                  <a href={selectedBoard.careers_url} target="_blank" rel="noreferrer">
-                    <ExternalLink className="w-3.5 h-3.5" />
-                    Board
-                  </a>
-                </Button>
+                <div className="flex items-center gap-1.5">
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    disabled={fetchBoardJobsMutation.isPending}
+                    onClick={() => fetchBoardJobsMutation.mutate({ board: selectedBoard, refresh: true })}
+                    className="rounded-xl text-xs font-bold gap-1"
+                  >
+                    <RefreshCw className={cn("w-3.5 h-3.5", fetchBoardJobsMutation.isPending && "animate-spin")} />
+                    Refresh
+                  </Button>
+                  <Button variant="outline" size="sm" asChild className="rounded-xl text-xs font-bold gap-1">
+                    <a href={selectedBoard.careers_url} target="_blank" rel="noreferrer">
+                      <ExternalLink className="w-3.5 h-3.5" />
+                      Board
+                    </a>
+                  </Button>
+                </div>
               )}
             </div>
 
@@ -711,32 +1745,90 @@ export default function CareerOpsPage() {
               <div className="space-y-2.5 max-h-[540px] overflow-y-auto pr-1">
                 {boardJobs.map((job, idx) => (
                   <div key={`${job.url}-${idx}`} className="p-4 rounded-2xl bg-muted/25 border border-border/50 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                    <div className="min-w-0 space-y-0.5">
-                      <p className="font-bold text-sm truncate">{job.title}</p>
+                    <div className="min-w-0 space-y-1">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <p className="font-bold text-sm truncate">{job.title}</p>
+                        {job.preMatch && (
+                          <Badge variant="outline" className="text-[10px] font-black border-primary/35 text-primary py-0 px-1.5">
+                            {job.preMatch.preMatchScore}% Pre-Fit
+                          </Badge>
+                        )}
+                        {job.preMatch?.yearsLabel && (
+                          <Badge variant="secondary" className="text-[10px] py-0 px-1.5">
+                            {job.preMatch.yearsLabel}
+                          </Badge>
+                        )}
+                      </div>
                       <p className="text-[11px] text-muted-foreground truncate">
                         {[job.location, job.department].filter(Boolean).join(" · ") || job.company}
                       </p>
                     </div>
-                    <Button
-                      size="sm"
-                      className="rounded-xl text-xs font-bold shrink-0 gap-1.5"
-                      onClick={() => {
-                        setSourceUrl(job.url);
-                        setCompany(job.company);
-                        setTitle(job.title);
-                        if (job.description && job.description.length > 80) {
-                          setDescription(job.description);
-                        } else {
-                          setDescription("");
-                          fetchUrlMutation.mutate(job.url);
-                        }
-                        setActiveSection("studio");
-                        toast({ title: "Role Loaded", description: `${job.title} at ${job.company} loaded into CV Studio.` });
-                      }}
-                    >
-                      <Target className="w-3.5 h-3.5" />
-                      Evaluate Role
-                    </Button>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      {job.scannedJobId ? (
+                        <>
+                          <Button
+                            size="sm"
+                            variant="secondary"
+                            disabled={!hasBaseResume || isPipelineActive || matchScannedJobMutation.isPending}
+                            className="rounded-xl text-xs font-bold gap-1"
+                            onClick={() =>
+                              matchScannedJobMutation.mutate({
+                                jobId: job.scannedJobId!,
+                                autoTailor: false,
+                                maxPages,
+                              })
+                            }
+                          >
+                            <Target className="w-3.5 h-3.5" />
+                            Score
+                          </Button>
+                          <Button
+                            size="sm"
+                            disabled={!hasBaseResume || isPipelineActive || matchScannedJobMutation.isPending}
+                            className="rounded-xl text-xs font-bold gap-1"
+                            onClick={() =>
+                              matchScannedJobMutation.mutate({
+                                jobId: job.scannedJobId!,
+                                autoTailor: true,
+                                maxPages,
+                              })
+                            }
+                          >
+                            <Sparkles className="w-3.5 h-3.5" />
+                            Match &amp; CV
+                          </Button>
+                        </>
+                      ) : (
+                        <Button
+                          size="sm"
+                          className="rounded-xl text-xs font-bold shrink-0 gap-1.5"
+                          onClick={() => {
+                            setSourceUrl(job.url);
+                            setCompany(job.company);
+                            setTitle(job.title);
+                            if (job.description && job.description.length > 80) {
+                              setDescription(job.description);
+                            } else {
+                              setDescription("");
+                              fetchUrlMutation.mutate(job.url);
+                            }
+                            setActiveSection("studio");
+                            toast({ title: "Role Loaded", description: `${job.title} at ${job.company} loaded into CV Studio.` });
+                          }}
+                        >
+                          <Target className="w-3.5 h-3.5" />
+                          Evaluate Role
+                        </Button>
+                      )}
+                      {/^https?:\/\//i.test(job.url || "") && (
+                        <Button size="sm" variant="outline" asChild className="rounded-xl text-xs font-bold gap-1">
+                          <a href={job.url} target="_blank" rel="noopener noreferrer">
+                            Apply
+                            <ExternalLink className="w-3 h-3" />
+                          </a>
+                        </Button>
+                      )}
+                    </div>
                   </div>
                 ))}
               </div>
@@ -980,9 +2072,24 @@ export default function CareerOpsPage() {
                             </span>
                           )}
                         </div>
-                        <Badge variant="secondary" className="text-[10px] px-2 py-0">
-                          {app.status}
-                        </Badge>
+                        <div className="flex items-center gap-1.5">
+                          {app.sourceUrl && /^https?:\/\//i.test(app.sourceUrl) && (
+                            <a
+                              href={app.sourceUrl}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              onClick={(e) => e.stopPropagation()}
+                              title="Open Application Link"
+                              className="inline-flex items-center gap-0.5 text-[10px] font-bold text-primary hover:underline px-1.5 py-0.5 rounded bg-primary/10"
+                            >
+                              Apply
+                              <ExternalLink className="w-2.5 h-2.5" />
+                            </a>
+                          )}
+                          <Badge variant="secondary" className="text-[10px] px-2 py-0">
+                            {app.status}
+                          </Badge>
+                        </div>
                       </div>
                     </div>
                   );
@@ -1046,15 +2153,16 @@ export default function CareerOpsPage() {
                           {activePostingCheck ? `Live: ${activePostingCheck.live}` : "Check Live & ATS"}
                         </Button>
                       )}
-                      {activePostingCheck?.employerUrl && (
-                        <a
-                          href={activePostingCheck.employerUrl}
-                          target="_blank"
-                          rel="noreferrer"
-                          className="inline-flex items-center gap-1 text-[10px] font-bold text-primary hover:underline"
-                        >
-                          Direct ATS <ExternalLink className="w-3 h-3" />
-                        </a>
+                      {(activePostingCheck?.employerUrl || (activeApp.sourceUrl && /^https?:\/\//i.test(activeApp.sourceUrl))) && (
+                        <Button size="sm" variant="default" asChild className="h-6 px-2.5 rounded-full text-[10px] font-bold gap-1">
+                          <a
+                            href={activePostingCheck?.employerUrl || activeApp.sourceUrl!}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                          >
+                            Apply Now <ExternalLink className="w-3 h-3" />
+                          </a>
+                        </Button>
                       )}
                     </div>
                     <h2 className="text-2xl font-black tracking-tight pt-1">{activeApp.jobTitle}</h2>
@@ -1341,6 +2449,17 @@ export default function CareerOpsPage() {
                                 ATS Parseability: Grade {activeAtsAudit.grade} ({activeAtsAudit.score}/100)
                               </Badge>
                             )}
+                            {(activeFactGate?.titleCheck || activeReportMeta?.titleCheck) && (
+                              <Badge
+                                variant="outline"
+                                className="text-[10px] font-bold gap-1 border-emerald-500/30 text-emerald-600 dark:text-emerald-400"
+                              >
+                                <ShieldCheck className="w-3 h-3" />
+                                {(activeFactGate?.titleCheck?.autoRestoredCount ?? activeReportMeta?.titleCheck?.autoRestoredCount ?? 0) > 0
+                                  ? `Title Guard: Auto-restored ${activeFactGate?.titleCheck?.autoRestoredCount ?? activeReportMeta?.titleCheck?.autoRestoredCount} canonical role title(s)`
+                                  : "Title Guard: Canonical CV Titles Verified"}
+                              </Badge>
+                            )}
                           </div>
                         </div>
                       )}
@@ -1399,6 +2518,71 @@ export default function CareerOpsPage() {
                         </ul>
                       </div>
                     )}
+
+                    {/* 6-Point Role Clarity & Recruiter Questions (role-clarity.mjs) */}
+                    {activeReportMeta?.roleClarity?.points && (
+                      <div className="p-4 rounded-2xl bg-muted/25 border border-border/50 space-y-3">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <h4 className="text-[11px] font-bold uppercase tracking-widest text-foreground flex items-center gap-1.5">
+                            <ShieldCheck className="w-3.5 h-3.5 text-primary" />
+                            6-Point JD Clarity Check ({activeReportMeta.roleClarity.counts?.present ?? 0}/6 Explicit)
+                          </h4>
+                          <div className="flex items-center gap-1.5">
+                            {activeReportMeta.roleClarity.softVerbs?.heavy && (
+                              <Badge variant="outline" className="text-[10px] border-amber-500/35 text-amber-500">
+                                Soft-Verb Heavy ({activeReportMeta.roleClarity.softVerbs.count} hedged duties)
+                              </Badge>
+                            )}
+                            {activeReportMeta.roleClarity.askBeforeYouCommit &&
+                              Array.isArray(activeReportMeta.roleClarity.questions) &&
+                              activeReportMeta.roleClarity.questions.length > 0 && (
+                                <Button
+                                  type="button"
+                                  size="sm"
+                                  variant="outline"
+                                  className="h-6 px-2 text-[10px] font-bold rounded-lg gap-1"
+                                  onClick={() => {
+                                    const qs = activeReportMeta.roleClarity.questions
+                                      .map((q: any, i: number) => `${i + 1}. ${q.question}`)
+                                      .join("\n");
+                                    navigator.clipboard.writeText(qs);
+                                    toast({
+                                      title: "Recruiter Questions Copied",
+                                      description: "Copied clarification questions for unstated JD points.",
+                                    });
+                                  }}
+                                >
+                                  <Copy className="w-2.5 h-2.5" />
+                                  Copy Recruiter Questions
+                                </Button>
+                              )}
+                          </div>
+                        </div>
+
+                        <div className="grid sm:grid-cols-3 gap-2">
+                          {activeReportMeta.roleClarity.points.map((pt: any) => (
+                            <div
+                              key={pt.id}
+                              className="px-2.5 py-1.5 rounded-xl bg-background/60 border border-border/50 flex items-center justify-between gap-2 text-[11px]"
+                            >
+                              <span className="truncate font-medium text-muted-foreground">{pt.label}</span>
+                              <span
+                                className={cn(
+                                  "text-[10px] font-bold uppercase shrink-0",
+                                  pt.status === "present"
+                                    ? "text-emerald-500"
+                                    : pt.status === "partial"
+                                      ? "text-amber-500"
+                                      : "text-rose-400",
+                                )}
+                              >
+                                {pt.status}
+                              </span>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
                   </>
                 )}
 
@@ -1446,6 +2630,168 @@ export default function CareerOpsPage() {
         </div>
       </div>
       )}
+
+      {/* Lazy JD Preview & Role Clarity Dialog */}
+      <Dialog open={!!previewJobId} onOpenChange={(open) => !open && setPreviewJobId(null)}>
+        <DialogContent className="max-w-3xl max-h-[88vh] overflow-hidden rounded-[2rem] p-0 flex flex-col">
+          <DialogHeader className="p-6 pb-4 border-b border-border shrink-0">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <DialogTitle className="text-lg font-black leading-snug">
+                  {previewJobData ? `${previewJobData.title}` : "Loading Job Specification..."}
+                </DialogTitle>
+                <DialogDescription className="text-xs mt-1">
+                  {previewJobData
+                    ? `${previewJobData.company} · ${previewJobData.location || "Flexible"} · ${previewJobData.preMatch.yearsLabel}`
+                    : "Fetching sanitized JD and 6-point clarity breakdown from shared cache."}
+                </DialogDescription>
+              </div>
+              {previewJobData && (
+                <Badge variant="outline" className="shrink-0 text-xs font-black border-primary/40 text-primary">
+                  {previewJobData.preMatch.preMatchScore}% Pre-Fit
+                </Badge>
+              )}
+            </div>
+          </DialogHeader>
+
+          <div className="p-6 overflow-y-auto space-y-5 flex-1">
+            {loadingPreviewJob || !previewJobData ? (
+              <div className="space-y-3">
+                <Skeleton className="h-16 rounded-2xl" />
+                <Skeleton className="h-44 rounded-2xl" />
+              </div>
+            ) : (
+              <>
+                <div className="grid sm:grid-cols-2 gap-3">
+                  <div className="p-3.5 rounded-2xl bg-muted/30 border border-border/50 space-y-2">
+                    <p className="text-[11px] font-bold uppercase tracking-wider text-emerald-500">
+                      Matched Skills ({previewJobData.preMatch.matchedMustHaves.length})
+                    </p>
+                    <div className="flex flex-wrap gap-1">
+                      {previewJobData.preMatch.matchedMustHaves.length > 0 ? (
+                        previewJobData.preMatch.matchedMustHaves.map((s) => (
+                          <Badge key={s} variant="secondary" className="text-[10px] bg-emerald-500/10 text-emerald-500 border-0">
+                            ✓ {s}
+                          </Badge>
+                        ))
+                      ) : (
+                        <span className="text-xs text-muted-foreground">None matched yet</span>
+                      )}
+                    </div>
+                  </div>
+                  <div className="p-3.5 rounded-2xl bg-muted/30 border border-border/50 space-y-2">
+                    <p className="text-[11px] font-bold uppercase tracking-wider text-amber-500">
+                      Missing Must-Haves ({previewJobData.preMatch.missingMustHaves.length})
+                    </p>
+                    <div className="flex flex-wrap gap-1">
+                      {previewJobData.preMatch.missingMustHaves.length > 0 ? (
+                        previewJobData.preMatch.missingMustHaves.map((s) => (
+                          <Badge key={s} variant="outline" className="text-[10px]">
+                            + {s}
+                          </Badge>
+                        ))
+                      ) : (
+                        <span className="text-xs text-emerald-500">Full must-have coverage!</span>
+                      )}
+                    </div>
+                  </div>
+                </div>
+
+                {previewJobData.roleClarity?.points && (
+                  <div className="p-4 rounded-2xl bg-muted/25 border border-border/50 space-y-2.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[11px] font-bold uppercase tracking-wider">
+                        6-Point JD Clarity Check ({previewJobData.roleClarity.counts.present}/6 Explicit)
+                      </span>
+                      {previewJobData.roleClarity.askBeforeYouCommit && previewJobData.roleClarity.questions?.length > 0 && (
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          className="h-6 px-2 text-[10px] font-bold rounded-lg gap-1"
+                          onClick={() => {
+                            const qs = previewJobData.roleClarity.questions.map((q, i) => `${i + 1}. ${q.question}`).join("\n");
+                            navigator.clipboard.writeText(qs);
+                            toast({ title: "Recruiter Questions Copied" });
+                          }}
+                        >
+                          <Copy className="w-2.5 h-2.5" />
+                          Copy Questions
+                        </Button>
+                      )}
+                    </div>
+                    <div className="grid sm:grid-cols-3 gap-1.5">
+                      {previewJobData.roleClarity.points.map((pt) => (
+                        <div key={pt.id} className="px-2.5 py-1 rounded-lg bg-background/70 border border-border/40 flex items-center justify-between text-[11px]">
+                          <span className="truncate text-muted-foreground">{pt.label}</span>
+                          <span
+                            className={cn(
+                              "font-bold uppercase text-[10px]",
+                              pt.status === "present" ? "text-emerald-500" : pt.status === "partial" ? "text-amber-500" : "text-rose-400",
+                            )}
+                          >
+                            {pt.status}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                <div className="p-4 rounded-2xl bg-muted/20 border border-border/50">
+                  <p className="text-[11px] font-bold uppercase tracking-wider text-muted-foreground mb-2">
+                    Sanitized Job Description
+                  </p>
+                  <pre className="whitespace-pre-wrap font-sans text-xs text-foreground/90 leading-relaxed max-h-[300px] overflow-y-auto">
+                    {previewJobData.cleanJdText || "No description text available."}
+                  </pre>
+                </div>
+              </>
+            )}
+          </div>
+
+          {previewJobData && (
+            <div className="p-4 px-6 border-t border-border bg-muted/20 flex flex-wrap items-center justify-between gap-2 shrink-0">
+              {/^https?:\/\//i.test(previewJobData.canonicalUrl || "") && (
+                <Button size="sm" variant="outline" asChild className="rounded-xl text-xs font-bold gap-1.5 border-primary/40 text-primary">
+                  <a href={previewJobData.canonicalUrl} target="_blank" rel="noopener noreferrer">
+                    Apply on Company Site
+                    <ExternalLink className="w-3.5 h-3.5" />
+                  </a>
+                </Button>
+              )}
+              <div className="flex items-center gap-2">
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  disabled={!hasBaseResume || isPipelineActive}
+                  onClick={() => {
+                    const id = previewJobData.id;
+                    setPreviewJobId(null);
+                    matchScannedJobMutation.mutate({ jobId: id, autoTailor: false, maxPages });
+                  }}
+                  className="rounded-xl text-xs font-bold gap-1"
+                >
+                  <Target className="w-3.5 h-3.5" />
+                  Run Match Score
+                </Button>
+                <Button
+                  size="sm"
+                  disabled={!hasBaseResume || isPipelineActive}
+                  onClick={() => {
+                    const id = previewJobData.id;
+                    setPreviewJobId(null);
+                    matchScannedJobMutation.mutate({ jobId: id, autoTailor: true, maxPages });
+                  }}
+                  className="rounded-xl text-xs font-bold gap-1"
+                >
+                  <Sparkles className="w-3.5 h-3.5" />
+                  Match &amp; Prepare 1-Page CV
+                </Button>
+              </div>
+            </div>
+          )}
+        </DialogContent>
+      </Dialog>
 
       {/* Tailored CV / Cover Letter PDF Preview Dialog */}
       <Dialog open={!!pdfPreview} onOpenChange={(open) => !open && setPdfPreview(null)}>

@@ -4,6 +4,13 @@ import bcrypt from "bcryptjs";
 import { z } from "zod";
 import { storage } from "./storage";
 import type { User } from "@shared/schema";
+import {
+  cacheDel,
+  cacheGetJson,
+  cacheSetJson,
+  publishCacheEvent,
+  subscribeCacheEvent,
+} from "./redis";
 
 // JWT secret - should be in environment variable
 // JWT secret - must be in environment variable
@@ -111,13 +118,98 @@ export async function comparePassword(password: string, hash: string): Promise<b
   return false;
 }
 
+// Two-tier L1 (10s worker RAM) + L2 (90s Redis) user auth cache + Pub/Sub cross-worker eviction
+const USER_AUTH_L1_TTL_MS = 10_000;
+const USER_AUTH_REDIS_TTL_SEC = 90;
+const USER_AUTH_CACHE_MAX = 2000;
+const USER_EVICT_CHANNEL = "cache:user:evict";
+const userAuthCache = new Map<string, { user: User; expiresAt: number }>();
+const inflightUserFetches = new Map<string, Promise<User | undefined>>();
+
+subscribeCacheEvent(USER_EVICT_CHANNEL, (payload: { userId?: string }) => {
+  if (!payload?.userId) {
+    userAuthCache.clear();
+  } else {
+    userAuthCache.delete(payload.userId);
+  }
+});
+
+export function invalidateUserAuthCache(userId?: string): void {
+  if (!userId) {
+    userAuthCache.clear();
+    void publishCacheEvent(USER_EVICT_CHANNEL, {});
+    return;
+  }
+  userAuthCache.delete(userId);
+  void cacheDel(`auth:user:${userId}`);
+  void publishCacheEvent(USER_EVICT_CHANNEL, { userId });
+}
+
+function setL1User(userId: string, user: User): void {
+  if (userAuthCache.size >= USER_AUTH_CACHE_MAX) {
+    const oldestKey = userAuthCache.keys().next().value;
+    if (oldestKey) userAuthCache.delete(oldestKey);
+  }
+  userAuthCache.set(userId, { user, expiresAt: Date.now() + USER_AUTH_L1_TTL_MS });
+}
+
+async function getUserCached(userId: string): Promise<User | undefined> {
+  const now = Date.now();
+  const cached = userAuthCache.get(userId);
+  if (cached && cached.expiresAt > now) {
+    return cached.user;
+  }
+  if (cached) {
+    userAuthCache.delete(userId);
+  }
+
+  let pending = inflightUserFetches.get(userId);
+  if (!pending) {
+    pending = (async () => {
+      const redisUser = await cacheGetJson<User>(`auth:user:${userId}`);
+      if (redisUser && redisUser.id) {
+        setL1User(userId, redisUser);
+        return redisUser;
+      }
+      const dbUser = await storage.getUser(userId);
+      if (dbUser) {
+        setL1User(userId, dbUser);
+        void cacheSetJson(`auth:user:${userId}`, dbUser, USER_AUTH_REDIS_TTL_SEC);
+      }
+      return dbUser;
+    })().finally(() => {
+      inflightUserFetches.delete(userId);
+    });
+    inflightUserFetches.set(userId, pending);
+  }
+
+  return await pending;
+}
+
+function isTransientDbError(error: unknown): boolean {
+  if (!error || typeof error !== "object") return false;
+  const err = error as any;
+  if (err.query) return true; // Drizzle wrapped SQL/pool error
+  const code = String(err.code || err.cause?.code || "");
+  if (["ECONNREFUSED", "ECONNRESET", "ETIMEDOUT", "57P01", "53300", "08006", "08001"].includes(code)) {
+    return true;
+  }
+  const msg = `${err.message || ""} ${err.cause?.message || ""}`.toLowerCase();
+  return (
+    msg.includes("connection terminated") ||
+    msg.includes("timeout exceeded") ||
+    msg.includes("too many clients") ||
+    msg.includes("connection")
+  );
+}
+
 // Authentication middleware
 export const isAuthenticated: RequestHandler = async (req, res, next) => {
   try {
     // Get token from Authorization header or cookie
     const authHeader = req.headers.authorization;
-    const token = authHeader?.startsWith("Bearer ") 
-      ? authHeader.substring(7) 
+    const token = authHeader?.startsWith("Bearer ")
+      ? authHeader.substring(7)
       : req.cookies?.token;
 
     if (!token) {
@@ -129,8 +221,8 @@ export const isAuthenticated: RequestHandler = async (req, res, next) => {
       return res.status(401).json({ message: "Unauthorized - Invalid token" });
     }
 
-    // Get user from database
-    const user = await storage.getUser(decoded.userId);
+    // Get user from short-TTL cache / coalesced database query
+    const user = await getUserCached(decoded.userId);
     if (!user) {
       return res.status(401).json({ message: "Unauthorized - User not found" });
     }
@@ -142,6 +234,11 @@ export const isAuthenticated: RequestHandler = async (req, res, next) => {
 
     next();
   } catch (error) {
+    if (isTransientDbError(error)) {
+      console.error("Auth middleware transient DB error:", (error as any)?.message || error);
+      res.setHeader("Retry-After", "2");
+      return res.status(503).json({ message: "Server busy verifying session; please retry shortly." });
+    }
     console.error("Auth middleware error:", error);
     return res.status(401).json({ message: "Unauthorized" });
   }
@@ -303,6 +400,12 @@ export async function loginHandler(req: any, res: any) {
 
 // Logout endpoint handler
 export async function logoutHandler(req: any, res: any) {
+  try {
+    const authHeader = req.headers.authorization;
+    const token = authHeader?.startsWith("Bearer ") ? authHeader.substring(7) : req.cookies?.token;
+    const decoded = token ? verifyToken(token) : null;
+    if (decoded?.userId) invalidateUserAuthCache(decoded.userId);
+  } catch {}
   res.clearCookie("token", {
     httpOnly: true,
     secure: req.secure || req.headers["x-forwarded-proto"] === "https",

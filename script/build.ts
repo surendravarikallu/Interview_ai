@@ -33,6 +33,23 @@ const allowlist = [
   "zod-validation-error",
 ];
 
+async function safeSwapFile(tmpPath: string, targetPath: string) {
+  for (let attempt = 0; attempt < 6; attempt++) {
+    try {
+      await rename(tmpPath, targetPath);
+      return;
+    } catch (err: any) {
+      if ((err?.code === "EPERM" || err?.code === "EBUSY") && attempt < 5) {
+        await new Promise((r) => setTimeout(r, 50 * (attempt + 1)));
+        continue;
+      }
+      await cp(tmpPath, targetPath, { force: true });
+      await unlink(tmpPath).catch(() => {});
+      return;
+    }
+  }
+}
+
 async function buildAll() {
   const stagingDir = path.resolve("dist_staging");
   const stagingPublic = path.join(stagingDir, "public");
@@ -87,7 +104,7 @@ async function buildAll() {
   // 2) Atomically swap index.html last after all hashed chunks are already on disk
   const tmpIndex = path.join(targetPublic, "index.html.next");
   await cp(path.join(stagingPublic, "index.html"), tmpIndex, { force: true });
-  await rename(tmpIndex, path.join(targetPublic, "index.html"));
+  await safeSwapFile(tmpIndex, path.join(targetPublic, "index.html"));
 
   // 3) Prune orphaned hashed assets older than 7 days while keeping recent active-tab assets intact
   const targetAssetsDir = path.join(targetPublic, "assets");
@@ -110,7 +127,7 @@ async function buildAll() {
 
   const tmpServerFile = path.join(targetDir, "index.cjs.next");
   await cp(path.join(stagingDir, "index.cjs"), tmpServerFile, { force: true });
-  await rename(tmpServerFile, path.join(targetDir, "index.cjs"));
+  await safeSwapFile(tmpServerFile, path.join(targetDir, "index.cjs"));
 
   await rm(stagingDir, { recursive: true, force: true });
 }

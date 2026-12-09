@@ -1,6 +1,7 @@
 import os
 import re
 import json
+import hashlib
 import time
 import asyncio
 import random
@@ -37,9 +38,27 @@ def _extract_json_payload(raw_text: str) -> str:
     return brace_match.group(1).strip() if brace_match else cleaned
 
 
-# Key rotation indexes for round-robin load distribution across multiple API keys
+# Key rotation indexes & shared 429 cooldown tracker for round-robin load distribution across multiple API keys
 _groq_llm_rot_idx = 0
 _nvidia_llm_rot_idx = 0
+_key_cooldown_until: Dict[str, float] = {}
+
+
+def _filter_ready_keys(keys: List[str]) -> List[str]:
+    now = time.monotonic()
+    return [k for k in keys if _key_cooldown_until.get(k, 0.0) <= now]
+
+
+def _mark_key_cooldown(key: str, resp_headers: Optional[Any] = None, default_seconds: float = 10.0) -> None:
+    wait_s = default_seconds
+    if resp_headers:
+        ra = resp_headers.get("retry-after") or resp_headers.get("Retry-After")
+        if ra:
+            try:
+                wait_s = max(1.0, min(float(ra), 30.0))
+            except ValueError:
+                wait_s = default_seconds
+    _key_cooldown_until[key] = time.monotonic() + wait_s
 
 # Import trending topics for enhanced question generation
 from models.trending_topics import (
@@ -51,6 +70,7 @@ from models.trending_topics import (
     get_all_trending_sample_questions,
     TRENDING_TOPICS_2026,
 )
+from utils import redis_cache
 
 # Configure Jinja Environment for prompts
 TEMPLATE_DIR = Path(__file__).parent.parent / "prompts" / "templates"
@@ -69,13 +89,19 @@ OLLAMA_BASE_URL = os.environ.get("OLLAMA_BASE_URL", "http://localhost:11434")
 OLLAMA_MODEL = os.environ.get("OLLAMA_MODEL", "skillnox-qwen:latest")
 OLLAMA_TIMEOUT = int(os.environ.get("OLLAMA_TIMEOUT", "180"))
 
-# Global semaphore to limit concurrent LLM inferences
-# Set to 350 concurrent candidate evaluations for massive placement drives
-LLM_CONCURRENCY = int(os.environ.get("OLLAMA_CONCURRENCY", "350"))
+# Global semaphore to limit concurrent Cloud LLM HTTP calls (Groq + NVIDIA NIM) cleanly without local model bottlenecks
+LLM_CONCURRENCY = int(
+    os.environ.get("CLOUD_LLM_CONCURRENCY")
+    or os.environ.get("LLM_CONCURRENCY")
+    or os.environ.get("OLLAMA_CONCURRENCY")
+    or "150"
+)
 LLM_SEMAPHORE = asyncio.Semaphore(LLM_CONCURRENCY)
 
 # Simple cache for repeated evaluations (10 minute TTL)
 eval_cache = TTLCache(maxsize=500, ttl=600)
+# Deterministic 24h cache for identical resume+JD ATS evaluations
+resume_eval_cache = TTLCache(maxsize=1000, ttl=86400)
 
 # ---------------------------------------------------------------------------
 # OllamaLLM — Main LLM class
@@ -96,8 +122,8 @@ class OllamaLLM:
         self._session: Optional[requests.Session] = requests.Session()
         self._session.headers.update({"Content-Type": "application/json"})
         
-        # High-performance multi-socket Async client for true parallel concurrency
-        limits = httpx.Limits(max_keepalive_connections=350, max_connections=500)
+        # High-performance multi-socket Async client tuned for concurrent cloud API calls
+        limits = httpx.Limits(max_keepalive_connections=120, max_connections=250)
         self._async_client: Optional[httpx.AsyncClient] = httpx.AsyncClient(
             limits=limits,
             timeout=float(self.timeout),
@@ -203,7 +229,14 @@ class OllamaLLM:
                     messages[0]["content"] += "\nRespond strictly in valid JSON format."
 
             for pool_pass in range(2):
-                for key_idx, groq_key in enumerate(rotated_groq_keys, 1):
+                active_groq_keys = _filter_ready_keys(rotated_groq_keys)
+                redis_ready = await redis_cache.filter_ready_keys_redis("groq", active_groq_keys)
+                if redis_ready is not None:
+                    active_groq_keys = redis_ready
+                if not active_groq_keys:
+                    print("[Groq Pool Cooldown] All Groq keys currently in cooldown; failing over immediately to NVIDIA NIM...")
+                    break
+                for key_idx, groq_key in enumerate(active_groq_keys, 1):
                     headers = {
                         "Authorization": f"Bearer {groq_key}",
                         "Content-Type": "application/json"
@@ -214,7 +247,9 @@ class OllamaLLM:
                         async with LLM_SEMAPHORE:
                             resp = await self._async_client.post(url, headers=headers, json=payload, timeout=25.0)
                             if resp.status_code == 429:
-                                print(f"[Groq Key {key_idx} 429] Rate limit hit on key, failing over to next key...")
+                                _mark_key_cooldown(groq_key, resp.headers, default_seconds=10.0)
+                                await redis_cache.mark_key_cooldown("groq", groq_key, 10.0)
+                                print(f"[Groq Key {key_idx} 429] Rate limit hit; cooling down key and failing over...")
                                 continue
                             if resp.status_code in (400, 404, 422):
                                 print(f"[Groq Key {key_idx} {resp.status_code}] Non-retryable error: {resp.text[:160]}")
@@ -231,9 +266,8 @@ class OllamaLLM:
                         print(f"[Groq LLM Key {key_idx}] Failed ({e}), trying next key...")
                         continue
 
-                if pool_pass == 0:
-                    print("[Groq Pool Saturation] All keys temporarily rate-limited. Brief 2.5s cooldown before NVIDIA NIM...")
-                    await asyncio.sleep(2.5)
+                if pool_pass == 0 and _filter_ready_keys(rotated_groq_keys):
+                    await asyncio.sleep(0.5)
 
         # 2. Secondary Fallback: NVIDIA NIM Cloud API
         nvidia_keys = self._get_nvidia_keys()
@@ -261,7 +295,11 @@ class OllamaLLM:
             if json_format and "nemotron" not in nvidia_model.lower():
                 payload["response_format"] = {"type": "json_object"}
 
-            for key_idx, nvidia_key in enumerate(rotated_nvidia_keys, 1):
+            active_nvidia_keys = _filter_ready_keys(rotated_nvidia_keys)
+            redis_ready_nv = await redis_cache.filter_ready_keys_redis("nvidia", active_nvidia_keys)
+            if redis_ready_nv is not None:
+                active_nvidia_keys = redis_ready_nv
+            for key_idx, nvidia_key in enumerate(active_nvidia_keys, 1):
                 headers = {
                     "Authorization": f"Bearer {nvidia_key}",
                     "Content-Type": "application/json"
@@ -274,6 +312,8 @@ class OllamaLLM:
                         async with LLM_SEMAPHORE:
                             resp = await self._async_client.post(url, headers=headers, json=payload, timeout=20.0)
                             if resp.status_code == 429:
+                                _mark_key_cooldown(nvidia_key, resp.headers, default_seconds=8.0)
+                                await redis_cache.mark_key_cooldown("nvidia", nvidia_key, 8.0)
                                 is_rate_limited = True
                             else:
                                 resp.raise_for_status()
@@ -284,12 +324,11 @@ class OllamaLLM:
                     except Exception as e:
                         if not is_rate_limited:
                             print(f"[NVIDIA Key {key_idx}] Attempt {attempt+1} failed ({e}), trying next option...")
-                            await asyncio.sleep(0.3)
+                            await asyncio.sleep(0.25)
 
                     if is_rate_limited:
-                        backoff = (attempt + 1) * 0.5
-                        print(f"[NVIDIA Key {key_idx} 429] Rate limit hit. Retrying key after {backoff}s...")
-                        await asyncio.sleep(backoff)
+                        print(f"[NVIDIA Key {key_idx} 429] Rate limit hit. Moving to next key...")
+                        break
 
         # Fail closed when all cloud LLM keys are exhausted/rate-limited rather than silently returning canned filler
         raise RuntimeError("All Groq and NVIDIA cloud LLM keys are exhausted or unavailable.")
@@ -319,7 +358,7 @@ class OllamaLLM:
                 content = str(raw_content or "")
             normalized_messages.append({"role": role, "content": content})
 
-        clamped_tokens = max(1, min(int(max_tokens or 4096), 16384))
+        clamped_tokens = max(1, min(max_tokens or 4096, 16384))
         per_key_timeout = min(float(request_timeout or 60.0), 45.0)
 
         # 1. Primary: Groq Cloud pool (round-robin across existing GROQ_API_KEYS)
@@ -354,7 +393,13 @@ class OllamaLLM:
             for pool_pass in range(2):
                 if payload_too_large:
                     break
-                for key_idx, groq_key in enumerate(rotated_groq_keys, 1):
+                active_groq_keys = _filter_ready_keys(rotated_groq_keys)
+                redis_ready_gb = await redis_cache.filter_ready_keys_redis("groq", active_groq_keys)
+                if redis_ready_gb is not None:
+                    active_groq_keys = redis_ready_gb
+                if not active_groq_keys:
+                    break
+                for key_idx, groq_key in enumerate(active_groq_keys, 1):
                     headers = {
                         "Authorization": f"Bearer {groq_key}",
                         "Content-Type": "application/json",
@@ -370,6 +415,8 @@ class OllamaLLM:
                                 payload_too_large = True
                                 break
                             if resp.status_code == 429:
+                                _mark_key_cooldown(groq_key, resp.headers, default_seconds=10.0)
+                                await redis_cache.mark_key_cooldown("groq", groq_key, 10.0)
                                 print(f"[Groq Bridge Key {key_idx} 429] Rate limited, trying next key...")
                                 continue
                             resp.raise_for_status()
@@ -392,8 +439,8 @@ class OllamaLLM:
                         print(f"[Groq Bridge Key {key_idx}] Failed ({e}), trying next key...")
                         continue
 
-                if pool_pass == 0 and not payload_too_large:
-                    await asyncio.sleep(1.5)
+                if pool_pass == 0 and not payload_too_large and _filter_ready_keys(rotated_groq_keys):
+                    await asyncio.sleep(0.5)
 
         # 2. Secondary Failover: NVIDIA NIM Cloud pool (handles high-context Career-Ops prompts cleanly)
         nvidia_keys = self._get_nvidia_keys()
@@ -416,7 +463,11 @@ class OllamaLLM:
             if json_format and "nemotron" not in nvidia_model.lower():
                 payload["response_format"] = {"type": "json_object"}
 
-            for key_idx, nvidia_key in enumerate(rotated_nvidia_keys, 1):
+            active_nvidia_bridge_keys = _filter_ready_keys(rotated_nvidia_keys)
+            redis_ready_nb = await redis_cache.filter_ready_keys_redis("nvidia", active_nvidia_bridge_keys)
+            if redis_ready_nb is not None:
+                active_nvidia_bridge_keys = redis_ready_nb
+            for key_idx, nvidia_key in enumerate(active_nvidia_bridge_keys, 1):
                 headers = {
                     "Authorization": f"Bearer {nvidia_key}",
                     "Content-Type": "application/json",
@@ -431,8 +482,9 @@ class OllamaLLM:
                             if resp.status_code in (400, 404, 422):
                                 break
                             if resp.status_code == 429:
-                                await asyncio.sleep((attempt + 1) * 0.8)
-                                continue
+                                _mark_key_cooldown(nvidia_key, resp.headers, default_seconds=8.0)
+                                await redis_cache.mark_key_cooldown("nvidia", nvidia_key, 8.0)
+                                break
                             resp.raise_for_status()
                             data = resp.json()
                             choice = data["choices"][0]["message"]
@@ -450,7 +502,7 @@ class OllamaLLM:
                             }
                     except Exception as e:
                         print(f"[NVIDIA Bridge Key {key_idx}] Attempt {attempt+1} failed ({e})")
-                        await asyncio.sleep(0.5)
+                        await asyncio.sleep(0.3)
 
         raise RuntimeError("All configured cloud LLM keys (Groq & NVIDIA) are unavailable or rate-limited.")
 
@@ -623,10 +675,15 @@ class OllamaLLM:
 
     async def evaluate_answer_async(self, question: str, answer: str) -> Dict:
         """Evaluate answer with async support and caching."""
-        # Check cache first
+        # Check L1 + L2 Redis cache first
         cache_key = f"{question}|{answer}"
         if cache_key in eval_cache:
             return eval_cache[cache_key]
+        eval_hash = hashlib.sha256(cache_key.encode("utf-8")).hexdigest()
+        redis_eval = await redis_cache.get_json(f"ai:eval:{eval_hash}")
+        if isinstance(redis_eval, dict) and "score" in redis_eval:
+            eval_cache[cache_key] = redis_eval
+            return redis_eval
 
         is_behavioral = any(word in question.lower() for word in ["tell me about a time", "situation", "describe a scenario", "how do you handle", "conflict", "experience"])
         
@@ -707,6 +764,7 @@ class OllamaLLM:
             if len(eval_cache) > 2000:
                 eval_cache.clear()
             eval_cache[cache_key] = result
+            await redis_cache.set_json(f"ai:eval:{eval_hash}", result, ttl_seconds=600)
         return result
 
     def evaluate_answer(self, question: str, answer: str) -> Dict:
@@ -819,7 +877,7 @@ class OllamaLLM:
         prefer_behavioral: bool = False,
     ) -> tuple:
         """Select a fresh, uncovered topic and distinct question stem."""
-        covered_lower = {str(t).strip().lower() for t in (topics_covered or []) if str(t).strip()}
+        covered_lower = {t.strip().lower() for t in (topics_covered or []) if t.strip()}
         if current_topic:
             covered_lower.add(current_topic.strip().lower())
 
@@ -829,7 +887,7 @@ class OllamaLLM:
         # 1. Prefer behavioral planned item if appropriate, then any unused planned curriculum question
         ordered_planned = list(remaining_planned_topics or [])
         if prefer_behavioral:
-            ordered_planned.sort(key=lambda item: 0 if str(item.get("round", "")).lower() in ("hr", "behavioral") else 1)
+            ordered_planned.sort(key=lambda item: 0 if (item.get("round") or "").lower() in ("hr", "behavioral") else 1)
 
         for item in ordered_planned:
             q_text = (item.get("question") or "").strip()
@@ -849,7 +907,7 @@ class OllamaLLM:
 
         # 3. Curated diverse topic pool
         fallback_pool = list(cls._FALLBACK_TOPICS)
-        if prefer_behavioral or any("behavior" in str(t).lower() or "hr" in str(t).lower() for t in (interview_types or [])):
+        if prefer_behavioral or any("behavior" in t.lower() or "hr" in t.lower() for t in (interview_types or [])):
             fallback_pool.sort(key=lambda pair: 0 if "Behavior" in pair[0] or "Debugging" in pair[0] else 1)
 
         for fb_topic, fb_q in fallback_pool:
@@ -891,8 +949,8 @@ class OllamaLLM:
         is_skip = signals["is_skip"]
         is_struggle = signals["is_struggle"]
 
-        safe_topic_turns = max(1, int(topic_turn_count or 1))
-        safe_struggles = max(0, int(consecutive_struggles or 0))
+        safe_topic_turns = max(1, topic_turn_count or 1)
+        safe_struggles = max(0, consecutive_struggles or 0)
         covered_list = list(topics_covered or [])
         planned_list = list(remaining_planned_topics or [])
         score_history = list(recent_turn_scores or [])
@@ -904,8 +962,8 @@ class OllamaLLM:
         ]
 
         # Authoritative Question Budget check upfront
-        if max_turns and int(max_turns) > 0:
-            max_allowed_turns = int(max_turns)
+        if max_turns and max_turns > 0:
+            max_allowed_turns = max_turns
         else:
             is_test_interview = bool(interview_type and interview_type.strip().lower() == "test")
             max_allowed_turns = 8 if is_test_interview else 15
@@ -951,7 +1009,7 @@ class OllamaLLM:
         )
         # Switch toward behavioral topics midway through combined interviews when struggling technically
         prefer_behavioral = (
-            any("behavior" in str(t).lower() or "hr" in str(t).lower() for t in type_list)
+            any("behavior" in t.lower() or "hr" in t.lower() for t in type_list)
             and turns_count >= max(3, max_allowed_turns // 2)
         )
 
@@ -1288,6 +1346,17 @@ class OllamaLLM:
 
     async def analyze_resume_async(self, resume_text: str, jd_text: Optional[str] = None, enrich_github: bool = False) -> Dict:
         """Analyze and score resume using combined ATS + HackerRank criteria in a single LLM call."""
+        normalized_resume = re.sub(r"\s+", " ", (resume_text or "").strip())
+        normalized_jd = re.sub(r"\s+", " ", (jd_text or "").strip())
+        cache_key = hashlib.sha256(f"{normalized_jd}||{normalized_resume}".encode("utf-8")).hexdigest()
+        if not enrich_github and cache_key in resume_eval_cache:
+            return resume_eval_cache[cache_key]
+        if not enrich_github:
+            redis_resume_eval = await redis_cache.get_json(f"ai:resume:{cache_key}")
+            if isinstance(redis_resume_eval, dict) and redis_resume_eval.get("analysis"):
+                resume_eval_cache[cache_key] = redis_resume_eval
+                return redis_resume_eval
+
         try:
             # 1. Look for GitHub URL to enrich evaluation (if enabled)
             github_data = ""
@@ -1297,7 +1366,8 @@ class OllamaLLM:
                     github_url = f"https://{github_url_match.group(0)}"
                     print(f"Detected GitHub URL: {github_url}. Pulling enrichment data...")
                     try:
-                        from services import github_service
+                        import importlib
+                        github_service = importlib.import_module("services.github_service")
                         raw_gh = await github_service.fetch_and_format_github_info(self, github_url)
                         github_data = raw_gh[:1000] if raw_gh else ""
                     except Exception as gh_err:
@@ -1312,12 +1382,19 @@ class OllamaLLM:
             try:
                 result = await self._run_combined_evaluation(combined_text, jd_text)
                 if result:
+                    if result.get("analysis") and not enrich_github:
+                        resume_eval_cache[cache_key] = result
+                        await redis_cache.set_json(f"ai:resume:{cache_key}", result, ttl_seconds=86400)
                     return result
             except Exception as combined_err:
                 print(f"Combined evaluation failed, falling back to legacy: {combined_err}")
 
             # 4. Fallback to legacy HackerRank-only evaluation
-            return await self._run_legacy_hackerrank_evaluation(combined_text, resume_text)
+            legacy_res = await self._run_legacy_hackerrank_evaluation(combined_text, resume_text)
+            if legacy_res and legacy_res.get("analysis") and not enrich_github:
+                resume_eval_cache[cache_key] = legacy_res
+                await redis_cache.set_json(f"ai:resume:{cache_key}", legacy_res, ttl_seconds=86400)
+            return legacy_res
 
         except Exception as e:
             print(f"Error in analyze_resume_async: {e}")
@@ -1338,13 +1415,14 @@ class OllamaLLM:
         response_text = await self.generate_async(
             prompt=prompt,
             max_length=2200,
-            temperature=0.1,
+            temperature=0.0,
             system_prompt=system_prompt,
             json_format=True
         )
 
         response_text = _extract_json_payload(response_text)
 
+        parsed: Any = {}
         try:
             parsed = json.loads(response_text)
         except Exception:
@@ -1615,7 +1693,7 @@ class OllamaLLM:
         response_text = await self.generate_async(
             prompt=prompt,
             max_length=2000,
-            temperature=0.2,
+            temperature=0.0,
             system_prompt=system_prompt,
             json_format=True
         )

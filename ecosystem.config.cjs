@@ -7,7 +7,9 @@ module.exports = {
       exec_mode: 'cluster',
       env: {
         NODE_ENV: 'production',
-        PORT: 5070
+        PORT: 5070,
+        REDIS_URL: 'redis://127.0.0.1:6382',
+        REDIS_KEY_PREFIX: 'skillnoxai:'
       },
       autorestart: true,
       restart_delay: 2000,
@@ -27,14 +29,39 @@ module.exports = {
       env: {
         NODE_ENV: 'production',
         PYTHON_AI_PORT: 8060,
-        PYTHON_AI_WORKERS: 1
+        PYTHON_AI_WORKERS: 1,
+        CLOUD_LLM_CONCURRENCY: 150,
+        REDIS_URL: 'redis://127.0.0.1:6382',
+        REDIS_KEY_PREFIX: 'skillnoxai:'
       },
       instances: 1,
       exec_mode: 'fork',
       autorestart: true,
       restart_delay: 4000,
       min_uptime: '5s',
-      kill_timeout: 3000,
+      kill_timeout: 5000,
+      watch: false,
+      max_memory_restart: '2G'
+    },
+    {
+      name: 'skillnox-ai-engine-standby',
+      script: 'services/api_service.py',
+      cwd: './python-ai',
+      interpreter: 'python',
+      env: {
+        NODE_ENV: 'production',
+        PYTHON_AI_PORT: 8061,
+        PYTHON_AI_WORKERS: 1,
+        CLOUD_LLM_CONCURRENCY: 150,
+        REDIS_URL: 'redis://127.0.0.1:6382',
+        REDIS_KEY_PREFIX: 'skillnoxai:'
+      },
+      instances: 1,
+      exec_mode: 'fork',
+      autorestart: true,
+      restart_delay: 4000,
+      min_uptime: '5s',
+      kill_timeout: 5000,
       watch: false,
       max_memory_restart: '2G'
     }

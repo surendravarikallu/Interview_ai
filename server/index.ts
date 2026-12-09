@@ -11,7 +11,9 @@ import { setupInterviewWebSocket } from "./websocket";
 import { evaluationQueue } from "./evaluation-queue";
 import { storage } from "./storage";
 import { createFullInterviewWithQuestions } from "./questionGenerator";
+import { startBackgroundCampusJobScanner, stopBackgroundCampusJobScanner } from "./careerOpsService";
 import { db, pool } from "./db";
+import { closeRedisConnections } from "./redis";
 import { scheduledCampaigns } from "@shared/schema";
 import { and, eq } from "drizzle-orm";
 
@@ -175,13 +177,14 @@ app.use((req, res, next) => {
     }, CHECK_INTERVAL_MS);
   };
 
-  // Only run campaign scheduler on a single cluster worker to prevent duplicate interviews
+  // Only run campaign scheduler and Career-Ops job scanner on primary worker (instance 0)
   const instanceId = process.env.NODE_APP_INSTANCE || '0';
   if (instanceId === '0') {
     startCampaignSchedulerWorker();
-    log('Campaign scheduler started on primary worker (instance 0)');
+    startBackgroundCampusJobScanner();
+    log('Campaign scheduler & Career-Ops campus job scanner started on primary worker (instance 0)');
   } else {
-    log(`Skipping campaign scheduler on worker instance ${instanceId}`);
+    log(`Skipping campaign scheduler & campus job scanner on worker instance ${instanceId}`);
   }
 
   let shuttingDown = false;
@@ -190,6 +193,7 @@ app.use((req, res, next) => {
     shuttingDown = true;
     log("Shutting down server gracefully...");
     evaluationQueue.shutdown();
+    stopBackgroundCampusJobScanner();
     if (campaignWorkerInterval) {
       clearInterval(campaignWorkerInterval);
     }
@@ -217,6 +221,9 @@ app.use((req, res, next) => {
     httpServer.close(async () => {
       log("Http server closed.");
       try {
+        await closeRedisConnections();
+      } catch {}
+      try {
         await pool.end();
         log("Database pool closed.");
       } catch {}
@@ -227,6 +234,14 @@ app.use((req, res, next) => {
     try {
       (httpServer as any).closeIdleConnections?.();
     } catch {}
+
+    // If keep-alive/streaming requests hang beyond 4.5s during reload, close remaining sockets cleanly before forceTimer (10s)
+    const drainCloseTimer = setTimeout(() => {
+      try {
+        (httpServer as any).closeAllConnections?.();
+      } catch {}
+    }, 4500);
+    drainCloseTimer.unref();
   };
 
   process.on("SIGTERM", gracefulShutdown);

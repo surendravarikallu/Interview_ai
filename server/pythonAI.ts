@@ -7,12 +7,22 @@ const PYTHON_AI_SERVICE_URL = process.env.PYTHON_AI_SERVICE_URL || 'http://local
 const PYTHON_AI_STANDBY_URL = process.env.PYTHON_AI_STANDBY_URL || 'http://127.0.0.1:8061';
 const AI_SERVICE_API_KEY = process.env.AI_SERVICE_API_KEY || '';
 
+const _unhealthyPythonUntil = new Map<string, number>();
+let _pythonRoundRobinIdx = 0;
+
 function getPythonServiceCandidates(): string[] {
   const configured = (process.env.PYTHON_AI_SERVICE_URLS || '')
     .split(',')
     .map(s => s.trim())
     .filter(Boolean);
-  return Array.from(new Set([PYTHON_AI_SERVICE_URL, ...configured, PYTHON_AI_STANDBY_URL].filter(Boolean)));
+  const unique = Array.from(new Set([PYTHON_AI_SERVICE_URL, ...configured, PYTHON_AI_STANDBY_URL].filter(Boolean)));
+  const now = Date.now();
+  const healthy = unique.filter((u) => (_unhealthyPythonUntil.get(u.replace(/\/$/, '')) || 0) <= now);
+  const pool = healthy.length > 0 ? healthy : unique;
+  if (pool.length <= 1) return pool;
+  const start = _pythonRoundRobinIdx % pool.length;
+  _pythonRoundRobinIdx = (_pythonRoundRobinIdx + 1) % pool.length;
+  return [...pool.slice(start), ...pool.slice(0, start)];
 }
 
 function sanitizeGeneratedQuestion(question?: string | null): string | null {
@@ -98,6 +108,7 @@ async function callPythonService(
 
       if (!response.ok) {
         if ((response.status === 502 || response.status === 503 || response.status === 504) && hasStandby) {
+          _unhealthyPythonUntil.set(baseUrl, Date.now() + 10_000);
           console.warn(`[PythonAI] Upstream ${baseUrl} returned ${response.status}, trying standby...`);
           continue;
         }
@@ -117,6 +128,7 @@ async function callPythonService(
         (error as any)?.cause?.code === 'ECONNRESET'
       );
       if (isConnectOrTimeoutErr && hasStandby) {
+        _unhealthyPythonUntil.set(baseUrl, Date.now() + 10_000);
         console.warn(`[PythonAI] Upstream ${baseUrl} unavailable/timed out, failing over to standby...`);
         continue;
       }
@@ -131,22 +143,22 @@ async function callPythonService(
   return null;
 }
 
-export async function parseResume(resumeText: string) {
-  const result = await callPythonService('/api/resume/parse', 'POST', { resume_text: resumeText });
+export async function parseResume(resumeText: string, timeoutMs: number = 10000) {
+  const result = await callPythonService('/api/resume/parse', 'POST', { resume_text: resumeText }, undefined, timeoutMs);
   return result?.data || null;
 }
 
-export async function scoreResume(resumeText: string) {
-  const result = await callPythonService('/api/resume/score', 'POST', { resume_text: resumeText });
+export async function scoreResume(resumeText: string, timeoutMs: number = 6000) {
+  const result = await callPythonService('/api/resume/score', 'POST', { resume_text: resumeText }, undefined, timeoutMs);
   return result?.data || null;
 }
 
-export async function analyzeResumeWithAI(resumeText: string, jdText?: string) {
+export async function analyzeResumeWithAI(resumeText: string, jdText?: string, timeoutMs: number = 28000) {
   try {
     const result = await callPythonService('/api/llm/analyze-resume', 'POST', {
       resume_text: resumeText,
       jd_text: jdText || undefined
-    });
+    }, undefined, timeoutMs);
     return result?.data || null;
   } catch (error) {
     console.error('Error calling analyzeResumeWithAI:', error);

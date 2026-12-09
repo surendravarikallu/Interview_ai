@@ -1,15 +1,16 @@
 import type { Express } from "express";
 import type { Server } from "http";
-import { randomUUID } from "crypto";
+import { randomUUID, createHash } from "crypto";
 import path from "path";
 import { pathToFileURL } from "url";
 import fs from "fs";
 import express from "express";
 
+import { Worker } from "worker_threads";
 import { storage } from "./storage";
 import { sendEmail } from "./email";
 import { buildScheduledEmail, buildResultsEmail, buildAccountCreatedEmail } from "./email-templates";
-import { isAuthenticated, isAdmin, isStudent, hasRole, registerHandler, loginHandler, logoutHandler, comparePassword, hashPassword } from "./auth";
+import { isAuthenticated, isAdmin, isStudent, hasRole, registerHandler, loginHandler, logoutHandler, comparePassword, hashPassword, invalidateUserAuthCache } from "./auth";
 import { eq, and, isNull, desc, sql, or, ne, gt } from "drizzle-orm";
 import multer from "multer";
 import { z } from "zod";
@@ -54,6 +55,7 @@ import {
   resolveSafeWorkspacePath,
   startCareerOpsPipelineJob,
   getCareerOpsJob,
+  getCareerOpsJobAsync,
   getCareerOpsEngineInfo,
   cleanupCareerOpsApplicationFiles,
   checkPostingLivenessAndEmployer,
@@ -62,7 +64,26 @@ import {
   searchEmployerBoards,
   fetchEmployerBoardJobs,
   warmEmployerBoardsCache,
+  getEnrichedScannedJobsFeedForStudent,
+  getScannedJobPreviewForStudent,
+  startScannedJobMatchPipelineJob,
+  runCampusJobScanCycle,
+  getCampusScannerStatus,
+  getAdminCareerOpsDashboardData,
+  adminMutateScannedJobs,
+  updateAdminScanConfig,
+  addAdminCustomJobUrl,
+  startUnifiedAdminJobScan,
+  getUnifiedAdminScanStatus,
 } from "./careerOpsService";
+import {
+  acquireDistributedLock,
+  releaseDistributedLock,
+  cacheGetJson,
+  cacheSetJson,
+  cacheDel,
+  checkFixedWindowRateLimit,
+} from "./redis";
 
 
 // Use pdfjs-dist directly (more stable than recent pdf-parse ESM/CJS exports)
@@ -152,9 +173,13 @@ const imageUpload = multer({
   }
 });
 
-const AI_ANALYSIS_TIMEOUT_MS = 60000;
-const PARSE_TIMEOUT_MS = 10000;
-const SCORE_TIMEOUT_MS = 8000;
+const AI_ANALYSIS_TIMEOUT_MS = 28000;
+const PARSE_TIMEOUT_MS = 8000;
+const SCORE_TIMEOUT_MS = 5000;
+const MAX_CONCURRENT_PDF_WORKERS = 4;
+const MAX_CONCURRENT_AI_RESUMES = 12;
+const PDF_WORKER_TIMEOUT_MS = 15000;
+const AI_QUEUE_WAIT_TIMEOUT_MS = 25000;
 const PDF_CONTENT_WARNING_LENGTH = 30000;
 const MAX_AI_CONTENT_LENGTH = 25000;
 const MAX_PARSE_CONTENT_LENGTH = 25000;
@@ -212,6 +237,256 @@ type ResumeFeatures = {
   projectCount: number;
   wordCount: number;
 };
+
+const PDF_EXTRACT_WORKER_SCRIPT = `
+const { workerData, parentPort } = require("worker_threads");
+const path = require("path");
+const fs = require("fs");
+const { pathToFileURL } = require("url");
+const { createRequire } = require("module");
+const req = createRequire(path.resolve(workerData.cwd, "package.json"));
+
+async function run() {
+  const buf = Buffer.from(workerData.buffer);
+  const mimetype = String(workerData.mimetype || "");
+  const originalname = String(workerData.originalname || "").toLowerCase();
+  const isPdf = mimetype === "application/pdf" || originalname.endsWith(".pdf");
+
+  if (isPdf) {
+    let primaryParser = null;
+    try {
+      const { PDFParse } = req("pdf-parse");
+      primaryParser = new PDFParse({ data: buf });
+      const parsed = await primaryParser.getText();
+      if (parsed && parsed.text && parsed.text.trim().length > 15) {
+        return { text: parsed.text.trim(), engine: "PDFParse" };
+      }
+    } catch (_) {
+    } finally {
+      if (primaryParser && typeof primaryParser.destroy === "function") {
+        await primaryParser.destroy().catch(() => {});
+      }
+    }
+
+    try {
+      const nestedPdfJs = path.resolve(workerData.cwd, "node_modules/pdf-parse/node_modules/pdfjs-dist/legacy/build/pdf.mjs");
+      const pdfjs = fs.existsSync(nestedPdfJs)
+        ? await import(pathToFileURL(nestedPdfJs).href)
+        : await import("pdfjs-dist/legacy/build/pdf.mjs");
+      const nestedFonts = path.resolve(workerData.cwd, "node_modules/pdf-parse/node_modules/pdfjs-dist/standard_fonts/");
+      const fontsDir = fs.existsSync(nestedFonts)
+        ? nestedFonts
+        : path.resolve(workerData.cwd, "node_modules/pdfjs-dist/standard_fonts/");
+      const loadingTask = pdfjs.getDocument({
+        data: new Uint8Array(buf),
+        standardFontDataUrl: fontsDir.replace(/[/\\\\]+$/, "") + "/",
+      });
+      const pdf = await loadingTask.promise;
+      try {
+        let fullText = "";
+        const totalPages = pdf.numPages || 0;
+        for (let i = 1; i <= totalPages; i++) {
+          const page = await pdf.getPage(i);
+          const textContent = await page.getTextContent();
+          const pageText = textContent.items.map((item) => item.str || "").join(" ");
+          fullText += pageText + "\\n";
+        }
+        const cleaned = fullText.trim();
+        if (cleaned.length > 15) {
+          return { text: cleaned, engine: "pdfjs-dist" };
+        }
+      } finally {
+        await pdf.destroy?.().catch(() => {});
+      }
+    } catch (_) {}
+  }
+
+  const isDocx = mimetype === "application/vnd.openxmlformats-officedocument.wordprocessingml.document" || originalname.endsWith(".docx");
+  if (isDocx) {
+    try {
+      const mammoth = req("mammoth");
+      const result = await mammoth.extractRawText({ buffer: buf });
+      const text = (result && result.value ? result.value : "").trim();
+      if (text.length > 0) return { text, engine: "mammoth" };
+    } catch (_) {}
+  }
+
+  const rawUtf8 = buf.toString("utf8");
+  if (rawUtf8.startsWith("%PDF-") || rawUtf8.includes("/XObject") || rawUtf8.includes("/Font")) {
+    return { text: "", engine: "binary-pdf" };
+  }
+  return { text: rawUtf8.trim(), engine: "utf8" };
+}
+
+run()
+  .then((res) => parentPort.postMessage({ ok: true, ...res }))
+  .catch((err) => parentPort.postMessage({ ok: false, error: err && err.message ? err.message : String(err) }));
+`;
+
+function createBoundedSemaphore(maxConcurrent: number) {
+  let active = 0;
+  const waiters: Array<() => void> = [];
+  return {
+    async acquire(timeoutMs: number): Promise<(() => void) | null> {
+      if (active < maxConcurrent) {
+        active++;
+        let released = false;
+        return () => {
+          if (released) return;
+          released = true;
+          active = Math.max(0, active - 1);
+          const next = waiters.shift();
+          if (next) next();
+        };
+      }
+      return await new Promise<(() => void) | null>((resolve) => {
+        let settled = false;
+        const timer = setTimeout(() => {
+          if (settled) return;
+          settled = true;
+          const idx = waiters.indexOf(wake);
+          if (idx >= 0) waiters.splice(idx, 1);
+          resolve(null);
+        }, timeoutMs);
+        const wake = () => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          active++;
+          let released = false;
+          resolve(() => {
+            if (released) return;
+            released = true;
+            active = Math.max(0, active - 1);
+            const next = waiters.shift();
+            if (next) next();
+          });
+        };
+        waiters.push(wake);
+      });
+    },
+  };
+}
+
+const pdfWorkerSemaphore = createBoundedSemaphore(MAX_CONCURRENT_PDF_WORKERS);
+const aiResumeSemaphore = createBoundedSemaphore(MAX_CONCURRENT_AI_RESUMES);
+const inflightResumeUploadUsers = new Set<string>();
+const inflightResumeAiByHash = new Map<string, Promise<any>>();
+
+async function extractTextFromFileOffThread(file: Express.Multer.File): Promise<string> {
+  const release = await pdfWorkerSemaphore.acquire(PDF_WORKER_TIMEOUT_MS);
+  if (!release) {
+    throw new Error("SERVER_BUSY_PDF_EXTRACTION");
+  }
+  try {
+    return await new Promise<string>((resolve, reject) => {
+      const worker = new Worker(PDF_EXTRACT_WORKER_SCRIPT, {
+        eval: true,
+        workerData: {
+          buffer: file.buffer,
+          mimetype: file.mimetype,
+          originalname: file.originalname,
+          cwd: process.cwd(),
+        },
+      });
+      let finished = false;
+      const timer = setTimeout(() => {
+        if (finished) return;
+        finished = true;
+        worker.terminate().catch(() => {});
+        reject(new Error("PDF_EXTRACT_TIMEOUT"));
+      }, PDF_WORKER_TIMEOUT_MS);
+
+      worker.on("message", (msg: { ok: boolean; text?: string; engine?: string; error?: string }) => {
+        if (finished) return;
+        finished = true;
+        clearTimeout(timer);
+        worker.terminate().catch(() => {});
+        if (msg?.ok) {
+          if (msg.text && msg.text.length > 15) {
+            console.log(`[PDF Worker:${msg.engine}] Extracted ${msg.text.length} chars off-thread`);
+          }
+          resolve(msg.text || "");
+        } else {
+          reject(new Error(msg?.error || "Worker extraction error"));
+        }
+      });
+
+      worker.on("error", (err) => {
+        if (finished) return;
+        finished = true;
+        clearTimeout(timer);
+        worker.terminate().catch(() => {});
+        reject(err);
+      });
+    });
+  } catch (workerErr) {
+    console.warn("[PDF Worker] Falling back to in-process extraction:", (workerErr as any)?.message || workerErr);
+    return await extractTextFromFile(file);
+  } finally {
+    release();
+  }
+}
+
+function buildLocalFallbackResumeAnalysis(
+  text: string,
+  features: ResumeFeatures,
+  skills: string[],
+  experience: any[],
+  education: any[],
+  fastScoreHint?: number | null,
+) {
+  const hasContact = /@/.test(text) || /\+?\d[\d\s\-()]{7,}/.test(text);
+  const contactScore = hasContact ? (features.links.length > 0 ? 3 : 2) : 1;
+  const summaryScore = features.hasSummarySection ? 4 : (features.wordCount >= 180 ? 3 : 1);
+  const expScore = experience.length >= 2 ? 20 : experience.length === 1 ? 14 : (/\bintern/i.test(text) ? 10 : 4);
+  const projScore = Math.min(22, Math.max(features.projectCount * 6, features.hasMetrics ? 12 : 6));
+  const skillScore = Math.min(18, Math.max(skills.length * 2, 6));
+  const eduScore = education.length > 0 || /\b(b\.?tech|b\.?e|bachelor|master|m\.?tech|mca|university|college|cgpa|gpa)\b/i.test(text) ? 8 : 4;
+  const formatScore = features.wordCount >= 180 && features.wordCount <= 950 ? 3 : 2;
+  const readScore = features.hasMetrics ? 3 : 2;
+
+  const heuristicTotal = Math.min(84, Math.max(38,
+    contactScore + summaryScore + expScore + projScore + skillScore + eduScore + formatScore + readScore
+  ));
+  const blended = typeof fastScoreHint === "number" && fastScoreHint > 0
+    ? Math.min(86, Math.max(38, Math.round(heuristicTotal * 0.65 + fastScoreHint * 0.35)))
+    : heuristicTotal;
+
+  return {
+    score: blended,
+    technicalDepthScore: Math.min(85, Math.max(35, Math.round(blended * 0.92))),
+    atsEvaluation: {
+      overall_score: blended,
+      aiFallback: true,
+      sections: {
+        contact_info: { score: contactScore, max: 3 },
+        summary: { score: summaryScore, max: 5 },
+        experience: { score: expScore, max: 30 },
+        projects: { score: projScore, max: 25 },
+        skills: { score: skillScore, max: 20 },
+        education: { score: eduScore, max: 10 },
+        formatting: { score: formatScore, max: 4 },
+        readability: { score: readScore, max: 3 },
+      },
+    },
+    strengths: [
+      skills.length >= 5 ? `Strong technical keyword coverage (${skills.slice(0, 6).join(", ")})` : "Clean readable document structure",
+      features.hasMetrics ? "Includes quantified impact metrics" : "Contains structured sections for ATS parsing",
+    ],
+    improvements: [
+      ...(!features.hasMetrics ? ["Add quantified percentages, latency, or user metrics to project/experience bullets."] : []),
+      ...(!features.hasGithub ? ["Include a clickable GitHub or portfolio URL to boost engineering verification."] : []),
+      ...(!features.hasSummarySection ? ["Add a concise 2-line targeted career summary at the top."] : []),
+    ],
+    suggestions: [
+      ...(!features.hasMetrics ? ["Quantify project impact with concrete numbers (e.g., latency reduction, users served, accuracy)."] : []),
+      ...(!features.hasGithub ? ["Add your GitHub or portfolio link in the header for recruiter verification."] : []),
+      ...(skills.length < 8 ? ["Expand your core technical skills section with frameworks, databases, and cloud tools you used."] : []),
+      "Tailor your top project bullets with action verbs matching target job descriptions.",
+    ],
+  };
+}
 
 async function extractTextFromFile(file: Express.Multer.File): Promise<string> {
   try {
@@ -429,6 +704,14 @@ function getAvatarGender(interviewCount: number): 'male' | 'female' {
     return interviewCount % 2 === 0 ? 'female' : 'male';
   }
   return Math.random() > 0.5 ? 'male' : 'female';
+}
+
+function parseResumeLocalFallback(content: string): { skills: string[]; experience: any[]; education: any[] } {
+  return {
+    skills: extractSkillsFallback(content),
+    experience: extractExperienceFallback(content),
+    education: extractEducationFallback(content),
+  };
 }
 
 async function parseResume(content: string): Promise<{ skills: string[]; experience: any[]; education: any[] }> {
@@ -1437,6 +1720,7 @@ async function finalizeInterviewEvaluation(
   if (validAnsweredQuestions.length > 0) {
     storage.getUser(ownerId).then((owner) => {
       if (owner && owner.slotDate && owner.slotStatus !== 'completed') {
+        invalidateUserAuthCache(ownerId);
         return storage.updateUser(ownerId, { slotStatus: 'completed' });
       }
     }).catch((slotErr) => console.warn('[SlotStatus Update Warning]:', slotErr));
@@ -1999,11 +2283,16 @@ export async function registerRoutes(server: Server, app: Express): Promise<Serv
     return true;
   }
 
-  app.post('/api/auth/login', (req, res, next) => {
+  app.post('/api/auth/login', async (req, res, next) => {
     const ip = getClientIp(req);
     const identifier = req.body?.identifier || req.body?.email || '';
     if (!checkLoginRateLimit(ip, identifier)) {
       return res.status(429).json({ message: "Too many login attempts. Please try again in 1 minute." });
+    }
+    const rl = await checkFixedWindowRateLimit(`rl:login:${ip}`, 20, 60);
+    if (!rl.allowed) {
+      res.setHeader("Retry-After", String(rl.retryAfterSeconds));
+      return res.status(429).json({ message: "Too many login attempts. Please try again shortly." });
     }
     next();
   }, loginHandler);
@@ -2033,6 +2322,7 @@ export async function registerRoutes(server: Server, app: Express): Promise<Serv
       }
 
       const updated = await storage.updateUser(userId, updateData as any);
+      invalidateUserAuthCache(userId);
       const { passwordHash, ...responseUser } = updated as any;
       res.json(responseUser);
     } catch (error: any) {
@@ -2073,6 +2363,7 @@ export async function registerRoutes(server: Server, app: Express): Promise<Serv
       // Hash new password and update
       const hashedPassword = await hashPassword(data.newPassword);
       await storage.updateUser(userId, { passwordHash: hashedPassword } as any);
+      invalidateUserAuthCache(userId);
 
       res.json({ message: "Password updated successfully" });
     } catch (error: any) {
@@ -2103,6 +2394,10 @@ export async function registerRoutes(server: Server, app: Express): Promise<Serv
   app.get('/api/resume', isAuthenticated, async (req: any, res) => {
     try {
       const userId = req.userId;
+      const cachedResume = await cacheGetJson<any>(`resume:user:${userId}`);
+      if (cachedResume) {
+        return res.json(cachedResume);
+      }
       const resume = await storage.getResumeByUserId(userId);
       if (!resume) {
         // Return empty resume object instead of 404
@@ -2115,6 +2410,7 @@ export async function registerRoutes(server: Server, app: Express): Promise<Serv
           score: 0,
         });
       }
+      void cacheSetJson(`resume:user:${userId}`, resume, 300);
       res.json(resume);
     } catch (error) {
       console.error("Error fetching resume:", error);
@@ -2150,15 +2446,36 @@ export async function registerRoutes(server: Server, app: Express): Promise<Serv
   });
 
   app.post('/api/resume/upload', isAuthenticated, upload.single('resume'), async (req: any, res) => {
+    const userId = req.userId;
+    if (!userId) {
+      return res.status(401).json({ message: "Unauthorized" });
+    }
+    if (inflightResumeUploadUsers.has(userId)) {
+      res.setHeader("Retry-After", "4");
+      return res.status(429).json({
+        message: "Your previous resume upload is still processing. Please wait a few seconds.",
+      });
+    }
+    const uploadLockToken = await acquireDistributedLock(`lock:upload:${userId}`, 35_000);
+    if (uploadLockToken === null) {
+      // Only reject if Redis is up and another worker actively holds the lock
+      const existingRedisLock = await cacheGetJson<string>(`lock:upload:${userId}`);
+      if (existingRedisLock) {
+        res.setHeader("Retry-After", "4");
+        return res.status(429).json({
+          message: "Your previous resume upload is still processing on another worker. Please wait a few seconds.",
+        });
+      }
+    }
+    inflightResumeUploadUsers.add(userId);
     try {
-      const userId = req.userId;
       const file = req.file;
 
       if (!file) {
         return res.status(400).json({ message: "No file uploaded" });
       }
 
-      const rawText = await extractTextFromFile(file);
+      const rawText = await extractTextFromFileOffThread(file);
       if (!rawText || rawText.trim().length < 15) {
         return res.status(400).json({
           message: "Unable to extract text from your resume PDF. Please ensure the document is a text-based PDF/DOCX file and not an image-only scan."
@@ -2172,146 +2489,234 @@ export async function registerRoutes(server: Server, app: Express): Promise<Serv
         console.log(`Resume text truncated: original length=${rawText.length}`);
       }
 
+      const normalizedForHash = sanitizedFullText.replace(/\s+/g, " ").trim();
+      const resumeContentHash = createHash("sha256").update(normalizedForHash).digest("hex");
+
       const resumeFeatures = analyzeResumeFeatures(sanitizedFullText);
       const aiContent = sanitizedFullText.slice(0, MAX_AI_CONTENT_LENGTH);
       const parseContent = sanitizedFullText.slice(0, MAX_PARSE_CONTENT_LENGTH);
       const defaultParsed = { skills: [], experience: [], education: [] };
 
-      // Kick-off parsing + AI analysis concurrently with timeouts
-      const parsePromise = withTimeout(
-        parseResume(parseContent),
-        PARSE_TIMEOUT_MS,
-        defaultParsed,
-        "Resume parsing"
-      );
-      const aiAnalysisPromise = withTimeout(
-        pythonAI.analyzeResumeWithAI(aiContent),
-        AI_ANALYSIS_TIMEOUT_MS,
-        null,
-        "AI resume analysis"
-      );
+      // Re-uploading the exact same resume content must yield deterministic ATS scores
+      const existingResumeForCache = await storage.getResumeByUserId(userId);
+      const hashOf = (txt: unknown) =>
+        typeof txt === "string" && txt.trim().length >= 15
+          ? createHash("sha256").update(txt.replace(/\s+/g, " ").trim()).digest("hex")
+          : null;
+      const isValidCachedResume = (r: any) =>
+        Boolean(r && (r.overallScore ?? 0) > 0 && (r.parsedData as any)?.atsEvaluation && !(r.parsedData as any)?.atsEvaluation?.aiFallback);
 
-      const [aiAnalysis, parsedResult] = await Promise.all([aiAnalysisPromise, parsePromise]);
-      const { skills: parsedSkills, experience, education } = parsedResult || defaultParsed;
+      let reusedResumeRecord: any = null;
+      if (existingResumeForCache && isValidCachedResume(existingResumeForCache)) {
+        const pd = (existingResumeForCache.parsedData as any) || {};
+        if (pd.contentHash === resumeContentHash || hashOf(pd.raw) === resumeContentHash) {
+          reusedResumeRecord = existingResumeForCache;
+        }
+      }
+      if (!reusedResumeRecord) {
+        const redisHashCached = await cacheGetJson<any>(`resume:hash:${resumeContentHash}`);
+        if (redisHashCached && isValidCachedResume(redisHashCached)) {
+          reusedResumeRecord = redisHashCached;
+        }
+      }
+      if (!reusedResumeRecord) {
+        const [matchingRow] = await db
+          .select()
+          .from(resumes)
+          .where(sql`${resumes.parsedData}->>'contentHash' = ${resumeContentHash}`)
+          .limit(1);
+        if (matchingRow && isValidCachedResume(matchingRow)) {
+          reusedResumeRecord = matchingRow;
+        }
+      }
 
-      // Get AI-powered resume analysis FIRST (includes skills extraction)
       let overallScore = 0;
       let suggestions: string[] = [];
       let strengths: string[] = [];
       let improvements: string[] = [];
-      let aiSkills: string[] = [];
+      let finalSkills: string[] = [];
+      let experience: any[] = [];
+      let education: any[] = [];
+      let aiAnalysisData: any = null;
       let hiringAgentEvaluation: any = null;
       let atsEvaluation: any = null;
       let technicalDepthScore: number | null = null;
 
-      if (aiAnalysis) {
-        overallScore = aiAnalysis.score || overallScore;
-        suggestions = aiAnalysis.suggestions || [];
-        strengths = aiAnalysis.strengths || [];
-        improvements = aiAnalysis.improvements || [];
-        aiSkills = aiAnalysis.skills || [];
-        hiringAgentEvaluation = aiAnalysis.hiringAgentEvaluation || null;
-        atsEvaluation = aiAnalysis.atsEvaluation || null;
-        technicalDepthScore = aiAnalysis.technicalDepthScore ?? null;
-        console.log(`AI Analysis: ATS=${overallScore}%, TechDepth=${technicalDepthScore ?? 'N/A'}%, Suggestions=${suggestions.length}, Skills=${aiSkills.length}`);
+      if (reusedResumeRecord) {
+        const pd = (reusedResumeRecord.parsedData as any) || {};
+        overallScore = Number(reusedResumeRecord.overallScore || 0);
+        technicalDepthScore = pd.technicalDepthScore ?? null;
+        atsEvaluation = pd.atsEvaluation || null;
+        hiringAgentEvaluation = pd.hiringAgentEvaluation || null;
+        aiAnalysisData = pd.aiAnalysis || null;
+        suggestions = Array.isArray(pd.suggestions) ? pd.suggestions : [];
+        strengths = Array.isArray(pd.strengths) ? pd.strengths : [];
+        improvements = Array.isArray(pd.improvements) ? pd.improvements : [];
+        finalSkills = Array.isArray(reusedResumeRecord.skills) ? reusedResumeRecord.skills : [];
+        experience = Array.isArray(reusedResumeRecord.experience) ? reusedResumeRecord.experience : [];
+        education = Array.isArray(reusedResumeRecord.education) ? reusedResumeRecord.education : [];
+        console.log(`Resume deterministic cache hit: User=${userId}, Hash=${resumeContentHash.slice(0, 12)}, ATS=${overallScore}%`);
       } else {
-        console.log("AI analysis unavailable, falling back to fast scoring");
-        const scoreResult = await withTimeout(
-          pythonAI.scoreResume(aiContent),
-          SCORE_TIMEOUT_MS,
-          null,
-          "Resume scoring"
-        );
-        if (scoreResult?.overall_score) {
-          overallScore = scoreResult.overall_score;
+        // Coalesce identical in-flight resume hashes so bursts of identical files only execute 1 AI evaluation
+        let sharedAiRun = inflightResumeAiByHash.get(resumeContentHash);
+        if (!sharedAiRun) {
+          sharedAiRun = (async () => {
+            const releaseAi = await aiResumeSemaphore.acquire(AI_QUEUE_WAIT_TIMEOUT_MS);
+            if (!releaseAi) {
+              console.warn(`[Resume AI] Queue saturated (>18s wait) for hash=${resumeContentHash.slice(0, 12)}; using instant deterministic fallback`);
+              return { aiAnalysis: null, parsedResult: await parseResumeLocalFallback(parseContent), fastScoreHint: null };
+            }
+            try {
+              const parsePromise = withTimeout(
+                parseResume(parseContent),
+                PARSE_TIMEOUT_MS,
+                defaultParsed,
+                "Resume parsing"
+              );
+              const aiAnalysisPromise = withTimeout(
+                pythonAI.analyzeResumeWithAI(aiContent, undefined, AI_ANALYSIS_TIMEOUT_MS),
+                AI_ANALYSIS_TIMEOUT_MS + 1000,
+                null,
+                "AI resume analysis"
+              );
+              const [aiAnalysis, parsedResult] = await Promise.all([aiAnalysisPromise, parsePromise]);
+              let fastScoreHint: number | null = null;
+              if (!aiAnalysis) {
+                const scoreResult = await withTimeout(
+                  pythonAI.scoreResume(aiContent, SCORE_TIMEOUT_MS),
+                  SCORE_TIMEOUT_MS + 500,
+                  null,
+                  "Resume scoring"
+                );
+                if (scoreResult?.overall_score) {
+                  fastScoreHint = Number(scoreResult.overall_score);
+                }
+              }
+              return { aiAnalysis, parsedResult, fastScoreHint };
+            } finally {
+              releaseAi();
+            }
+          })().finally(() => {
+            inflightResumeAiByHash.delete(resumeContentHash);
+          });
+          inflightResumeAiByHash.set(resumeContentHash, sharedAiRun);
         }
-      }
 
-      // Clean up and merge skills from AI + parser
-      const candidateSkills = [
-        ...(aiSkills || []),
-        ...(parsedSkills || []),
-      ]
-        .map(s => normalizeSkill((s || "").toString()))
-        .filter(Boolean)
-        // Filter out obvious noise like polite words or generic text
-        .filter(s => !/^(please|thanks|thank you|dear|sir|madam)$/i.test(s))
-        .filter(s => !/^skill[_\s-]?\d+$/i.test(s))
-        // Keep reasonably short skill phrases
-        .filter(s => s.length <= 50);
+        const { aiAnalysis, parsedResult, fastScoreHint } = await sharedAiRun;
+        const { skills: parsedSkills, experience: pExp, education: pEdu } = parsedResult || defaultParsed;
+        experience = pExp || [];
+        education = pEdu || [];
 
-      // Deduplicate while preserving order (case-insensitive)
-      const seen = new Set<string>();
-      let finalSkills = candidateSkills.filter(skill => {
-        const key = skill.toLowerCase();
-        if (seen.has(key)) return false;
-        seen.add(key);
-        return true;
-      });
-
-      if (finalSkills.length === 0) {
-        finalSkills = detectSkillsFromText(sanitizedFullText);
-      }
-
-      // Clean & tailor suggestions
-      suggestions = dedupeSuggestions(suggestions);
-      suggestions = suggestions.filter(s => shouldKeepSuggestion(s, resumeFeatures));
-
-      const alreadyOptimized = isResumeAlreadyWellOptimized(resumeFeatures);
-
-      if (!alreadyOptimized) {
-        if (suggestions.length < 4) {
-          for (const candidate of genericSuggestionPool) {
-            if (!candidate.condition(resumeFeatures)) continue;
-            if (suggestions.some(existing => existing.toLowerCase() === candidate.text.toLowerCase())) continue;
-            suggestions.push(candidate.text);
-            if (suggestions.length >= 4) break;
-          }
+        let aiSkills: string[] = [];
+        if (aiAnalysis) {
+          overallScore = aiAnalysis.score || overallScore;
+          suggestions = aiAnalysis.suggestions || [];
+          strengths = aiAnalysis.strengths || [];
+          improvements = aiAnalysis.improvements || [];
+          aiSkills = aiAnalysis.skills || [];
+          aiAnalysisData = aiAnalysis.analysis || null;
+          hiringAgentEvaluation = aiAnalysis.hiringAgentEvaluation || null;
+          atsEvaluation = aiAnalysis.atsEvaluation || null;
+          technicalDepthScore = aiAnalysis.technicalDepthScore ?? null;
+          console.log(`AI Analysis: ATS=${overallScore}%, TechDepth=${technicalDepthScore ?? 'N/A'}%, Suggestions=${suggestions.length}, Skills=${aiSkills.length}`);
         }
-        if (suggestions.length < 4) {
-          for (const evergreen of evergreenSuggestionPool) {
-            if (suggestions.some(existing => existing.toLowerCase() === evergreen.toLowerCase())) continue;
-            suggestions.push(evergreen);
-            if (suggestions.length >= 4) break;
-          }
-        }
-      } else if (suggestions.length === 0) {
-        // Resume already meets most best practices – return a single high-level confirmation tip
-        suggestions.push(
-          "Your resume already follows key best practices (metrics, projects, links, and structure). Focus on tailoring it to each specific job description."
-        );
-      }
-      if (suggestions.length > 8) {
-        suggestions = suggestions.slice(0, 8);
-      }
 
-      if (suggestions.length > 0) {
-        const paraphraseSeedBase = `${userId}-${resumeFeatures.wordCount}-${file.originalname}-${finalSkills.length}-${randomUUID()}`;
-        const usedVariants = new Set<string>();
-        suggestions = suggestions.map((text, index) => {
-          let variant = paraphraseSuggestion(text, `${paraphraseSeedBase}-${index}`);
-          let attempts = 0;
-          while (usedVariants.has(variant.toLowerCase()) && attempts < 3) {
-            attempts++;
-            variant = paraphraseSuggestion(text, `${paraphraseSeedBase}-${index}-${attempts}`);
-          }
-          usedVariants.add(variant.toLowerCase());
-          return variant;
+        // Clean up and merge skills from AI + parser BEFORE deterministic fallback calculation
+        const candidateSkills = [
+          ...(aiSkills || []),
+          ...(parsedSkills || []),
+        ]
+          .map(s => normalizeSkill((s || "").toString()))
+          .filter(Boolean)
+          .filter(s => !/^(please|thanks|thank you|dear|sir|madam)$/i.test(s))
+          .filter(s => !/^skill[_\s-]?\d+$/i.test(s))
+          .filter(s => s.length <= 50);
+
+        const seen = new Set<string>();
+        finalSkills = candidateSkills.filter(skill => {
+          const key = skill.toLowerCase();
+          if (seen.has(key)) return false;
+          seen.add(key);
+          return true;
         });
-      }
 
-      // Persist original uploaded file to disk in fullname_rollnumber format and clean up old files
-      let fileUrl = "";
-      let existingResume: any = null;
-      try {
-        const user = await storage.getUser(userId);
-        existingResume = await storage.getResumeByUserId(userId);
-        const uploadDir = path.resolve(process.cwd(), 'uploads', 'resumes');
-        if (!fs.existsSync(uploadDir)) {
-          fs.mkdirSync(uploadDir, { recursive: true });
+        if (finalSkills.length === 0) {
+          finalSkills = detectSkillsFromText(sanitizedFullText);
         }
 
-        // Construct clean fullname_rollnumber filename
+        // Never save Score=0 for a valid readable resume if AI analysis was unavailable
+        if (!aiAnalysis || overallScore <= 0) {
+          const localFallback = buildLocalFallbackResumeAnalysis(
+            sanitizedFullText,
+            resumeFeatures,
+            finalSkills,
+            experience,
+            education,
+            fastScoreHint,
+          );
+          overallScore = localFallback.score;
+          technicalDepthScore = technicalDepthScore ?? localFallback.technicalDepthScore;
+          atsEvaluation = atsEvaluation || localFallback.atsEvaluation;
+          if (strengths.length === 0) strengths = localFallback.strengths;
+          if (improvements.length === 0) improvements = localFallback.improvements;
+          if (suggestions.length === 0) suggestions = localFallback.suggestions;
+          console.log(`AI analysis unavailable/saturated — deterministic fallback ATS=${overallScore}% (User=${userId})`);
+        }
+
+        suggestions = dedupeSuggestions(suggestions);
+        suggestions = suggestions.filter(s => shouldKeepSuggestion(s, resumeFeatures));
+
+        const alreadyOptimized = isResumeAlreadyWellOptimized(resumeFeatures);
+
+        if (!alreadyOptimized) {
+          if (suggestions.length < 4) {
+            for (const candidate of genericSuggestionPool) {
+              if (!candidate.condition(resumeFeatures)) continue;
+              if (suggestions.some(existing => existing.toLowerCase() === candidate.text.toLowerCase())) continue;
+              suggestions.push(candidate.text);
+              if (suggestions.length >= 4) break;
+            }
+          }
+          if (suggestions.length < 4) {
+            for (const evergreen of evergreenSuggestionPool) {
+              if (suggestions.some(existing => existing.toLowerCase() === evergreen.toLowerCase())) continue;
+              suggestions.push(evergreen);
+              if (suggestions.length >= 4) break;
+            }
+          }
+        } else if (suggestions.length === 0) {
+          suggestions.push(
+            "Your resume already follows key best practices (metrics, projects, links, and structure). Focus on tailoring it to each specific job description."
+          );
+        }
+        if (suggestions.length > 8) {
+          suggestions = suggestions.slice(0, 8);
+        }
+
+        if (suggestions.length > 0) {
+          const paraphraseSeedBase = `${userId}-${resumeFeatures.wordCount}-${finalSkills.length}-${resumeContentHash.slice(0, 12)}`;
+          const usedVariants = new Set<string>();
+          suggestions = suggestions.map((text, index) => {
+            let variant = paraphraseSuggestion(text, `${paraphraseSeedBase}-${index}`);
+            let attempts = 0;
+            while (usedVariants.has(variant.toLowerCase()) && attempts < 3) {
+              attempts++;
+              variant = paraphraseSuggestion(text, `${paraphraseSeedBase}-${index}-${attempts}`);
+            }
+            usedVariants.add(variant.toLowerCase());
+            return variant;
+          });
+        }
+      }
+
+      // Persist original uploaded file asynchronously to avoid blocking the event loop
+      let fileUrl = "";
+      const existingResume: any = existingResumeForCache;
+      try {
+        const user = req.user || await storage.getUser(userId);
+        const uploadDir = path.resolve(process.cwd(), 'uploads', 'resumes');
+        await fs.promises.mkdir(uploadDir, { recursive: true });
+
         // Validate magic bytes to verify actual binary format matches declared extension
         const rawExt = path.extname(file.originalname).toLowerCase();
         if (rawExt === '.pdf') {
@@ -2328,15 +2733,14 @@ export async function registerRoutes(server: Server, app: Express): Promise<Serv
 
         const cleanRollNumber = (user?.rollNumber || user?.email?.split('@')[0] || userId).trim().replace(/[^a-zA-Z0-9]/g, '_');
         const safeExt = rawExt === '.docx' ? '.docx' : (rawExt === '.doc' ? '.doc' : '.pdf');
-        // Uniquely scoped to userId and timestamp to guarantee zero cross-tenant naming collision
         const safeFileName = `${userId}_${cleanRollNumber || 'resume'}_${Date.now()}${safeExt}`;
 
         // Strictly delete ONLY this specific user's previous resume file recorded in PostgreSQL
         if (existingResume && existingResume.fileUrl) {
           try {
             const oldFilePath = path.resolve(process.cwd(), existingResume.fileUrl.replace(/^\//, ''));
-            if (oldFilePath.startsWith(uploadDir) && fs.existsSync(oldFilePath)) {
-              fs.unlinkSync(oldFilePath);
+            if (oldFilePath.startsWith(uploadDir)) {
+              await fs.promises.unlink(oldFilePath).catch(() => {});
               console.log(`[Storage Cleanup] Deleted previous resume file for user ${userId}: ${oldFilePath}`);
             }
           } catch (cleanupErr) {
@@ -2345,7 +2749,9 @@ export async function registerRoutes(server: Server, app: Express): Promise<Serv
         }
 
         const filePath = path.join(uploadDir, safeFileName);
-        fs.writeFileSync(filePath, file.buffer);
+        await fs.promises.writeFile(filePath, file.buffer);
+        // Release upload buffer immediately so V8 can reclaim memory under concurrent load
+        file.buffer = Buffer.alloc(0);
         fileUrl = `/uploads/resumes/${safeFileName}`;
         console.log(`[Storage] Saved resume as: ${safeFileName}`);
       } catch (fileErr) {
@@ -2357,8 +2763,9 @@ export async function registerRoutes(server: Server, app: Express): Promise<Serv
         fileName: file.originalname,
         fileUrl,
         parsedData: {
+          contentHash: resumeContentHash,
           raw: sanitizedFullText.substring(0, RAW_RESUME_STORE_LENGTH),
-          aiAnalysis: aiAnalysis?.analysis || null,
+          aiAnalysis: aiAnalysisData,
           hiringAgentEvaluation: hiringAgentEvaluation,
           atsEvaluation: atsEvaluation,
           technicalDepthScore: technicalDepthScore,
@@ -2380,12 +2787,26 @@ export async function registerRoutes(server: Server, app: Express): Promise<Serv
         ? await storage.updateResume(existingResume.id, resumePayload as any)
         : await storage.createResume(resumePayload);
 
+      void cacheSetJson(`resume:user:${userId}`, resume, 300);
+      if (isValidCachedResume(resume)) {
+        void cacheSetJson(`resume:hash:${resumeContentHash}`, resume, 604800);
+      }
+
       console.log(`Resume updated/created: User=${userId}, Skills=${finalSkills.length}, Score=${overallScore}`);
 
       res.json(resume);
-    } catch (error) {
+    } catch (error: any) {
+      if (error?.message === "SERVER_BUSY_PDF_EXTRACTION") {
+        res.setHeader("Retry-After", "4");
+        return res.status(503).json({ message: "Server is busy processing resume uploads. Please retry in a few seconds." });
+      }
       console.error("Error uploading resume:", error);
       res.status(500).json({ message: "Failed to upload resume" });
+    } finally {
+      inflightResumeUploadUsers.delete(userId);
+      if (uploadLockToken) {
+        void releaseDistributedLock(`lock:upload:${userId}`, uploadLockToken);
+      }
     }
   });
 
@@ -2647,6 +3068,259 @@ export async function registerRoutes(server: Server, app: Express): Promise<Serv
     }
   });
 
+  app.get('/api/career-ops/scanned-jobs', isAuthenticated, async (req: any, res) => {
+    try {
+      const q = typeof req.query.q === 'string' ? req.query.q : '';
+      const ats = typeof req.query.ats === 'string' ? req.query.ats : 'all';
+      const experienceBand = typeof req.query.experienceBand === 'string' ? req.query.experienceBand : 'all';
+      const archetype = typeof req.query.archetype === 'string' ? req.query.archetype : 'all';
+      const company = typeof req.query.company === 'string' ? req.query.company : 'all';
+      const remoteOnly = req.query.remoteOnly === 'true' || req.query.remoteOnly === '1';
+      const eligibleOnly = req.query.eligibleOnly === 'true' || req.query.eligibleOnly === '1';
+      const pinnedOnly = req.query.pinnedOnly === 'true' || req.query.pinnedOnly === '1';
+      const indiaOnly = req.query.indiaOnly !== 'false' && req.query.indiaOnly !== '0';
+      const freshDays = req.query.freshDays ? Number(req.query.freshDays) : undefined;
+      const sort = req.query.sort === 'recent' ? 'recent' : req.query.sort === 'best_fit' ? 'best_fit' : undefined;
+      const page = req.query.page ? Number(req.query.page) : undefined;
+      const limit = req.query.limit ? Number(req.query.limit) : 12;
+      const offset = req.query.offset ? Number(req.query.offset) : 0;
+
+      const feed = await getEnrichedScannedJobsFeedForStudent({
+        userId: req.userId,
+        query: q,
+        ats,
+        experienceBand,
+        archetype,
+        company,
+        remoteOnly,
+        eligibleOnly,
+        pinnedOnly,
+        indiaOnly,
+        freshDays: Number.isFinite(freshDays) ? freshDays : undefined,
+        sort,
+        page: Number.isFinite(page) ? page : undefined,
+        limit,
+        offset,
+      });
+      res.json(feed);
+    } catch (error: any) {
+      console.error("Career-Ops scanned-jobs feed error:", error);
+      res.status(500).json({ message: error?.message || "Failed to load cached jobs catalog." });
+    }
+  });
+
+  app.get('/api/career-ops/scanned-jobs/:jobId', isAuthenticated, async (req: any, res) => {
+    try {
+      const jobId = String(req.params.jobId || '').trim();
+      if (!jobId) {
+        return res.status(400).json({ message: "Valid scanned jobId is required." });
+      }
+      const preview = await getScannedJobPreviewForStudent(jobId, req.userId);
+      res.json(preview);
+    } catch (error: any) {
+      const status = /not found/i.test(error?.message || "") ? 404 : /closed|expired/i.test(error?.message || "") ? 410 : 400;
+      res.status(status).json({ message: error?.message || "Failed to load job details." });
+    }
+  });
+
+  app.post('/api/career-ops/scanned-jobs/:jobId/match', isAuthenticated, async (req: any, res) => {
+    try {
+      const userId = req.userId;
+      const scannedJobId = String(req.params.jobId || '').trim();
+      if (!scannedJobId) {
+        return res.status(400).json({ message: "Valid scanned jobId is required." });
+      }
+
+      const user = await storage.getUser(userId);
+      if (!user) return res.status(404).json({ message: "User not found" });
+
+      const resume = await storage.getResumeByUserId(userId);
+      if (!resume || !(resume.parsedData as any)?.raw) {
+        return res.status(400).json({
+          message: "Please upload your base resume first so Career-Ops can match this job against your profile.",
+        });
+      }
+
+      const { autoTailor, maxPages, forceRefresh } = req.body || {};
+      if (forceRefresh && !checkCareerOpsRateLimit(userId)) {
+        return res.status(429).json({ message: "Too many Career-Ops evaluations. Please wait a few minutes." });
+      }
+
+      const job = await startScannedJobMatchPipelineJob({
+        user,
+        resume,
+        scannedJobId,
+        autoTailor: Boolean(autoTailor),
+        maxPages: maxPages === 2 ? 2 : 1,
+        forceRefresh: Boolean(forceRefresh),
+      });
+
+      // Only count non-cached misses against the heavy LLM rate bucket
+      if (!job.cacheHit && !forceRefresh && !checkCareerOpsRateLimit(userId)) {
+        return res.status(429).json({ message: "Too many Career-Ops evaluations. Please wait a few minutes." });
+      }
+
+      res.json({
+        jobId: job.jobId,
+        stage: job.stage,
+        pct: job.pct,
+        message: job.message,
+        cacheHit: Boolean(job.cacheHit),
+        applicationId: job.applicationId,
+        application: job.application,
+      });
+    } catch (error: any) {
+      console.error("Career-Ops match-by-jobId error:", error);
+      const status = /already have \d+ active/i.test(error?.message || "") ? 429 : /not found/i.test(error?.message || "") ? 404 : 400;
+      res.status(status).json({ message: error?.message || "Failed to match scanned job." });
+    }
+  });
+
+  app.get('/api/career-ops/admin/scan-status', isAuthenticated, isAdmin, async (_req: any, res) => {
+    try {
+      res.json(await getCampusScannerStatus());
+    } catch (error: any) {
+      res.status(500).json({ message: error?.message || "Failed to read scanner status." });
+    }
+  });
+
+  app.post('/api/career-ops/admin/scan-now', isAuthenticated, isAdmin, async (req: any, res) => {
+    try {
+      const maxBoards = req.body?.maxBoards ? Number(req.body.maxBoards) : 30;
+      const ignoreBackoff = Boolean(req.body?.ignoreBackoff);
+      const wait = Boolean(req.body?.wait);
+      if (wait) {
+        const summary = await runCampusJobScanCycle({
+          reason: "admin-manual-sync",
+          maxBoards,
+          ignoreBackoff,
+        });
+        return res.json({ started: true, completed: true, summary });
+      }
+      void runCampusJobScanCycle({
+        reason: "admin-manual-async",
+        maxBoards,
+        ignoreBackoff,
+      }).catch((err) => {
+        console.warn("[CareerOpsScanner] Manual admin scan failed:", err?.message);
+      });
+      res.json({ started: true, completed: false, message: "Campus job scan started in background." });
+    } catch (error: any) {
+      res.status(500).json({ message: error?.message || "Failed to trigger campus job scan." });
+    }
+  });
+
+  // Dedicated Admin Career-Ops Command Center APIs
+  app.get('/api/admin/career-ops/overview', isAuthenticated, isAdmin, async (_req: any, res) => {
+    try {
+      res.json(await getAdminCareerOpsDashboardData());
+    } catch (error: any) {
+      console.error("Admin Career-Ops overview error:", error);
+      res.status(500).json({ message: error?.message || "Failed to load Admin Career-Ops overview." });
+    }
+  });
+
+  app.get('/api/admin/career-ops/jobs', isAuthenticated, isAdmin, async (req: any, res) => {
+    try {
+      const statusFilter = (typeof req.query.status === 'string' ? req.query.status : 'active') as any;
+      const q = typeof req.query.q === 'string' ? req.query.q : '';
+      const experienceBand = typeof req.query.experienceBand === 'string' ? req.query.experienceBand : 'all';
+      const limit = req.query.limit ? Math.min(Math.max(Number(req.query.limit), 1), 100) : 18;
+      const page = req.query.page ? Math.max(Number(req.query.page), 1) : 1;
+      const offset = (page - 1) * limit;
+
+      const data = await storage.getAdminScannedJobsList({
+        statusFilter,
+        query: q,
+        experienceBand,
+        limit,
+        offset,
+      });
+      res.json({
+        items: data.items,
+        total: data.total,
+        page,
+        limit,
+        totalPages: Math.max(1, Math.ceil(data.total / limit)),
+      });
+    } catch (error: any) {
+      console.error("Admin Career-Ops jobs list error:", error);
+      res.status(500).json({ message: error?.message || "Failed to load cached job catalog." });
+    }
+  });
+
+  app.post('/api/admin/career-ops/jobs/action', isAuthenticated, isAdmin, async (req: any, res) => {
+    try {
+      const { ids, action } = req.body || {};
+      const allowed = new Set(["pin", "unpin", "archive", "restore", "expire", "archive_senior", "archive_non_india"]);
+      if (typeof action !== 'string' || !allowed.has(action)) {
+        return res.status(400).json({ message: "Valid action is required." });
+      }
+      const result = await adminMutateScannedJobs({
+        ids: Array.isArray(ids) ? ids.map(String) : undefined,
+        action: action as any,
+      });
+      res.json(result);
+    } catch (error: any) {
+      res.status(400).json({ message: error?.message || "Failed to update scanned jobs." });
+    }
+  });
+
+  app.post('/api/admin/career-ops/jobs/add-url', isAuthenticated, isAdmin, async (req: any, res) => {
+    try {
+      const { url, company, title, pin } = req.body || {};
+      if (typeof url !== 'string' || !url.trim()) {
+        return res.status(400).json({ message: "Job posting URL is required." });
+      }
+      const created = await addAdminCustomJobUrl({
+        url: url.trim(),
+        company: typeof company === 'string' ? company : undefined,
+        title: typeof title === 'string' ? title : undefined,
+        pin: pin !== false,
+      });
+      res.json(created);
+    } catch (error: any) {
+      res.status(400).json({ message: error?.message || "Failed to add campus job URL." });
+    }
+  });
+
+  app.post('/api/admin/career-ops/scan-config', isAuthenticated, isAdmin, async (req: any, res) => {
+    try {
+      const { boardSlugs, excludeSeniorOnScan, excludeNonIndiaOnScan, includeGlobalRemote, resetBoardBackoff } = req.body || {};
+      const updated = await updateAdminScanConfig({
+        boardSlugs: Array.isArray(boardSlugs) ? boardSlugs.map(String) : undefined,
+        excludeSeniorOnScan: typeof excludeSeniorOnScan === 'boolean' ? excludeSeniorOnScan : undefined,
+        excludeNonIndiaOnScan: typeof excludeNonIndiaOnScan === 'boolean' ? excludeNonIndiaOnScan : undefined,
+        includeGlobalRemote: typeof includeGlobalRemote === 'boolean' ? includeGlobalRemote : undefined,
+        resetBoardBackoff: Boolean(resetBoardBackoff),
+      });
+      res.json(updated);
+    } catch (error: any) {
+      res.status(400).json({ message: error?.message || "Failed to update scanner config." });
+    }
+  });
+
+  app.post('/api/admin/career-ops/scan-jobs', isAuthenticated, isAdmin, async (req: any, res) => {
+    try {
+      const mode = req.body?.mode === 'quick_refresh' || req.body?.mode === 'full_deep' ? req.body.mode : 'discover_new';
+      const sinceDays = req.body?.sinceDays ? Number(req.body.sinceDays) : undefined;
+      const verifyLiveness = Boolean(req.body?.verifyLiveness);
+      const started = await startUnifiedAdminJobScan({ mode, sinceDays, verifyLiveness });
+      res.status(202).json(started);
+    } catch (error: any) {
+      res.status(500).json({ message: error?.message || "Failed to start Career-Ops scan." });
+    }
+  });
+
+  app.get('/api/admin/career-ops/scan-jobs/status', isAuthenticated, isAdmin, async (req: any, res) => {
+    try {
+      const scanId = typeof req.query.scanId === 'string' ? req.query.scanId : undefined;
+      res.json(await getUnifiedAdminScanStatus(scanId));
+    } catch (error: any) {
+      res.status(500).json({ message: error?.message || "Failed to read scan status." });
+    }
+  });
+
   app.get('/api/career-ops/boards', isAuthenticated, async (req: any, res) => {
     try {
       const q = typeof req.query.q === 'string' ? req.query.q : '';
@@ -2661,10 +3335,10 @@ export async function registerRoutes(server: Server, app: Express): Promise<Serv
 
   app.post('/api/career-ops/boards/fetch-jobs', isAuthenticated, async (req: any, res) => {
     try {
-      if (!checkCareerOpsRateLimit(req.userId)) {
-        return res.status(429).json({ message: "Too many board fetches. Please wait a few minutes." });
+      const { careersUrl, name, ats, api, refresh } = req.body || {};
+      if (refresh && !checkCareerOpsRateLimit(req.userId)) {
+        return res.status(429).json({ message: "Too many board refreshes. Please wait a few minutes." });
       }
-      const { careersUrl, name, ats, api } = req.body || {};
       if (typeof careersUrl !== 'string' || !careersUrl.trim() || typeof ats !== 'string' || !ats.trim()) {
         return res.status(400).json({ message: "Employer careersUrl and ats are required." });
       }
@@ -2673,6 +3347,8 @@ export async function registerRoutes(server: Server, app: Express): Promise<Serv
         name: typeof name === 'string' ? name.trim() : "Employer",
         ats: ats.trim(),
         api: typeof api === 'string' ? api.trim() : undefined,
+        userId: req.userId,
+        refresh: Boolean(refresh),
       });
       res.json({ jobs });
     } catch (error: any) {
@@ -2752,7 +3428,7 @@ export async function registerRoutes(server: Server, app: Express): Promise<Serv
 
   app.get('/api/career-ops/jobs/:jobId', isAuthenticated, async (req: any, res) => {
     try {
-      const job = getCareerOpsJob(req.params.jobId, req.userId);
+      const job = await getCareerOpsJobAsync(req.params.jobId, req.userId);
       if (!job) {
         return res.status(404).json({ message: "Pipeline job not found or expired." });
       }
@@ -3716,6 +4392,7 @@ export async function registerRoutes(server: Server, app: Express): Promise<Serv
         } as any)
       );
       await Promise.all(updates);
+      userIds.forEach((id: string) => invalidateUserAuthCache(id));
 
       res.json({ success: true, count: userIds.length, slotDate: canonicalSlotDate });
     } catch (error: any) {
@@ -4440,6 +5117,10 @@ export async function registerRoutes(server: Server, app: Express): Promise<Serv
   app.get('/api/placement-probability', isAuthenticated, async (req: any, res) => {
     try {
       const userId = req.userId;
+      const cachedPlacement = await cacheGetJson<any>(`placement:user:${userId}`);
+      if (cachedPlacement) {
+        return res.json(cachedPlacement);
+      }
       const placement = await storage.getPlacementProbabilityByUserId(userId);
       if (!placement) {
         // Return default placement data instead of 404
@@ -4453,6 +5134,7 @@ export async function registerRoutes(server: Server, app: Express): Promise<Serv
           factors: [],
         });
       }
+      void cacheSetJson(`placement:user:${userId}`, placement, 60);
       res.json(placement);
     } catch (error) {
       console.error("Error fetching placement probability:", error);
@@ -4462,6 +5144,10 @@ export async function registerRoutes(server: Server, app: Express): Promise<Serv
 
   app.get('/api/admin/stats', isAuthenticated, isAdmin, async (req: any, res) => {
     try {
+      const cachedStats = await cacheGetJson<any>("admin:stats:summary");
+      if (cachedStats) {
+        return res.json(cachedStats);
+      }
       // Optimized: Use count methods instead of loading all records
       const totalStudents = await storage.getStudentCount();
       const totalInterviews = await storage.getInterviewCount();
@@ -4472,14 +5158,16 @@ export async function registerRoutes(server: Server, app: Express): Promise<Serv
         ? Math.round((avgScores.technical * 0.6) + (avgScores.hr * 0.4))
         : 0;
 
-      res.json({
+      const payload = {
         totalStudents,
         totalInterviews,
         avgTechnicalScore: avgScores.technical,
         avgHrScore: avgScores.hr,
         avgGdScore: avgScores.gd,
         avgPlacementProb,
-      });
+      };
+      void cacheSetJson("admin:stats:summary", payload, 30);
+      res.json(payload);
     } catch (error) {
       console.error("Error fetching admin stats:", error);
       res.status(500).json({ message: "Failed to fetch admin stats" });
@@ -4663,6 +5351,7 @@ export async function registerRoutes(server: Server, app: Express): Promise<Serv
       }
 
       const updated = await storage.updateUser(studentId, updateData as any);
+      invalidateUserAuthCache(studentId);
       const { passwordHash, ...responseUser } = updated as any;
       res.json(responseUser);
     } catch (error: any) {
@@ -4686,6 +5375,7 @@ export async function registerRoutes(server: Server, app: Express): Promise<Serv
       }
 
       await storage.deleteUser(studentId);
+      invalidateUserAuthCache(studentId);
       res.json({ success: true });
     } catch (error) {
       console.error("Error deleting student:", error);
@@ -4915,6 +5605,7 @@ export async function registerRoutes(server: Server, app: Express): Promise<Serv
                   department: row.branch || existing.department,
                   role: 'student',
                 } as any);
+                invalidateUserAuthCache(existing.id);
                 return { status: 'updated' as const };
               } else {
                 const passwordToHash = row.password && row.password.length > 0 ? row.password : normalizedRoll;
@@ -4973,7 +5664,12 @@ export async function registerRoutes(server: Server, app: Express): Promise<Serv
 
   app.get('/api/admin/skill-gaps', isAuthenticated, isAdmin, async (req: any, res) => {
     try {
+      const cachedGaps = await cacheGetJson<any>("admin:skill-gaps");
+      if (cachedGaps) {
+        return res.json(cachedGaps);
+      }
       const skillGaps = await storage.getSkillGapAnalysis();
+      void cacheSetJson("admin:skill-gaps", skillGaps, 60);
       res.json(skillGaps);
     } catch (error) {
       console.error("Error fetching skill gaps:", error);
@@ -5416,6 +6112,7 @@ export async function registerRoutes(server: Server, app: Express): Promise<Serv
               slotEndTime: endTime24,
               slotStatus: 'active'
             });
+            invalidateUserAuthCache(slot.studentId);
 
             const newInterview = await createFullInterviewWithQuestions({
               userId: slot.studentId,

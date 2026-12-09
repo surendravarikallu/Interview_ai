@@ -1,6 +1,7 @@
 import { sql, relations } from 'drizzle-orm';
 import {
   index,
+  uniqueIndex,
   jsonb,
   pgTable,
   timestamp,
@@ -96,11 +97,64 @@ export const jobDescriptions = pgTable("job_descriptions", {
   index("idx_job_descriptions_user_id").on(table.userId),
 ]);
 
+// Global Scanned Jobs Catalog (shared across all students to avoid re-scraping / re-analyzing JDs)
+export const scannedJobs = pgTable("scanned_jobs", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  dedupKey: varchar("dedup_key", { length: 128 }).notNull(),
+  canonicalUrl: text("canonical_url").notNull(),
+  sourceUrl: text("source_url").notNull(),
+  jdContentHash: varchar("jd_content_hash", { length: 64 }),
+  jdSimhash: varchar("jd_simhash", { length: 16 }),
+  ats: varchar("ats", { length: 48 }).notNull(),
+  boardSlug: varchar("board_slug", { length: 200 }),
+  externalPostingId: varchar("external_posting_id", { length: 200 }),
+  boardName: varchar("board_name", { length: 200 }),
+  boardUrl: text("board_url"),
+  company: varchar("company", { length: 200 }).notNull(),
+  title: varchar("title", { length: 300 }).notNull(),
+  location: varchar("location", { length: 250 }),
+  department: varchar("department", { length: 200 }),
+  isRemote: boolean("is_remote").notNull().default(false),
+  archetype: varchar("archetype", { length: 120 }),
+  experienceBand: varchar("experience_band", { length: 32 }).notNull().default("entry"), // intern | fresher | entry | mid | senior
+  minYearsRequired: integer("min_years_required"),
+  maxYearsRequired: integer("max_years_required"),
+  yearsStatus: varchar("years_status", { length: 32 }), // stated | preferred-only | skill-only | none
+  yearsDisplay: varchar("years_display", { length: 48 }),
+  mustHaveSkills: text("must_have_skills").array(),
+  niceToHaveSkills: text("nice_to_have_skills").array(),
+  jdText: text("jd_text"),
+  cleanJdText: text("clean_jd_text"),
+  postingGuardMeta: jsonb("posting_guard_meta"),
+  liveStatus: varchar("live_status", { length: 24 }).notNull().default("active"), // active | expired | uncertain
+  closureCode: varchar("closure_code", { length: 64 }),
+  isPinned: boolean("is_pinned").notNull().default(false),
+  clarityScore: integer("clarity_score"),
+  softVerbHeavy: boolean("soft_verb_heavy").notNull().default(false),
+  isArchived: boolean("is_archived").notNull().default(false),
+  hydratingUntil: timestamp("hydrating_until"),
+  postedAt: timestamp("posted_at"),
+  jdHydratedAt: timestamp("jd_hydrated_at"),
+  lastCheckedAt: timestamp("last_checked_at").defaultNow(),
+  lastScannedAt: timestamp("last_scanned_at").defaultNow(),
+  createdAt: timestamp("created_at").defaultNow(),
+  updatedAt: timestamp("updated_at").defaultNow(),
+}, (table) => [
+  uniqueIndex("scanned_jobs_dedup_key_uidx").on(table.dedupKey),
+  index("idx_scanned_jobs_feed").on(table.liveStatus, table.isArchived, table.experienceBand, table.postedAt),
+  index("idx_scanned_jobs_pinned_feed").on(table.isPinned, table.liveStatus, table.isArchived),
+  index("idx_scanned_jobs_ats").on(table.ats),
+  index("idx_scanned_jobs_simhash").on(table.jdSimhash),
+]);
+
 // Career-Ops Applications & Tailored CV table
 export const careerApplications = pgTable("career_applications", {
   id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
   userId: varchar("user_id").notNull().references(() => users.id, { onDelete: 'cascade' }),
   resumeId: varchar("resume_id").references(() => resumes.id, { onDelete: 'set null' }),
+  scannedJobId: varchar("scanned_job_id").references(() => scannedJobs.id, { onDelete: 'set null' }),
+  resumeContentHash: varchar("resume_content_hash", { length: 64 }),
+  jdContentHash: varchar("jd_content_hash", { length: 64 }),
   jobTitle: varchar("job_title").notNull(),
   company: varchar("company").notNull(),
   sourceUrl: text("source_url"),
@@ -131,6 +185,7 @@ export const careerApplications = pgTable("career_applications", {
   updatedAt: timestamp("updated_at").defaultNow(),
 }, (table) => [
   index("idx_career_applications_user_id").on(table.userId),
+  index("idx_career_applications_scanned_job_id").on(table.scannedJobId),
 ]);
 
 // Interview table
@@ -326,6 +381,10 @@ export const jobDescriptionsRelations = relations(jobDescriptions, ({ one }) => 
   }),
 }));
 
+export const scannedJobsRelations = relations(scannedJobs, ({ many }) => ({
+  applications: many(careerApplications),
+}));
+
 export const careerApplicationsRelations = relations(careerApplications, ({ one }) => ({
   user: one(users, {
     fields: [careerApplications.userId],
@@ -334,6 +393,10 @@ export const careerApplicationsRelations = relations(careerApplications, ({ one 
   resume: one(resumes, {
     fields: [careerApplications.resumeId],
     references: [resumes.id],
+  }),
+  scannedJob: one(scannedJobs, {
+    fields: [careerApplications.scannedJobId],
+    references: [scannedJobs.id],
   }),
 }));
 
@@ -409,6 +472,12 @@ export const insertJobDescriptionSchema = createInsertSchema(jobDescriptions).om
   createdAt: true,
 });
 
+export const insertScannedJobSchema = createInsertSchema(scannedJobs).omit({
+  id: true,
+  createdAt: true,
+  updatedAt: true,
+});
+
 export const insertCareerApplicationSchema = createInsertSchema(careerApplications).omit({
   id: true,
   createdAt: true,
@@ -477,6 +546,9 @@ export type InsertResume = z.infer<typeof insertResumeSchema>;
 
 export type JobDescription = typeof jobDescriptions.$inferSelect;
 export type InsertJobDescription = z.infer<typeof insertJobDescriptionSchema>;
+
+export type ScannedJob = typeof scannedJobs.$inferSelect;
+export type InsertScannedJob = z.infer<typeof insertScannedJobSchema>;
 
 export type CareerApplication = typeof careerApplications.$inferSelect;
 export type InsertCareerApplication = z.infer<typeof insertCareerApplicationSchema>;

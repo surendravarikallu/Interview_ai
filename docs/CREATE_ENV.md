@@ -2,96 +2,75 @@
 
 ## Overview
 
-Skilnox AI relies on environment variables stored in a `.env` file at the root of the project to manage database credentials, JWT secrets, AI service endpoints, API keys, and server ports.
-
----
-
-## Quick Setup
-
-Copy the provided template to create your `.env` file:
-
-```bash
-# Windows PowerShell
-copy env.template .env
-
-# Linux / macOS
-cp env.template .env
-```
+Skillnox AI loads configuration from `.env` ([server/load-env.ts](file:///C:/Users/Admin/Documents/skillnox_ai/server/load-env.ts)) for PostgreSQL, Redis, JWT auth, Groq/NVIDIA Cloud AI pools, Brevo email delivery, and PM2 cluster settings.
 
 ---
 
 ## Detailed Variable Reference
 
-| Variable Name | Description | Default / Example Value | Required? |
+| Variable Name | Description | Example / Default Value | Required? |
 | :--- | :--- | :--- | :--- |
-| `DATABASE_URL` | PostgreSQL connection string (Neon, Supabase, or local PG) | `postgresql://postgres:password@localhost:5432/interviewai` | **Required** |
-| `JWT_SECRET` | Secret key used for signing session JWT tokens | `super-secret-jwt-key-min-32-chars-long` | **Required** |
-| `SESSION_SECRET` | Secret key for express-session cookie encryption | `super-secret-session-key` | **Required** |
-| `PYTHON_AI_SERVICE_URL` | URL of the FastAPI Python AI microservice | `http://localhost:8000` | **Required** |
-| `NVIDIA_API_KEY` | NVIDIA NIM Cloud API key (Primary LLM & Vision Engine) | `nvapi-...` | **Recommended** |
-| `NVIDIA_API_KEYS` | Comma-separated NVIDIA API keys for high-throughput concurrency | `nvapi-key1,nvapi-key2` | Optional |
-| `NVIDIA_MODEL` | NVIDIA NIM LLM Model identifier | `meta/llama-3.1-8b-instruct` | Optional |
-| `GROQ_API_KEYS` | Comma-separated Groq Cloud API keys for ultra-fast STT | `gsk_key1,gsk_key2` | Recommended |
-| `GROQ_STT_MODEL` | Whisper model specified for Groq STT | `whisper-large-v3-turbo` | Optional |
-| `OLLAMA_BASE_URL` | Local Ollama service endpoint (Local Fallback) | `http://localhost:11434` | Optional |
-| `OLLAMA_MODEL` | Local Ollama model name | `qwen3.5:9b` | Optional |
-| `AI_SERVICE_API_KEY` | Optional security header for Python service | `skilnox_ai_secret_key` | Optional |
-| `PORT` | HTTP port for Node.js Express application | `5000` | Optional (Default: 5000) |
-| `NODE_ENV` | Environment state (`development` / `production`) | `development` | Optional |
-| `SMTP_HOST` | Email SMTP host for scheduling notifications | `smtp.gmail.com` | Optional |
-| `SMTP_PORT` | Email SMTP port | `587` | Optional |
-| `SMTP_USER` | Email SMTP username | `notifications@skilnox.ai` | Optional |
-| `SMTP_PASS` | Email SMTP password / app key | `your_smtp_app_password` | Optional |
+| `DATABASE_URL` | PostgreSQL 18 connection string (`kitaghire`) | `postgresql://postgres:root@localhost:5432/kitaghire` | **Required** |
+| `DB_POOL_MAX` | Max `pg.Pool` connections per Node cluster worker | `20` | Recommended |
+| `JWT_SECRET` | Secret (`>=32` chars) for signing JWT session cookies | `64-char hex string` | **Required** |
+| `REDIS_URL` | Dedicated Skillnox AI Docker Redis URI | `redis://127.0.0.1:6382` | **Recommended** |
+| `REDIS_KEY_PREFIX` | Key namespace prefix in Redis | `skillnoxai:` | Optional (`skillnoxai:`) |
+| `PORT` | Express HTTP/WebSocket cluster port | `5070` | Optional (`5070`) |
+| `NODE_ENV` | Runtime mode (`development` / `production`) | `production` | Optional |
+| `PYTHON_AI_SERVICE_URL` | Primary Python AI FastAPI URL | `http://127.0.0.1:8060` | **Required** |
+| `PYTHON_AI_STANDBY_URL` | Standby Python AI FastAPI URL for failover & load-balancing | `http://127.0.0.1:8061` | Recommended |
+| `PYTHON_AI_PORT` | Port bound by `python-ai/services/api_service.py` | `8060` (`8061` for standby) | Optional |
+| `AI_SERVICE_API_KEY` | Shared `X-API-Key` header between Node, Career-Ops, and Python | `<random-secret>` | **Required** |
+| `CLOUD_LLM_CONCURRENCY` | Max concurrent async Cloud HTTP LLM calls per Python worker | `150` | Recommended |
+| `GROQ_API_KEYS` | Comma-separated Groq Cloud API keys (`LLM` + `Whisper STT`) | `gsk_...,gsk_...` | **Recommended** |
+| `GROQ_LLM_MODEL` | Primary Groq model | `openai/gpt-oss-20b` | Optional |
+| `GROQ_STT_MODEL` | Groq Whisper transcription model | `whisper-large-v3-turbo` | Optional |
+| `NVIDIA_API_KEYS` | Comma-separated NVIDIA NIM API keys (`LLM` failover + Vision) | `nvapi-...,nvapi-...` | Recommended |
+| `NVIDIA_MODEL` | NVIDIA NIM fallback LLM identifier | `nvidia/nemotron-3.5-bolt-e4b` | Optional |
+| `BREVO_API_KEYS` / `SMTP_*` | Brevo transactional API keys & SMTP settings (`587`) | `no-reply@kitaghire.in` | Recommended |
+| `PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH` | Optional path to local Chrome binary for headless PDF CV export | Auto-detected if omitted | Optional |
 
 ---
 
-## Sample `.env` Template
+## Sample `.env` Template (Production Baseline)
 
 ```env
-# Database Configuration
-DATABASE_URL=postgresql://postgres:postgres@localhost:5432/interviewai
+# Server & Cluster
+PORT=5070
+NODE_ENV=production
 
-# Security & Authentication
-JWT_SECRET=c8f9a2e1d0b3456789abcdef0123456789abcdef0123456789abcdef01234567
-SESSION_SECRET=session_secret_key_skilnox_2026
+# Database (PostgreSQL 18)
+DATABASE_URL=postgresql://postgres:password@localhost:5432/kitaghire
+DB_POOL_MAX=20
 
-# Microservice Endpoints
-PYTHON_AI_SERVICE_URL=http://localhost:8000
-AI_SERVICE_API_KEY=
+# Dedicated Docker Redis (127.0.0.1:6382)
+REDIS_URL=redis://127.0.0.1:6382
+REDIS_KEY_PREFIX=skillnoxai:
 
-# NVIDIA NIM Cloud API (Primary LLM & Vision Engine)
-NVIDIA_API_KEY=
-# NVIDIA_API_KEYS=nvapi-key1,nvapi-key2
-NVIDIA_MODEL=meta/llama-3.1-8b-instruct
+# Auth
+JWT_SECRET=replace-with-at-least-32-char-random-secret-key
 
-# Speech-To-Text API Keys (Groq Cloud Failover)
-GROQ_API_KEYS=
+# Dual Python AI Services
+PYTHON_AI_SERVICE_URL=http://127.0.0.1:8060
+PYTHON_AI_STANDBY_URL=http://127.0.0.1:8061
+AI_SERVICE_API_KEY=replace-with-shared-ai-secret
+CLOUD_LLM_CONCURRENCY=150
+
+# Cloud AI Pools (Zero Local Ollama Weights)
+GROQ_API_KEYS=gsk_key1,gsk_key2,gsk_key3
+GROQ_LLM_MODEL=openai/gpt-oss-20b
 GROQ_STT_MODEL=whisper-large-v3-turbo
-
-# Local Ollama Fallback Engine
-OLLAMA_BASE_URL=http://localhost:11434
-OLLAMA_MODEL=qwen3.5:9b
-
-# Server Settings
-PORT=5000
-NODE_ENV=development
+NVIDIA_API_KEYS=nvapi_key1,nvapi_key2,nvapi_key3
+NVIDIA_MODEL=nvidia/nemotron-3.5-bolt-e4b
 ```
 
 ---
 
-## Post-Configuration Steps
+## Post-Configuration Verification
 
-After creating and updating your `.env` file:
-
-1. **Push Database Schema**:
-   ```bash
-   npm run db:push
-   ```
-2. **Seed Initial Database**:
-   ```bash
-   npm run seed
-   ```
-3. **Verify Environment Configuration**:
-   ```bash
-   npm run check
-   ```
+```powershell
+docker compose -f docker-compose.redis.yml up -d
+npm run db:push
+npm run check
+npm run build
+```

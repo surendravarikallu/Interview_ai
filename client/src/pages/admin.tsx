@@ -38,6 +38,7 @@ import { useState } from "react";
 import { useToast } from "@/hooks/use-toast";
 import type { User } from "@shared/schema";
 import { cn } from "@/lib/utils";
+import { AdminJobScanControls, AdminJobScanLiveBanner } from "@/components/AdminJobScanButton";
 
 interface AdminStats {
   totalStudents: number;
@@ -162,7 +163,8 @@ export default function AdminPage() {
           </p>
         </div>
         
-        <div className="flex items-center gap-3">
+        <div className="flex flex-wrap items-center gap-3">
+          <AdminJobScanControls />
           <Button
             variant={interviewsPaused ? "default" : "destructive"}
             size="sm"
@@ -187,6 +189,8 @@ export default function AdminPage() {
           </Button>
         </div>
       </div>
+
+      <AdminJobScanLiveBanner />
 
       {/* Campus Placement Telemetry Summary Banner */}
       <Card className="rounded-2xl border border-border/80 bg-slate-950 p-6 shadow-xl relative overflow-hidden">

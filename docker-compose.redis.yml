@@ -1,0 +1,26 @@
+services:
+  skillnoxai-redis:
+    image: redis:7-alpine
+    container_name: skillnoxai-redis
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:6382:6379"
+    command: >
+      redis-server
+      --maxmemory 512mb
+      --maxmemory-policy allkeys-lru
+      --appendonly yes
+      --appendfsync everysec
+      --save ""
+      --tcp-keepalive 60
+      --timeout 0
+    volumes:
+      - skillnoxai_redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+
+volumes:
+  skillnoxai_redis_data:
