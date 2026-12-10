@@ -602,3 +602,19 @@
 .animate-radar-pulse {
   animation: radar-pulse 3s cubic-bezier(0.4, 0, 0.6, 1) infinite;
 }
+
+@media print {
+  @page {
+    size: A4 portrait;
+    margin: 10mm;
+  }
+  aside,
+  nav,
+  header {
+    display: none !important;
+  }
+  body {
+    background: #ffffff !important;
+    color: #000000 !important;
+  }
+}

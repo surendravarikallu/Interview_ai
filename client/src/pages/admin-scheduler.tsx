@@ -28,7 +28,7 @@ import {
   Search
 } from "lucide-react";
 import type { ScheduledCampaign, User } from "@shared/schema";
-import { COMPANIES } from "@shared/schema";
+import { COMPANIES } from "@shared/constants";
 
 const INTERVIEW_TYPES = [
   { value: 'technical', label: 'Technical Interview' },

@@ -185,6 +185,7 @@ export const careerApplications = pgTable("career_applications", {
   updatedAt: timestamp("updated_at").defaultNow(),
 }, (table) => [
   index("idx_career_applications_user_id").on(table.userId),
+  index("idx_career_apps_user_created").on(table.userId, table.createdAt),
   index("idx_career_applications_scanned_job_id").on(table.scannedJobId),
 ]);
 
@@ -255,6 +256,7 @@ export const interviewQuestions = pgTable("interview_questions", {
   createdAt: timestamp("created_at").defaultNow(),
 }, (table) => [
   index("idx_interview_questions_interview_id").on(table.interviewId),
+  index("idx_iq_interview_order").on(table.interviewId, table.orderIndex),
 ]);
 
 // Personality Assessment table
@@ -300,7 +302,9 @@ export const gdSessions = pgTable("gd_sessions", {
   feedback: text("feedback"),
   duration: integer("duration"),
   createdAt: timestamp("created_at").defaultNow(),
-});
+}, (table) => [
+  index("idx_gd_sessions_user_id").on(table.userId),
+]);
 
 // System Logs table
 export const systemLogs = pgTable("system_logs", {
@@ -583,43 +587,4 @@ export type InsertDailyAnalytics = z.infer<typeof insertDailyAnalyticsSchema>;
 export type ScheduledCampaign = typeof scheduledCampaigns.$inferSelect;
 export type InsertScheduledCampaign = z.infer<typeof insertScheduledCampaignSchema>;
 
-// Company types for interview simulator
-export const COMPANIES = [
-  // Indian IT Services
-  'TCS',
-  'Infosys',
-  'Wipro',
-  'Accenture',
-  'Cognizant',
-  'Capgemini',
-  'HCL',
-  'Tech Mahindra',
-  'L&T Infotech',
-  'Mindtree',
-  'Zoho',
-  // Global Tech
-  'Google',
-  'Microsoft',
-  'Amazon',
-  'Meta',
-  'IBM',
-  // Indian Startups
-  'Flipkart',
-  'Paytm',
-  'Razorpay',
-  'Freshworks',
-  'CRED',
-  // BFSI
-  'Goldman Sachs',
-  'Deloitte',
-] as const;
-
-export type Company = typeof COMPANIES[number];
-
-// Company categories for filtering
-export const COMPANY_CATEGORIES = {
-  'Indian IT Services': ['TCS', 'Infosys', 'Wipro', 'Accenture', 'Cognizant', 'Capgemini', 'HCL', 'Tech Mahindra', 'L&T Infotech', 'Mindtree', 'Zoho'],
-  'Global Tech': ['Google', 'Microsoft', 'Amazon', 'Meta', 'IBM'],
-  'Indian Startups': ['Flipkart', 'Paytm', 'Razorpay', 'Freshworks', 'CRED'],
-  'BFSI': ['Goldman Sachs', 'Deloitte'],
-} as const;
+export { COMPANIES, COMPANY_CATEGORIES, type Company } from "./constants";

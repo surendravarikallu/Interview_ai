@@ -1,6 +1,6 @@
 import { useAuth } from "@/hooks/useAuth";
 import { useQuery } from "@tanstack/react-query";
-import { Link } from "wouter";
+import { Link, useLocation } from "wouter";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -39,6 +39,7 @@ import { cn } from "@/lib/utils";
 
 export default function Dashboard() {
   const { user } = useAuth();
+  const [, setLocation] = useLocation();
 
   const { data: interviews, isLoading: loadingInterviews } = useQuery<Interview[]>({
     queryKey: ["/api/interviews"],
@@ -300,7 +301,7 @@ export default function Dashboard() {
                     const path = interview.status === 'pending' || interview.status === 'in_progress'
                       ? `/interview/${interview.id}/room`
                       : `/interview/${interview.id}/results`;
-                    window.location.href = path;
+                    setLocation(path);
                   }
                 }))}
               />

@@ -1,14 +1,17 @@
 import Redis from "ioredis";
-import { randomUUID } from "crypto";
+import { randomUUID, createHash } from "crypto";
 
 const REDIS_URL = process.env.REDIS_URL || "redis://127.0.0.1:6382";
 const KEY_PREFIX = process.env.REDIS_KEY_PREFIX || "skillnoxai:";
 const CIRCUIT_OPEN_MS = 5000;
 
 let primaryClient: Redis | null = null;
+let bulkClient: Redis | null = null;
 let subscriberClient: Redis | null = null;
 let circuitOpenUntil = 0;
+let bulkCircuitOpenUntil = 0;
 let initialized = false;
+let bulkInitialized = false;
 const channelListeners = new Map<string, Set<(payload: any) => void>>();
 const inflightSWR = new Map<string, Promise<any>>();
 
@@ -59,7 +62,7 @@ function getClient(): Redis | null {
         keyPrefix: KEY_PREFIX,
         maxRetriesPerRequest: 1,
         connectTimeout: 1500,
-        commandTimeout: 2500,
+        commandTimeout: 1400,
         enableOfflineQueue: false,
         lazyConnect: false,
         retryStrategy: (times) => Math.min(times * 500, 5000),
@@ -74,6 +77,41 @@ function getClient(): Redis | null {
     }
   }
   return Date.now() < circuitOpenUntil ? null : primaryClient;
+}
+
+function tripBulkCircuit(err?: unknown): void {
+  const wasHealthy = Date.now() > bulkCircuitOpenUntil;
+  bulkCircuitOpenUntil = Date.now() + CIRCUIT_OPEN_MS;
+  if (wasHealthy && err) {
+    console.warn(`[Redis:Bulk] Fail-open circuit tripped for 5s:`, (err as any)?.message || err);
+  }
+}
+
+// Dedicated connection with a higher timeout for multi-MB snapshots (catalog:snapshot, analytics)
+function getBulkClient(): Redis | null {
+  if (!REDIS_URL) return null;
+  if (!bulkInitialized) {
+    bulkInitialized = true;
+    try {
+      bulkClient = new Redis(REDIS_URL, {
+        keyPrefix: KEY_PREFIX,
+        maxRetriesPerRequest: 1,
+        connectTimeout: 1500,
+        commandTimeout: 4500,
+        enableOfflineQueue: false,
+        lazyConnect: false,
+        retryStrategy: (times) => Math.min(times * 500, 5000),
+      });
+      bulkClient.on("error", (err) => tripBulkCircuit(err));
+      bulkClient.on("ready", () => {
+        bulkCircuitOpenUntil = 0;
+      });
+    } catch (err) {
+      tripBulkCircuit(err);
+      bulkClient = null;
+    }
+  }
+  return Date.now() < bulkCircuitOpenUntil ? null : bulkClient;
 }
 
 function ensureSubscriber(): void {
@@ -152,24 +190,106 @@ export async function cacheDel(...keys: string[]): Promise<void> {
   }
 }
 
+const INCR_TTL_LUA = `
+local val = redis.call("incr", KEYS[1])
+if val == 1 and tonumber(ARGV[1]) > 0 then
+  redis.call("expire", KEYS[1], ARGV[1])
+end
+return val
+`;
+
 export async function cacheIncr(key: string, ttlSeconds?: number): Promise<number | null> {
   const client = getClient();
   if (!client || client.status !== "ready") return null;
   try {
-    const val = await client.incr(key);
     if (ttlSeconds && ttlSeconds > 0) {
-      await client.expire(key, Math.floor(ttlSeconds));
+      const val = await client.eval(INCR_TTL_LUA, 1, key, String(Math.floor(ttlSeconds)));
+      return Number(val);
     }
-    return val;
+    return await client.incr(key);
   } catch (err) {
     tripCircuit(err);
     return null;
   }
 }
 
+export async function appendMetricListScore(
+  interviewId: string,
+  field: "emotion" | "confidence" | "communication" | "voice",
+  score: number,
+  ttlSeconds = 7200,
+): Promise<void> {
+  const client = getClient();
+  if (!client || client.status !== "ready") return;
+  const key = `metrics:${interviewId}:${field}`;
+  try {
+    const pipeline = client.pipeline();
+    pipeline.rpush(key, String(score));
+    pipeline.expire(key, ttlSeconds);
+    await pipeline.exec();
+  } catch (err) {
+    tripCircuit(err);
+  }
+}
+
+export async function readMetricListScores(interviewId: string): Promise<{
+  emotionScores: number[];
+  confidenceScores: number[];
+  communicationScores: number[];
+  voiceScores: number[];
+} | null> {
+  const client = getClient();
+  if (!client || client.status !== "ready") return null;
+  try {
+    const pipeline = client.pipeline();
+    pipeline.lrange(`metrics:${interviewId}:emotion`, 0, -1);
+    pipeline.lrange(`metrics:${interviewId}:confidence`, 0, -1);
+    pipeline.lrange(`metrics:${interviewId}:communication`, 0, -1);
+    pipeline.lrange(`metrics:${interviewId}:voice`, 0, -1);
+    const res = await pipeline.exec();
+    if (!res) return null;
+    const toNums = (idx: number): number[] => {
+      const raw = res[idx]?.[1];
+      if (!Array.isArray(raw)) return [];
+      return raw.map((v) => Number(v)).filter((n) => Number.isFinite(n));
+    };
+    return {
+      emotionScores: toNums(0),
+      confidenceScores: toNums(1),
+      communicationScores: toNums(2),
+      voiceScores: toNums(3),
+    };
+  } catch (err) {
+    tripCircuit(err);
+    return null;
+  }
+}
+
+export async function clearMetricListScores(interviewId: string): Promise<void> {
+  const client = getClient();
+  if (!client || client.status !== "ready") return;
+  try {
+    await client.del(
+      `metrics:${interviewId}:emotion`,
+      `metrics:${interviewId}:confidence`,
+      `metrics:${interviewId}:communication`,
+      `metrics:${interviewId}:voice`,
+    );
+  } catch {}
+}
+
+const MAX_L1_MAP_SIZE = 25;
+function setBoundedL1<T>(map: Map<string, { value: T; expiresAt: number }>, key: string, entry: { value: T; expiresAt: number }) {
+  if (!map.has(key) && map.size >= MAX_L1_MAP_SIZE) {
+    const oldest = map.keys().next().value;
+    if (oldest) map.delete(oldest);
+  }
+  map.set(key, entry);
+}
+
 /**
- * Two-tier L1 + L2 Stale-While-Revalidate cache with single-flight coalescing.
- * When softTtlSeconds elapses, serves stale data in <1ms and triggers one background refresh.
+ * Two-tier L1 + L2 Stale-While-Revalidate cache with cross-worker single-flight coalescing.
+ * Uses the dedicated bulk Redis connection so large payloads never stall auth/lock control traffic.
  */
 export async function getCachedSWR<T>(options: {
   key: string;
@@ -189,22 +309,43 @@ export async function getCachedSWR<T>(options: {
     }
   }
 
-  const envelope = await cacheGetJson<{ data: T; storedAt: number }>(key);
+  const readEnvelope = async (): Promise<{ data: T; storedAt: number } | null> => {
+    const bClient = getBulkClient();
+    if (!bClient || bClient.status !== "ready") return null;
+    try {
+      const raw = await bClient.get(key);
+      return raw ? (JSON.parse(raw) as { data: T; storedAt: number }) : null;
+    } catch (err) {
+      tripBulkCircuit(err);
+      return null;
+    }
+  };
+
+  const writeEnvelope = async (data: T): Promise<void> => {
+    const bClient = getBulkClient();
+    if (!bClient || bClient.status !== "ready") return;
+    try {
+      await bClient.set(key, JSON.stringify({ data, storedAt: Date.now() }), "EX", Math.max(1, Math.floor(ttlSeconds)));
+    } catch (err) {
+      tripBulkCircuit(err);
+    }
+  };
+
+  const envelope = await readEnvelope();
   if (envelope && typeof envelope.storedAt === "number") {
     const ageSec = (now - envelope.storedAt) / 1000;
     if (l1Map) {
-      l1Map.set(key, { value: envelope.data, expiresAt: now + l1TtlMs });
+      setBoundedL1(l1Map, key, { value: envelope.data, expiresAt: now + l1TtlMs });
     }
     if (ageSec >= softTtlSeconds) {
-      // Background refresh guarded by distributed lock so only 1 worker refreshes
       void (async () => {
         const lockToken = await acquireDistributedLock(`swr-lock:${key}`, 25_000);
         if (!lockToken) return;
         try {
           const fresh = await fetcher();
-          await cacheSetJson(key, { data: fresh, storedAt: Date.now() }, ttlSeconds);
+          await writeEnvelope(fresh);
           if (l1Map) {
-            l1Map.set(key, { value: fresh, expiresAt: Date.now() + l1TtlMs });
+            setBoundedL1(l1Map, key, { value: fresh, expiresAt: Date.now() + l1TtlMs });
           }
         } catch {} finally {
           await releaseDistributedLock(`swr-lock:${key}`, lockToken);
@@ -214,22 +355,70 @@ export async function getCachedSWR<T>(options: {
     return envelope.data;
   }
 
-  // Cold miss: coalesce identical concurrent requests inside this worker
+  // Cold miss: coalesce inside this worker and across sibling workers via short Redis single-flight lock
   let inflight = inflightSWR.get(key) as Promise<T> | undefined;
   if (!inflight) {
     inflight = (async () => {
-      const fresh = await fetcher();
-      await cacheSetJson(key, { data: fresh, storedAt: Date.now() }, ttlSeconds);
-      if (l1Map) {
-        l1Map.set(key, { value: fresh, expiresAt: Date.now() + l1TtlMs });
+      const coldLockKey = `swr-cold:${key}`;
+      const coldLock = await acquireDistributedLock(coldLockKey, 15_000);
+      if (!coldLock && isRedisHealthy()) {
+        for (let i = 0; i < 6; i++) {
+          await new Promise((r) => setTimeout(r, 120));
+          const warmed = await readEnvelope();
+          if (warmed?.data !== undefined) {
+            if (l1Map) {
+              setBoundedL1(l1Map, key, { value: warmed.data, expiresAt: Date.now() + l1TtlMs });
+            }
+            return warmed.data;
+          }
+        }
       }
-      return fresh;
+      try {
+        const fresh = await fetcher();
+        await writeEnvelope(fresh);
+        if (l1Map) {
+          setBoundedL1(l1Map, key, { value: fresh, expiresAt: Date.now() + l1TtlMs });
+        }
+        return fresh;
+      } finally {
+        if (coldLock) await releaseDistributedLock(coldLockKey, coldLock);
+      }
     })().finally(() => {
       inflightSWR.delete(key);
     });
     inflightSWR.set(key, inflight);
   }
   return await inflight;
+}
+
+function aiKeyFingerprint(rawKey: string): string {
+  return createHash("sha256").update(rawKey).digest("hex").slice(0, 12);
+}
+
+export async function markAiKeyCooldown(provider: string, rawKey: string, cooldownSeconds: number): Promise<void> {
+  const client = getClient();
+  if (!client || client.status !== "ready" || !rawKey) return;
+  try {
+    await client.set(
+      `ai:cooldown:${provider}:${aiKeyFingerprint(rawKey)}`,
+      "1",
+      "PX",
+      Math.max(1000, Math.floor(cooldownSeconds * 1000)),
+    );
+  } catch (err) {
+    tripCircuit(err);
+  }
+}
+
+export async function isAiKeyInCooldown(provider: string, rawKey: string): Promise<boolean> {
+  const client = getClient();
+  if (!client || client.status !== "ready" || !rawKey) return false;
+  try {
+    const val = await client.get(`ai:cooldown:${provider}:${aiKeyFingerprint(rawKey)}`);
+    return Boolean(val);
+  } catch {
+    return false;
+  }
 }
 
 export async function acquireDistributedLock(lockKey: string, ttlMs: number): Promise<string | null> {
@@ -369,6 +558,12 @@ export async function closeRedisConnections(): Promise<void> {
     if (subscriberClient) {
       await subscriberClient.quit().catch(() => subscriberClient?.disconnect());
       subscriberClient = null;
+    }
+  } catch {}
+  try {
+    if (bulkClient) {
+      await bulkClient.quit().catch(() => bulkClient?.disconnect());
+      bulkClient = null;
     }
   } catch {}
   try {

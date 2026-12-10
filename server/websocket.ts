@@ -1,15 +1,18 @@
 import { WebSocketServer, WebSocket } from "ws";
 import type { Server as HTTPServer } from "http";
 import { parse } from "url";
+import { randomUUID } from "crypto";
 import { db } from "./db";
 import { interviews, proctoringLogs, interviewQuestions, users, resumes } from "@shared/schema";
 import { eq, sql, and, isNull, desc, gt } from "drizzle-orm";
 import * as pythonAI from "./pythonAI";
 import jwt from "jsonwebtoken";
 import { JWT_SECRET } from "./auth";
+import { publishCacheEvent, subscribeCacheEvent } from "./redis";
 
 interface ClientSession {
   ws: WebSocket;
+  connId: string;
   interviewId: string;
   userId: string;
   skillGraph: Record<string, any>;
@@ -28,9 +31,27 @@ interface ClientSession {
 }
 
 const activeSessions = new Map<string, ClientSession>();
+let wsSupersedeSubscribed = false;
 
 export function setupInterviewWebSocket(server: HTTPServer) {
-  const wss = new WebSocketServer({ noServer: true });
+  const wss = new WebSocketServer({ noServer: true, maxPayload: 262_144 });
+
+  if (!wsSupersedeSubscribed) {
+    wsSupersedeSubscribed = true;
+    subscribeCacheEvent("ws:supersede", (msg: { interviewId?: string; connId?: string }) => {
+      if (!msg?.interviewId || !msg?.connId) return;
+      const existing = activeSessions.get(msg.interviewId);
+      if (existing && existing.connId !== msg.connId && existing.ws && existing.ws.readyState === WebSocket.OPEN) {
+        try {
+          existing.ws.send(JSON.stringify({
+            type: "SESSION_SUPERSEDED",
+            message: "New connection established from another client. This session has been terminated.",
+          }));
+          existing.ws.close(4409, "Session superseded");
+        } catch {}
+      }
+    });
+  }
 
   // Cloudflare Tunnel keepalive ping (prevents Cloudflare 100s idle disconnect)
   const pingInterval = setInterval(() => {
@@ -171,7 +192,8 @@ export function setupInterviewWebSocket(server: HTTPServer) {
       return;
     }
 
-    // Supersede any existing WebSocket session for this interview to prevent race conditions
+    // Supersede any existing WebSocket session for this interview across all PM2 workers
+    const connId = randomUUID();
     if (activeSessions.has(interviewId)) {
       const oldSession = activeSessions.get(interviewId);
       if (oldSession && oldSession.ws && oldSession.ws !== ws && oldSession.ws.readyState === WebSocket.OPEN) {
@@ -184,11 +206,13 @@ export function setupInterviewWebSocket(server: HTTPServer) {
         } catch (_) {}
       }
     }
+    void publishCacheEvent("ws:supersede", { interviewId, connId });
 
-    // Restore prior conversation history from PostgreSQL on reconnection
+    // Restore prior conversation history & question list in a single query
     const restoredHistory: Array<{ interviewer: string; candidate: string }> = [];
+    let existingQs: any[] = [];
     try {
-      const existingQs = await db.select().from(interviewQuestions)
+      existingQs = await db.select().from(interviewQuestions)
         .where(eq(interviewQuestions.interviewId, interviewId))
         .orderBy(interviewQuestions.orderIndex);
       for (const q of existingQs) {
@@ -236,6 +260,7 @@ export function setupInterviewWebSocket(server: HTTPServer) {
 
     const session: ClientSession = {
       ws,
+      connId,
       interviewId,
       userId: existingInterview?.userId || userId,
       skillGraph: hasNonMetaDomains ? { ...existingGraph } : { ...defaultSkillDomains, ...existingGraph },
@@ -263,24 +288,17 @@ export function setupInterviewWebSocket(server: HTTPServer) {
     let totalPlannedQuestions = isTestSession ? 8 : 15;
     let answeredCount = session.conversationHistory.length;
 
-    try {
-      const allQ = await db.select().from(interviewQuestions)
-        .where(eq(interviewQuestions.interviewId, interviewId))
-        .orderBy(interviewQuestions.orderIndex);
-      if (allQ.length > 0) {
-        totalPlannedQuestions = allQ.length;
-        answeredCount = Math.max(
-          answeredCount,
-          allQ.filter(q => Boolean(q.userAnswer && q.userAnswer.trim())).length
-        );
-        const nextUnanswered = allQ.find(q => !q.userAnswer || !q.userAnswer.trim());
-        const targetQ = nextUnanswered || allQ[allQ.length - 1];
-        if (targetQ?.question) {
-          activeQuestionText = targetQ.question;
-        }
+    if (existingQs.length > 0) {
+      totalPlannedQuestions = existingQs.length;
+      answeredCount = Math.max(
+        answeredCount,
+        existingQs.filter((q) => Boolean(q.userAnswer && q.userAnswer.trim())).length,
+      );
+      const nextUnanswered = existingQs.find((q) => !q.userAnswer || !q.userAnswer.trim());
+      const targetQ = nextUnanswered || existingQs[existingQs.length - 1];
+      if (targetQ?.question) {
+        activeQuestionText = targetQ.question;
       }
-    } catch (qErr) {
-      console.warn("[WebSocket] Error fetching questions:", qErr);
     }
 
     if (!activeQuestionText && existingInterview?.questions && Array.isArray(existingInterview.questions) && existingInterview.questions.length > 0) {
@@ -309,106 +327,116 @@ export function setupInterviewWebSocket(server: HTTPServer) {
       totalQuestions: totalPlannedQuestions,
     }));
 
-    // Message queue to ensure turns and DB updates are processed sequentially without races
+    // Message queue ONLY serializes conversational turns so heartbeats & proctor warnings never block behind LLM latency
     let messageQueue: Promise<void> = Promise.resolve();
 
+    const handleProctorIncident = async (payload: any) => {
+      const { eventType, timestampSeconds, durationSeconds, severity, metadata } = payload;
+      console.log(`[WebSocket Proctor] ⚠️ ${eventType} detected at ${timestampSeconds}s (severity: ${severity})`);
+
+      let deduction = 5;
+      if (eventType === "SCREEN_SHARE_STOPPED" || eventType === "AI_EXTENSION_DETECTED") {
+        deduction = 20;
+      } else if (eventType === "TAB_SWITCH" || eventType === "MULTIPLE_FACES") {
+        deduction = 15;
+      } else if (eventType === "FULLSCREEN_EXITED" || eventType === "WINDOW_BLUR" || eventType === "CAMERA_OCCLUDED") {
+        deduction = 10;
+      } else if (eventType === "CLIPBOARD_PASTE_ATTEMPT") {
+        deduction = 5;
+      } else if (severity === "medium") {
+        deduction = 5;
+      } else if (severity === "high") {
+        deduction = 15;
+      }
+
+      session.consecutiveViolations += 1;
+
+      let updatedScore = 100;
+      try {
+        await db.insert(proctoringLogs).values({
+          interviewId,
+          eventType: eventType || "GAZE_OFF_SCREEN",
+          timestampSeconds: Math.round(timestampSeconds || 0),
+          durationSeconds: durationSeconds ? parseFloat(durationSeconds) : null,
+          severity: severity || "low",
+          metadata: metadata || null,
+        });
+
+        const updateRes = await db.execute(sql`
+          UPDATE interviews 
+          SET integrity_score = GREATEST(0, COALESCE(integrity_score, 100) - ${deduction})
+          WHERE id = ${interviewId}
+          RETURNING integrity_score
+        `);
+
+        if (updateRes.rows && updateRes.rows.length > 0) {
+          updatedScore = (updateRes.rows[0] as any).integrity_score ?? 100;
+        }
+      } catch (pErr) {
+        console.warn("[WebSocket Proctor] DB logging warning:", pErr);
+      }
+
+      try {
+        let warnMsg = "Please maintain test integrity.";
+        if (eventType === "FULLSCREEN_EXITED") {
+          warnMsg = "Fullscreen violation! Exiting fullscreen is strictly monitored.";
+        } else if (eventType === "SCREEN_SHARE_STOPPED") {
+          warnMsg = "Desktop screen share stopped! Continuous screen sharing is mandatory.";
+        } else if (eventType === "TAB_SWITCH") {
+          warnMsg = "Tab switch detected! Navigating away from the interview tab is prohibited.";
+        } else if (eventType === "WINDOW_BLUR") {
+          warnMsg = "Focus lost to background application. Please stay focused on the interview room.";
+        } else if (eventType === "AI_EXTENSION_DETECTED") {
+          warnMsg = "Prohibited AI extension / sidebar detected. Anti-cheat flagged.";
+        } else if (eventType === "CLIPBOARD_PASTE_ATTEMPT") {
+          warnMsg = "Clipboard pasting is blocked. Spoken verbal answers are required.";
+        } else if (eventType === "CAMERA_OCCLUDED") {
+          warnMsg = "Camera feed blocked or dark. Ensure your face is clearly visible.";
+        } else if (eventType === "MULTIPLE_FACES") {
+          warnMsg = "Multiple people detected in webcam view.";
+        } else if (eventType === "GAZE_OFF_SCREEN") {
+          warnMsg = "Please keep your focus centered on the screen.";
+        }
+
+        ws.send(JSON.stringify({
+          type: "PROCTOR_WARNING",
+          message: warnMsg,
+          severity: severity || "medium",
+          violationsCount: session.consecutiveViolations,
+          integrityScore: updatedScore,
+        }));
+      } catch (wsErr) {
+        console.warn("[WebSocket Proctor] Error sending warning:", wsErr);
+      }
+    };
+
     ws.on("message", (data: Buffer | string) => {
+      let payload: any;
+      try {
+        payload = JSON.parse(data.toString());
+      } catch (parseErr) {
+        console.error("[WebSocket] Message parsing error:", parseErr);
+        return;
+      }
+
+      if (payload?.type === "HEARTBEAT") {
+        (ws as any).isAlive = true;
+        try {
+          ws.send(JSON.stringify({ type: "PONG" }));
+        } catch {}
+        return;
+      }
+
+      if (payload?.type === "PROCTOR_INCIDENT") {
+        void handleProctorIncident(payload);
+        return;
+      }
+
       messageQueue = messageQueue.then(async () => {
         try {
-          const payload = JSON.parse(data.toString());
-
-        switch (payload.type) {
-          case "HEARTBEAT":
-            (ws as any).isAlive = true;
-            ws.send(JSON.stringify({ type: "PONG" }));
-            break;
-
-          case "PROCTOR_INCIDENT": {
-            const { eventType, timestampSeconds, durationSeconds, severity, metadata } = payload;
-            console.log(`[WebSocket Proctor] ⚠️ ${eventType} detected at ${timestampSeconds}s (severity: ${severity})`);
-
-            let deduction = 5;
-            if (eventType === "SCREEN_SHARE_STOPPED" || eventType === "AI_EXTENSION_DETECTED") {
-              deduction = 20;
-            } else if (eventType === "TAB_SWITCH" || eventType === "MULTIPLE_FACES") {
-              deduction = 15;
-            } else if (eventType === "FULLSCREEN_EXITED" || eventType === "WINDOW_BLUR" || eventType === "CAMERA_OCCLUDED") {
-              deduction = 10;
-            } else if (eventType === "CLIPBOARD_PASTE_ATTEMPT") {
-              deduction = 5;
-            } else if (severity === "medium") {
-              deduction = 5;
-            } else if (severity === "high") {
-              deduction = 15;
-            }
-
-            session.consecutiveViolations += 1;
-
-            let updatedScore = 100;
-            // 1. Log incident into proctoringLogs table and update integrity score in DB
-            try {
-              await db.insert(proctoringLogs).values({
-                interviewId,
-                eventType: eventType || "GAZE_OFF_SCREEN",
-                timestampSeconds: Math.round(timestampSeconds || 0),
-                durationSeconds: durationSeconds ? parseFloat(durationSeconds) : null,
-                severity: severity || "low",
-                metadata: metadata || null,
-              });
-
-              // Deduct from interview integrity_score in DB
-              const updateRes = await db.execute(sql`
-                UPDATE interviews 
-                SET integrity_score = GREATEST(0, COALESCE(integrity_score, 100) - ${deduction})
-                WHERE id = ${interviewId}
-                RETURNING integrity_score
-              `);
-
-              if (updateRes.rows && updateRes.rows.length > 0) {
-                updatedScore = (updateRes.rows[0] as any).integrity_score ?? 100;
-              }
-            } catch (pErr) {
-              console.warn("[WebSocket Proctor] DB logging warning:", pErr);
-            }
-
-            // 2. Always send warning and updated score back to candidate HUD
-            try {
-              let warnMsg = "Please maintain test integrity.";
-              if (eventType === "FULLSCREEN_EXITED") {
-                warnMsg = "Fullscreen violation! Exiting fullscreen is strictly monitored.";
-              } else if (eventType === "SCREEN_SHARE_STOPPED") {
-                warnMsg = "Desktop screen share stopped! Continuous screen sharing is mandatory.";
-              } else if (eventType === "TAB_SWITCH") {
-                warnMsg = "Tab switch detected! Navigating away from the interview tab is prohibited.";
-              } else if (eventType === "WINDOW_BLUR") {
-                warnMsg = "Focus lost to background application. Please stay focused on the interview room.";
-              } else if (eventType === "AI_EXTENSION_DETECTED") {
-                warnMsg = "Prohibited AI extension / sidebar detected. Anti-cheat flagged.";
-              } else if (eventType === "CLIPBOARD_PASTE_ATTEMPT") {
-                warnMsg = "Clipboard pasting is blocked. Spoken verbal answers are required.";
-              } else if (eventType === "CAMERA_OCCLUDED") {
-                warnMsg = "Camera feed blocked or dark. Ensure your face is clearly visible.";
-              } else if (eventType === "MULTIPLE_FACES") {
-                warnMsg = "Multiple people detected in webcam view.";
-              } else if (eventType === "GAZE_OFF_SCREEN") {
-                warnMsg = "Please keep your focus centered on the screen.";
-              }
-
-              ws.send(JSON.stringify({
-                type: "PROCTOR_WARNING",
-                message: warnMsg,
-                severity: severity || "medium",
-                violationsCount: session.consecutiveViolations,
-                integrityScore: updatedScore,
-              }));
-            } catch (wsErr) {
-              console.warn("[WebSocket Proctor] Error sending warning:", wsErr);
-            }
-            break;
-          }
-
+          switch (payload.type) {
           case "CANDIDATE_UTTERANCE": {
-            const { transcript, timeElapsedSeconds, totalDurationSeconds } = payload;
+            const { transcript, timeElapsedSeconds, totalDurationSeconds, turnId } = payload;
             const candidateAnswer = (transcript || "").trim();
 
             if (!candidateAnswer) {
@@ -628,9 +656,10 @@ export function setupInterviewWebSocket(server: HTTPServer) {
                 console.warn("[WebSocket DB Save Warning]:", dbSaveErr);
               }
 
-              // 4. Send AI response back to candidate browser
+              // 4. Send AI response back to candidate browser (echo turnId for client correlation)
               ws.send(JSON.stringify({
                 type: "AI_RESPONSE",
+                turnId,
                 spokenQuestion: turnResponse.spoken_question,
                 decision: turnResponse.decision,
                 score: turnResponse.score,
@@ -642,6 +671,7 @@ export function setupInterviewWebSocket(server: HTTPServer) {
               console.error("[WebSocket Agent Turn Error]:", agentErr);
               ws.send(JSON.stringify({
                 type: "AI_ERROR",
+                turnId,
                 message: "Speech processing encountered a transient delay. Please repeat your answer.",
               }));
             } finally {

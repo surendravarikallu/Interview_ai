@@ -396,6 +396,53 @@ class LLMVoiceAnalyzer:
 
         return None
 
+    def _score_with_acoustics(self, features: Dict, transcript: str = "") -> Dict:
+        """Deterministic acoustic + lexical fallback scoring when cloud LLM keys are unavailable/rate-limited."""
+        filler_count, filler_ratio, word_count = self._count_fillers(transcript)
+        spm = float(features.get('speaking_rate_spm', 0) or 0)
+        if 120 <= spm <= 160:
+            pace = 88.0
+        elif 100 <= spm <= 180:
+            pace = 74.0
+        elif 80 <= spm <= 200:
+            pace = 60.0
+        elif spm > 0:
+            pace = 46.0
+        else:
+            pace = 68.0 if word_count >= 12 else 50.0
+
+        silence = float(features.get('silence_ratio', 0.25) or 0.25)
+        if 0.12 <= silence <= 0.35:
+            fluency = 84.0
+        elif 0.08 <= silence <= 0.45:
+            fluency = 70.0
+        else:
+            fluency = 52.0
+
+        filler_penalty = min(30.0, filler_ratio * 3.0)
+        filler_score = max(20.0, 100.0 - filler_penalty * 2.0)
+
+        energy_consistency = float(features.get('energy_consistency', 0.55) or 0.55)
+        clarity = max(35.0, min(95.0, energy_consistency * 100.0))
+
+        pitch_std = float(features.get('pitch_std_hz', 25.0) or 25.0)
+        tone = 82.0 if 15.0 <= pitch_std <= 55.0 else (68.0 if pitch_std > 5.0 else 58.0)
+
+        grammar = 76.0 if word_count >= 15 else (64.0 if word_count >= 5 else 52.0)
+        overall = fluency * 0.25 + grammar * 0.15 + tone * 0.20 + pace * 0.20 + clarity * 0.20
+        return {
+            'fluency': round(fluency, 1),
+            'grammar': round(grammar, 1),
+            'tone': round(tone, 1),
+            'pace': round(pace, 1),
+            'filler_words': round(filler_score, 1),
+            'clarity': round(clarity, 1),
+            'overall_voice_score': round(overall, 1),
+            'filler_word_count': filler_count,
+            'filler_word_ratio': round(filler_ratio, 2),
+            'acoustic_features': features,
+        }
+
     async def analyze_async(self, features: Dict, transcript: str = "", http_client=None) -> Dict:
         """Async voice scoring using shared httpx.AsyncClient with rule-based acoustic fallback."""
         llm_scores = await self._score_with_llm_async(features, transcript, http_client=http_client) if self.nvidia_keys else None

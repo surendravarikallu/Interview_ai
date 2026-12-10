@@ -125,10 +125,7 @@ app.use((req, res, next) => {
     campaignWorkerInterval = setInterval(async () => {
       try {
         const now = new Date();
-        const campaigns = await storage.getScheduledCampaigns();
-        const pendingCampaigns = campaigns.filter(
-          c => c.status === 'pending' && new Date(c.scheduledAt) <= now
-        );
+        const pendingCampaigns = await storage.getDueScheduledCampaigns(now);
 
         for (const campaign of pendingCampaigns) {
           const [claimedCampaign] = await db
@@ -192,7 +189,6 @@ app.use((req, res, next) => {
     if (shuttingDown) return;
     shuttingDown = true;
     log("Shutting down server gracefully...");
-    evaluationQueue.shutdown();
     stopBackgroundCampusJobScanner();
     if (campaignWorkerInterval) {
       clearInterval(campaignWorkerInterval);
@@ -203,6 +199,8 @@ app.use((req, res, next) => {
       process.exit(1);
     }, 10000);
     forceTimer.unref();
+
+    await evaluationQueue.drain(3500);
 
     // Notify connected WebSocket interview sessions with Service Restart (1012) so clients reconnect immediately
     try {

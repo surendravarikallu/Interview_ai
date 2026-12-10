@@ -1,5 +1,5 @@
-import { useState, useEffect } from "react";
-import { useQuery, useMutation } from "@tanstack/react-query";
+import { useState, useEffect, useRef } from "react";
+import { useQuery, useMutation, keepPreviousData } from "@tanstack/react-query";
 import { Link } from "wouter";
 import { Card } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -186,8 +186,10 @@ export default function AdminCareerOpsPage() {
     queryKey: ["/api/admin/career-ops/overview"],
   });
 
+  const configHydratedRef = useRef(false);
   useEffect(() => {
-    if (overview?.scanner?.config) {
+    if (overview?.scanner?.config && !configHydratedRef.current) {
+      configHydratedRef.current = true;
       setSlugsText(overview.scanner.config.boardSlugs.join(", "));
       setExcludeSeniorDraft(overview.scanner.config.excludeSeniorOnScan);
       setExcludeNonIndiaDraft(overview.scanner.config.excludeNonIndiaOnScan !== false);
@@ -214,6 +216,7 @@ export default function AdminCareerOpsPage() {
       const res = await apiRequest("GET", `/api/admin/career-ops/jobs?${qs.toString()}`);
       return res.json();
     },
+    placeholderData: keepPreviousData,
     enabled: activeTab === "jobs",
   });
 

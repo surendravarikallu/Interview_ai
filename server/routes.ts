@@ -27,7 +27,7 @@ import {
 import * as pythonAI from "./pythonAI";
 import { evaluationQueue } from "./evaluation-queue";
 import { evaluateAnswer, withTimeout } from "./evaluate";
-import { recordEmotionScore, getSessionMetrics, clearSessionMetrics } from "./interview-metrics";
+import { recordEmotionScore, getSessionMetricsAsync, clearSessionMetrics } from "./interview-metrics";
 import {
   buildQuestionSet,
   getCompanyQuestions,
@@ -82,6 +82,7 @@ import {
   cacheGetJson,
   cacheSetJson,
   cacheDel,
+  getCachedSWR,
   checkFixedWindowRateLimit,
 } from "./redis";
 
@@ -239,24 +240,28 @@ type ResumeFeatures = {
 };
 
 const PDF_EXTRACT_WORKER_SCRIPT = `
-const { workerData, parentPort } = require("worker_threads");
+const { parentPort, workerData } = require("worker_threads");
 const path = require("path");
 const fs = require("fs");
 const { pathToFileURL } = require("url");
 const { createRequire } = require("module");
 const req = createRequire(path.resolve(workerData.cwd, "package.json"));
 
-async function run() {
-  const buf = Buffer.from(workerData.buffer);
-  const mimetype = String(workerData.mimetype || "");
-  const originalname = String(workerData.originalname || "").toLowerCase();
+let cachedPdfParseMod = null;
+let cachedPdfJsMod = null;
+let cachedMammothMod = null;
+
+async function processJob(payload) {
+  const buf = Buffer.from(payload.buffer);
+  const mimetype = String(payload.mimetype || "");
+  const originalname = String(payload.originalname || "").toLowerCase();
   const isPdf = mimetype === "application/pdf" || originalname.endsWith(".pdf");
 
   if (isPdf) {
     let primaryParser = null;
     try {
-      const { PDFParse } = req("pdf-parse");
-      primaryParser = new PDFParse({ data: buf });
+      if (!cachedPdfParseMod) cachedPdfParseMod = req("pdf-parse");
+      primaryParser = new cachedPdfParseMod.PDFParse({ data: buf });
       const parsed = await primaryParser.getText();
       if (parsed && parsed.text && parsed.text.trim().length > 15) {
         return { text: parsed.text.trim(), engine: "PDFParse" };
@@ -269,15 +274,17 @@ async function run() {
     }
 
     try {
-      const nestedPdfJs = path.resolve(workerData.cwd, "node_modules/pdf-parse/node_modules/pdfjs-dist/legacy/build/pdf.mjs");
-      const pdfjs = fs.existsSync(nestedPdfJs)
-        ? await import(pathToFileURL(nestedPdfJs).href)
-        : await import("pdfjs-dist/legacy/build/pdf.mjs");
+      if (!cachedPdfJsMod) {
+        const nestedPdfJs = path.resolve(workerData.cwd, "node_modules/pdf-parse/node_modules/pdfjs-dist/legacy/build/pdf.mjs");
+        cachedPdfJsMod = fs.existsSync(nestedPdfJs)
+          ? await import(pathToFileURL(nestedPdfJs).href)
+          : await import("pdfjs-dist/legacy/build/pdf.mjs");
+      }
       const nestedFonts = path.resolve(workerData.cwd, "node_modules/pdf-parse/node_modules/pdfjs-dist/standard_fonts/");
       const fontsDir = fs.existsSync(nestedFonts)
         ? nestedFonts
         : path.resolve(workerData.cwd, "node_modules/pdfjs-dist/standard_fonts/");
-      const loadingTask = pdfjs.getDocument({
+      const loadingTask = cachedPdfJsMod.getDocument({
         data: new Uint8Array(buf),
         standardFontDataUrl: fontsDir.replace(/[/\\\\]+$/, "") + "/",
       });
@@ -304,8 +311,8 @@ async function run() {
   const isDocx = mimetype === "application/vnd.openxmlformats-officedocument.wordprocessingml.document" || originalname.endsWith(".docx");
   if (isDocx) {
     try {
-      const mammoth = req("mammoth");
-      const result = await mammoth.extractRawText({ buffer: buf });
+      if (!cachedMammothMod) cachedMammothMod = req("mammoth");
+      const result = await cachedMammothMod.extractRawText({ buffer: buf });
       const text = (result && result.value ? result.value : "").trim();
       if (text.length > 0) return { text, engine: "mammoth" };
     } catch (_) {}
@@ -318,9 +325,12 @@ async function run() {
   return { text: rawUtf8.trim(), engine: "utf8" };
 }
 
-run()
-  .then((res) => parentPort.postMessage({ ok: true, ...res }))
-  .catch((err) => parentPort.postMessage({ ok: false, error: err && err.message ? err.message : String(err) }));
+parentPort.on("message", (msg) => {
+  if (!msg || !msg.jobId) return;
+  processJob(msg)
+    .then((res) => parentPort.postMessage({ jobId: msg.jobId, ok: true, ...res }))
+    .catch((err) => parentPort.postMessage({ jobId: msg.jobId, ok: false, error: err && err.message ? err.message : String(err) }));
+});
 `;
 
 function createBoundedSemaphore(maxConcurrent: number) {
@@ -372,6 +382,26 @@ const pdfWorkerSemaphore = createBoundedSemaphore(MAX_CONCURRENT_PDF_WORKERS);
 const aiResumeSemaphore = createBoundedSemaphore(MAX_CONCURRENT_AI_RESUMES);
 const inflightResumeUploadUsers = new Set<string>();
 const inflightResumeAiByHash = new Map<string, Promise<any>>();
+const idlePdfWorkers: Worker[] = [];
+
+function borrowPdfWorker(): Worker {
+  const existing = idlePdfWorkers.pop();
+  if (existing) return existing;
+  const w = new Worker(PDF_EXTRACT_WORKER_SCRIPT, {
+    eval: true,
+    workerData: { cwd: process.cwd() },
+  });
+  w.unref();
+  return w;
+}
+
+function returnPdfWorker(w: Worker) {
+  if (idlePdfWorkers.length < MAX_CONCURRENT_PDF_WORKERS) {
+    idlePdfWorkers.push(w);
+  } else {
+    w.terminate().catch(() => {});
+  }
+}
 
 async function extractTextFromFileOffThread(file: Express.Multer.File): Promise<string> {
   const release = await pdfWorkerSemaphore.acquire(PDF_WORKER_TIMEOUT_MS);
@@ -380,28 +410,30 @@ async function extractTextFromFileOffThread(file: Express.Multer.File): Promise<
   }
   try {
     return await new Promise<string>((resolve, reject) => {
-      const worker = new Worker(PDF_EXTRACT_WORKER_SCRIPT, {
-        eval: true,
-        workerData: {
-          buffer: file.buffer,
-          mimetype: file.mimetype,
-          originalname: file.originalname,
-          cwd: process.cwd(),
-        },
-      });
+      const worker = borrowPdfWorker();
+      const jobId = randomUUID();
       let finished = false;
+
+      const cleanupListeners = () => {
+        worker.off("message", onMessage);
+        worker.off("error", onError);
+        worker.off("exit", onExit);
+      };
+
       const timer = setTimeout(() => {
         if (finished) return;
         finished = true;
+        cleanupListeners();
         worker.terminate().catch(() => {});
         reject(new Error("PDF_EXTRACT_TIMEOUT"));
       }, PDF_WORKER_TIMEOUT_MS);
 
-      worker.on("message", (msg: { ok: boolean; text?: string; engine?: string; error?: string }) => {
-        if (finished) return;
+      const onMessage = (msg: { jobId?: string; ok: boolean; text?: string; engine?: string; error?: string }) => {
+        if (msg?.jobId !== jobId || finished) return;
         finished = true;
         clearTimeout(timer);
-        worker.terminate().catch(() => {});
+        cleanupListeners();
+        returnPdfWorker(worker);
         if (msg?.ok) {
           if (msg.text && msg.text.length > 15) {
             console.log(`[PDF Worker:${msg.engine}] Extracted ${msg.text.length} chars off-thread`);
@@ -410,14 +442,34 @@ async function extractTextFromFileOffThread(file: Express.Multer.File): Promise<
         } else {
           reject(new Error(msg?.error || "Worker extraction error"));
         }
-      });
+      };
 
-      worker.on("error", (err) => {
+      const onError = (err: Error) => {
         if (finished) return;
         finished = true;
         clearTimeout(timer);
+        cleanupListeners();
         worker.terminate().catch(() => {});
         reject(err);
+      };
+
+      const onExit = (code: number) => {
+        if (finished) return;
+        finished = true;
+        clearTimeout(timer);
+        cleanupListeners();
+        reject(new Error(`PDF worker exited unexpectedly (${code})`));
+      };
+
+      worker.on("message", onMessage);
+      worker.on("error", onError);
+      worker.once("exit", onExit);
+
+      worker.postMessage({
+        jobId,
+        buffer: file.buffer,
+        mimetype: file.mimetype,
+        originalname: file.originalname,
       });
     });
   } catch (workerErr) {
@@ -1620,7 +1672,7 @@ async function finalizeInterviewEvaluation(
     const avgScore = Math.round(totalPoints / finalScored.length);
     technicalScore = avgScore;
 
-    const sessionMetrics = getSessionMetrics(interviewId);
+    const sessionMetrics = await getSessionMetricsAsync(interviewId);
 
     if (sessionMetrics && sessionMetrics.communicationScores.length > 0) {
       const commSum = sessionMetrics.communicationScores.reduce((a, b) => a + b, 0);
@@ -2228,16 +2280,23 @@ export async function registerRoutes(server: Server, app: Express): Promise<Serv
     });
   }, 10 * 60 * 1000).unref();
 
-  function checkInterviewCreateRateLimit(userId: string): boolean {
-    const now = Date.now();
-    const entry = interviewCreateAttempts.get(userId);
-    if (!entry || now > entry.resetAt) {
-      interviewCreateAttempts.set(userId, { count: 1, resetAt: now + INTERVIEW_CREATE_WINDOW });
+  async function checkInterviewCreateRateLimit(userId: string): Promise<boolean> {
+    const rl = await checkFixedWindowRateLimit(`rl:interview-create:${userId}`, INTERVIEW_CREATE_LIMIT, 3600);
+    if (rl.allowed) {
+      // If Redis is unavailable, fail-open returns remaining=maxRequests; enforce local fallback bucket as safety net
+      if (rl.remaining === INTERVIEW_CREATE_LIMIT) {
+        const now = Date.now();
+        const entry = interviewCreateAttempts.get(userId);
+        if (!entry || now > entry.resetAt) {
+          interviewCreateAttempts.set(userId, { count: 1, resetAt: now + INTERVIEW_CREATE_WINDOW });
+          return true;
+        }
+        if (entry.count >= INTERVIEW_CREATE_LIMIT) return false;
+        entry.count++;
+      }
       return true;
     }
-    if (entry.count >= INTERVIEW_CREATE_LIMIT) return false;
-    entry.count++;
-    return true;
+    return false;
   }
 
   function checkLoginRateLimit(ip: string, identifier?: string): boolean {
@@ -2285,14 +2344,21 @@ export async function registerRoutes(server: Server, app: Express): Promise<Serv
 
   app.post('/api/auth/login', async (req, res, next) => {
     const ip = getClientIp(req);
-    const identifier = req.body?.identifier || req.body?.email || '';
+    const identifier = String(req.body?.identifier || req.body?.email || '').toLowerCase().trim();
     if (!checkLoginRateLimit(ip, identifier)) {
       return res.status(429).json({ message: "Too many login attempts. Please try again in 1 minute." });
     }
-    const rl = await checkFixedWindowRateLimit(`rl:login:${ip}`, 20, 60);
-    if (!rl.allowed) {
-      res.setHeader("Retry-After", String(rl.retryAfterSeconds));
-      return res.status(429).json({ message: "Too many login attempts. Please try again shortly." });
+    const rlIp = await checkFixedWindowRateLimit(`rl:login:ip:${ip}`, LOGIN_RATE_LIMIT, 60);
+    if (!rlIp.allowed) {
+      res.setHeader("Retry-After", String(rlIp.retryAfterSeconds));
+      return res.status(429).json({ message: "Too many login attempts from this network. Please try again shortly." });
+    }
+    if (identifier) {
+      const rlAcct = await checkFixedWindowRateLimit(`rl:login:acct:${identifier}`, 15, 60);
+      if (!rlAcct.allowed) {
+        res.setHeader("Retry-After", String(rlAcct.retryAfterSeconds));
+        return res.status(429).json({ message: "Too many login attempts for this account. Please try again shortly." });
+      }
     }
     next();
   }, loginHandler);
@@ -2378,7 +2444,7 @@ export async function registerRoutes(server: Server, app: Express): Promise<Serv
   app.get('/api/auth/user', isAuthenticated, async (req: any, res) => {
     try {
       const userId = req.userId;
-      const user = await storage.getUser(userId);
+      const user = req.user || (await storage.getUser(userId));
       if (!user) {
         return res.status(404).json({ message: "User not found" });
       }
@@ -2960,15 +3026,19 @@ export async function registerRoutes(server: Server, app: Express): Promise<Serv
     });
   }, 5 * 60 * 1000).unref();
 
-  const checkCareerOpsRateLimit = (userId: string): boolean => {
-    const now = Date.now();
-    const cur = careerOpsRateBuckets.get(userId);
-    if (!cur || now > cur.resetAt) {
-      careerOpsRateBuckets.set(userId, { count: 1, resetAt: now + CAREER_OPS_RATE_WINDOW });
-      return true;
+  const checkCareerOpsRateLimit = async (userId: string): Promise<boolean> => {
+    const rl = await checkFixedWindowRateLimit(`rl:careerops:${userId}`, CAREER_OPS_RATE_LIMIT, 600);
+    if (!rl.allowed) return false;
+    if (rl.remaining === CAREER_OPS_RATE_LIMIT) {
+      const now = Date.now();
+      const cur = careerOpsRateBuckets.get(userId);
+      if (!cur || now > cur.resetAt) {
+        careerOpsRateBuckets.set(userId, { count: 1, resetAt: now + CAREER_OPS_RATE_WINDOW });
+        return true;
+      }
+      if (cur.count >= CAREER_OPS_RATE_LIMIT) return false;
+      cur.count++;
     }
-    if (cur.count >= CAREER_OPS_RATE_LIMIT) return false;
-    cur.count++;
     return true;
   };
 
@@ -2994,7 +3064,7 @@ export async function registerRoutes(server: Server, app: Express): Promise<Serv
   app.post('/api/career-ops/fetch-url', isAuthenticated, async (req: any, res) => {
     try {
       const userId = req.userId;
-      if (!checkCareerOpsRateLimit(userId)) {
+      if (!(await checkCareerOpsRateLimit(userId))) {
         return res.status(429).json({ message: "Too many Career-Ops requests. Please wait a few minutes." });
       }
       const url = typeof req.body?.url === 'string' ? req.body.url.trim() : '';
@@ -3026,7 +3096,7 @@ export async function registerRoutes(server: Server, app: Express): Promise<Serv
   app.post('/api/career-ops/check-posting', isAuthenticated, async (req: any, res) => {
     try {
       const userId = req.userId;
-      if (!checkCareerOpsRateLimit(userId)) {
+      if (!(await checkCareerOpsRateLimit(userId))) {
         return res.status(429).json({ message: "Too many posting checks. Please wait a few minutes." });
       }
       const { url, company, title, applicationId, deep } = req.body || {};
@@ -3142,7 +3212,7 @@ export async function registerRoutes(server: Server, app: Express): Promise<Serv
       }
 
       const { autoTailor, maxPages, forceRefresh } = req.body || {};
-      if (forceRefresh && !checkCareerOpsRateLimit(userId)) {
+      if (forceRefresh && !(await checkCareerOpsRateLimit(userId))) {
         return res.status(429).json({ message: "Too many Career-Ops evaluations. Please wait a few minutes." });
       }
 
@@ -3156,7 +3226,7 @@ export async function registerRoutes(server: Server, app: Express): Promise<Serv
       });
 
       // Only count non-cached misses against the heavy LLM rate bucket
-      if (!job.cacheHit && !forceRefresh && !checkCareerOpsRateLimit(userId)) {
+      if (!job.cacheHit && !forceRefresh && !(await checkCareerOpsRateLimit(userId))) {
         return res.status(429).json({ message: "Too many Career-Ops evaluations. Please wait a few minutes." });
       }
 
@@ -3336,7 +3406,7 @@ export async function registerRoutes(server: Server, app: Express): Promise<Serv
   app.post('/api/career-ops/boards/fetch-jobs', isAuthenticated, async (req: any, res) => {
     try {
       const { careersUrl, name, ats, api, refresh } = req.body || {};
-      if (refresh && !checkCareerOpsRateLimit(req.userId)) {
+      if (refresh && !(await checkCareerOpsRateLimit(req.userId))) {
         return res.status(429).json({ message: "Too many board refreshes. Please wait a few minutes." });
       }
       if (typeof careersUrl !== 'string' || !careersUrl.trim() || typeof ats !== 'string' || !ats.trim()) {
@@ -3360,7 +3430,7 @@ export async function registerRoutes(server: Server, app: Express): Promise<Serv
   app.post('/api/career-ops/evaluate', isAuthenticated, async (req: any, res) => {
     try {
       const userId = req.userId;
-      if (!checkCareerOpsRateLimit(userId)) {
+      if (!(await checkCareerOpsRateLimit(userId))) {
         return res.status(429).json({ message: "Too many Career-Ops evaluations. Please wait a few minutes." });
       }
       const user = await storage.getUser(userId);
@@ -3393,7 +3463,7 @@ export async function registerRoutes(server: Server, app: Express): Promise<Serv
   app.post('/api/career-ops/pipeline-start', isAuthenticated, async (req: any, res) => {
     try {
       const userId = req.userId;
-      if (!checkCareerOpsRateLimit(userId)) {
+      if (!(await checkCareerOpsRateLimit(userId))) {
         return res.status(429).json({ message: "Too many Career-Ops pipeline requests. Please wait a few minutes." });
       }
       const user = await storage.getUser(userId);
@@ -3441,7 +3511,7 @@ export async function registerRoutes(server: Server, app: Express): Promise<Serv
   app.post('/api/career-ops/applications/:id/tailor-cv', isAuthenticated, async (req: any, res) => {
     try {
       const userId = req.userId;
-      if (!checkCareerOpsRateLimit(userId)) {
+      if (!(await checkCareerOpsRateLimit(userId))) {
         return res.status(429).json({ message: "Too many CV tailoring requests. Please wait a few minutes." });
       }
       const appId = req.params.id;
@@ -3542,7 +3612,7 @@ export async function registerRoutes(server: Server, app: Express): Promise<Serv
   app.post('/api/career-ops/applications/:id/cover-letter', isAuthenticated, async (req: any, res) => {
     try {
       const userId = req.userId;
-      if (!checkCareerOpsRateLimit(userId)) {
+      if (!(await checkCareerOpsRateLimit(userId))) {
         return res.status(429).json({ message: "Too many cover letter requests. Please wait a few minutes." });
       }
       const existing = await storage.getCareerApplication(req.params.id);
@@ -3701,7 +3771,7 @@ export async function registerRoutes(server: Server, app: Express): Promise<Serv
             code: "INTERVIEWS_PAUSED"
           });
         }
-        if (req.userId && !checkInterviewCreateRateLimit(req.userId)) {
+        if (req.userId && !(await checkInterviewCreateRateLimit(req.userId))) {
           return res.status(429).json({
             message: "Too many interviews created recently. Please complete or wait before starting another.",
             code: "RATE_LIMIT_EXCEEDED"
@@ -3738,15 +3808,16 @@ export async function registerRoutes(server: Server, app: Express): Promise<Serv
         return res.status(400).json({ message: "At least one valid interview type is required" });
       }
 
-      const user = await storage.getUser(userId);
-      const interviewCount = user?.interviewCount || 0;
+      const interviewCount = student.interviewCount || 0;
       const avatarGender = getAvatarGender(interviewCount);
-      const studentBranch = (user?.department || '').toLowerCase();
+      const studentBranch = (student.department || '').toLowerCase();
       const preferTechnicalCAndDb = studentBranch === 'mca' || studentBranch === 'ece';
 
-      // Check Python AI service health
-      const pythonHealth = await fetch(`${process.env.PYTHON_AI_SERVICE_URL || 'http://localhost:8060'}/health`).catch(() => null);
-      const useLLM = pythonHealth && pythonHealth.ok;
+      // Check Python AI service health quickly (2.5s budget, fail-open fallback to curated questions)
+      const pythonHealth = await fetch(`${process.env.PYTHON_AI_SERVICE_URL || 'http://localhost:8060'}/health`, {
+        signal: AbortSignal.timeout(2500),
+      }).catch(() => null);
+      const useLLM = Boolean(pythonHealth && pythonHealth.ok);
 
       console.log(`Creating interview for student: ${student.firstName} (Branch: ${studentBranch}), Mode: ${simMode}, Company: ${company || 'None'}, LLM available: ${useLLM}`);
 
@@ -3904,16 +3975,15 @@ export async function registerRoutes(server: Server, app: Express): Promise<Serv
         startedAt: null,
       });
 
-      // Save questions in interview_questions table
-      const dbQuestionPromises = finalQuestions.map((q, index) =>
-        storage.createInterviewQuestion({
+      // Save questions in interview_questions table in one bulk insert
+      await storage.createInterviewQuestionsBulk(
+        finalQuestions.map((q, index) => ({
           interviewId: interview.id,
           question: q.text,
           round: q.round,
           orderIndex: index,
-        })
+        }))
       );
-      await Promise.all(dbQuestionPromises);
 
       await storage.updateUserInterviewCount(userId);
 
@@ -4347,10 +4417,10 @@ export async function registerRoutes(server: Server, app: Express): Promise<Serv
     }
   });
 
-  // Student endpoint: Get assigned slot details with 10s auto-polling waiting room support
+  // Student endpoint: Get assigned slot details with cached req.user lookup for 10s auto-polling waiting room
   app.get('/api/slots/my-slot', isAuthenticated, async (req: any, res) => {
     try {
-      const user = await storage.getUser(req.userId);
+      const user = req.user || (await storage.getUser(req.userId));
       if (!user) return res.status(404).json({ message: "User not found" });
 
       if (user.role === 'admin' || !user.slotDate) {
@@ -5177,10 +5247,24 @@ export async function registerRoutes(server: Server, app: Express): Promise<Serv
   // Instance-0 background orphan interview sweeper (decoupled from GET /api/admin/students)
   if (!process.env.NODE_APP_INSTANCE || process.env.NODE_APP_INSTANCE === '0') {
     setInterval(async () => {
+      const sweepLock = await acquireDistributedLock("sweeper:orphan-interviews", 110_000);
+      if (!sweepLock) return;
       try {
         const orphanThreshold = new Date(Date.now() - 60 * 60 * 1000);
         const candidates = await db
-          .select()
+          .select({
+            id: interviews.id,
+            userId: interviews.userId,
+            status: interviews.status,
+            startedAt: interviews.startedAt,
+            completedAt: interviews.completedAt,
+            technicalScore: interviews.technicalScore,
+            communicationScore: interviews.communicationScore,
+            emotionScore: interviews.emotionScore,
+            voiceScore: interviews.voiceScore,
+            overallScore: interviews.overallScore,
+            roundResults: interviews.roundResults,
+          })
           .from(interviews)
           .where(
             or(
@@ -5198,6 +5282,8 @@ export async function registerRoutes(server: Server, app: Express): Promise<Serv
         }
       } catch (sweepErr) {
         console.warn("[OrphanSweeper] Sweep cycle error:", sweepErr);
+      } finally {
+        await releaseDistributedLock("sweeper:orphan-interviews", sweepLock);
       }
     }, 2 * 60 * 1000).unref();
   }
@@ -5393,13 +5479,19 @@ export async function registerRoutes(server: Server, app: Express): Promise<Serv
       }
       const studentInterviews = await storage.getInterviewsByUserId(studentId);
 
-      // Attach questions (with userAnswer, score, feedback) to each interview
-      const interviewsWithQuestions = await Promise.all(
-        studentInterviews.map(async (inv) => {
-          const qs = await storage.getQuestionsByInterviewId(inv.id);
-          return { ...inv, questions: qs };
-        })
-      );
+      // Attach questions in one batched query instead of N+1 sequential selects
+      const interviewIds = studentInterviews.map((inv) => inv.id);
+      const allQs = await storage.getQuestionsByInterviewIds(interviewIds);
+      const qsByInterview = new Map<string, typeof allQs>();
+      for (const q of allQs) {
+        const arr = qsByInterview.get(q.interviewId);
+        if (arr) arr.push(q);
+        else qsByInterview.set(q.interviewId, [q]);
+      }
+      const interviewsWithQuestions = studentInterviews.map((inv) => ({
+        ...inv,
+        questions: qsByInterview.get(inv.id) || [],
+      }));
 
       const { passwordHash, ...sanitizedStudent } = student as any;
       res.json({ student: sanitizedStudent, interviews: interviewsWithQuestions });
@@ -5752,117 +5844,133 @@ export async function registerRoutes(server: Server, app: Express): Promise<Serv
   /**
    * Detailed analytics for the dedicated Analytics dashboard
    */
-  app.get('/api/admin/analytics/detailed', isAuthenticated, isAdmin, async (req: any, res) => {
+  app.get('/api/admin/analytics/detailed', isAuthenticated, isAdmin, async (_req: any, res) => {
     try {
-      const { getDailyAnalytics, getTodayStats } = await import("./adminUtils.js");
+      const payload = await getCachedSWR({
+        key: "admin:analytics:detailed",
+        ttlSeconds: 60,
+        softTtlSeconds: 20,
+        fetcher: async () => {
+          const { getDailyAnalytics, getTodayStats } = await import("./adminUtils.js");
 
-      // Get all students and interviews from DB
-      const allStudents = await storage.getStudents();
-      const allInterviewsList = await db.select().from(interviews);
+          const [allStudents, allInterviewsList, todayStats, dailyStats, skillGaps] = await Promise.all([
+            storage.getStudents(),
+            db.select({
+              id: interviews.id,
+              userId: interviews.userId,
+              type: interviews.type,
+              status: interviews.status,
+              technicalScore: interviews.technicalScore,
+              communicationScore: interviews.communicationScore,
+              overallScore: interviews.overallScore,
+            }).from(interviews),
+            getTodayStats(),
+            getDailyAnalytics(30),
+            storage.getSkillGapAnalysis(),
+          ]);
 
-      // Today's stats
-      const todayStats = await getTodayStats();
-      const dailyStats = await getDailyAnalytics(30);
+          const studentById = new Map(allStudents.map((s) => [s.id, s]));
 
-      // ── Branch-wise performance ──
-      const branchMap: Record<string, { students: number; interviews: number; techTotal: number; commTotal: number; overallTotal: number; scored: number }> = {};
-      for (const s of allStudents) {
-        const dept = s.department || 'Unassigned';
-        if (!branchMap[dept]) branchMap[dept] = { students: 0, interviews: 0, techTotal: 0, commTotal: 0, overallTotal: 0, scored: 0 };
-        branchMap[dept].students++;
-      }
-      for (const inv of allInterviewsList) {
-        const student = allStudents.find(s => s.id === inv.userId);
-        const dept = student?.department || 'Unassigned';
-        if (!branchMap[dept]) branchMap[dept] = { students: 0, interviews: 0, techTotal: 0, commTotal: 0, overallTotal: 0, scored: 0 };
-        branchMap[dept].interviews++;
-        if (inv.status === 'completed' && inv.overallScore != null) {
-          branchMap[dept].techTotal += inv.technicalScore || 0;
-          branchMap[dept].commTotal += inv.communicationScore || 0;
-          branchMap[dept].overallTotal += inv.overallScore || 0;
-          branchMap[dept].scored++;
-        }
-      }
-      const branchPerformance = Object.entries(branchMap).map(([branch, data]) => ({
-        branch,
-        students: data.students,
-        interviews: data.interviews,
-        avgTechnical: data.scored > 0 ? Math.round(data.techTotal / data.scored) : 0,
-        avgCommunication: data.scored > 0 ? Math.round(data.commTotal / data.scored) : 0,
-        avgOverall: data.scored > 0 ? Math.round(data.overallTotal / data.scored) : 0,
-      })).sort((a, b) => b.interviews - a.interviews);
-
-      // ── Interview type breakdown ──
-      const typeMap: Record<string, { count: number; completed: number; totalScore: number; scored: number }> = {};
-      for (const inv of allInterviewsList) {
-        const t = inv.type || 'technical';
-        if (!typeMap[t]) typeMap[t] = { count: 0, completed: 0, totalScore: 0, scored: 0 };
-        typeMap[t].count++;
-        if (inv.status === 'completed') {
-          typeMap[t].completed++;
-          if (inv.overallScore != null) {
-            typeMap[t].totalScore += inv.overallScore;
-            typeMap[t].scored++;
+          // ── Branch-wise performance ──
+          const branchMap: Record<string, { students: number; interviews: number; techTotal: number; commTotal: number; overallTotal: number; scored: number }> = {};
+          for (const s of allStudents) {
+            const dept = s.department || 'Unassigned';
+            if (!branchMap[dept]) branchMap[dept] = { students: 0, interviews: 0, techTotal: 0, commTotal: 0, overallTotal: 0, scored: 0 };
+            branchMap[dept].students++;
           }
-        }
-      }
-      const interviewTypeBreakdown = Object.entries(typeMap).map(([type, data]) => ({
-        type,
-        total: data.count,
-        completed: data.completed,
-        avgScore: data.scored > 0 ? Math.round(data.totalScore / data.scored) : 0,
-      })).sort((a, b) => b.total - a.total);
+          for (const inv of allInterviewsList) {
+            const student = studentById.get(inv.userId);
+            const dept = student?.department || 'Unassigned';
+            if (!branchMap[dept]) branchMap[dept] = { students: 0, interviews: 0, techTotal: 0, commTotal: 0, overallTotal: 0, scored: 0 };
+            branchMap[dept].interviews++;
+            if (inv.status === 'completed' && inv.overallScore != null) {
+              branchMap[dept].techTotal += inv.technicalScore || 0;
+              branchMap[dept].commTotal += inv.communicationScore || 0;
+              branchMap[dept].overallTotal += inv.overallScore || 0;
+              branchMap[dept].scored++;
+            }
+          }
+          const branchPerformance = Object.entries(branchMap).map(([branch, data]) => ({
+            branch,
+            students: data.students,
+            interviews: data.interviews,
+            avgTechnical: data.scored > 0 ? Math.round(data.techTotal / data.scored) : 0,
+            avgCommunication: data.scored > 0 ? Math.round(data.commTotal / data.scored) : 0,
+            avgOverall: data.scored > 0 ? Math.round(data.overallTotal / data.scored) : 0,
+          })).sort((a, b) => b.interviews - a.interviews);
 
-      // ── Score distribution buckets ──
-      const scoreBuckets = { excellent: 0, good: 0, average: 0, poor: 0 };
-      const completedInterviews = allInterviewsList.filter(i => i.status === 'completed' && i.overallScore != null);
-      for (const inv of completedInterviews) {
-        const s = inv.overallScore!;
-        if (s >= 80) scoreBuckets.excellent++;
-        else if (s >= 60) scoreBuckets.good++;
-        else if (s >= 40) scoreBuckets.average++;
-        else scoreBuckets.poor++;
-      }
+          // ── Interview type breakdown ──
+          const typeMap: Record<string, { count: number; completed: number; totalScore: number; scored: number }> = {};
+          for (const inv of allInterviewsList) {
+            const t = inv.type || 'technical';
+            if (!typeMap[t]) typeMap[t] = { count: 0, completed: 0, totalScore: 0, scored: 0 };
+            typeMap[t].count++;
+            if (inv.status === 'completed') {
+              typeMap[t].completed++;
+              if (inv.overallScore != null) {
+                typeMap[t].totalScore += inv.overallScore;
+                typeMap[t].scored++;
+              }
+            }
+          }
+          const interviewTypeBreakdown = Object.entries(typeMap).map(([type, data]) => ({
+            type,
+            total: data.count,
+            completed: data.completed,
+            avgScore: data.scored > 0 ? Math.round(data.totalScore / data.scored) : 0,
+          })).sort((a, b) => b.total - a.total);
 
-      // ── Top skill gaps ──
-      const skillGaps = await storage.getSkillGapAnalysis();
+          // ── Score distribution buckets ──
+          const scoreBuckets = { excellent: 0, good: 0, average: 0, poor: 0 };
+          const completedInterviews = allInterviewsList.filter(i => i.status === 'completed' && i.overallScore != null);
+          for (const inv of completedInterviews) {
+            const s = inv.overallScore!;
+            if (s >= 80) scoreBuckets.excellent++;
+            else if (s >= 60) scoreBuckets.good++;
+            else if (s >= 40) scoreBuckets.average++;
+            else scoreBuckets.poor++;
+          }
 
-      // ── Status summary ──
-      const statusSummary = {
-        total: allInterviewsList.length,
-        completed: allInterviewsList.filter(i => i.status === 'completed').length,
-        inProgress: allInterviewsList.filter(i => i.status === 'in_progress').length,
-        pending: allInterviewsList.filter(i => i.status === 'pending').length,
-        cancelled: allInterviewsList.filter(i => i.status === 'cancelled').length,
-      };
+          // ── Status summary ──
+          const statusSummary = {
+            total: allInterviewsList.length,
+            completed: allInterviewsList.filter(i => i.status === 'completed').length,
+            inProgress: allInterviewsList.filter(i => i.status === 'in_progress').length,
+            pending: allInterviewsList.filter(i => i.status === 'pending').length,
+            cancelled: allInterviewsList.filter(i => i.status === 'cancelled').length,
+          };
 
-      // ── Top performers ──
-      const studentScores: Record<string, { name: string; dept: string; total: number; count: number }> = {};
-      for (const inv of completedInterviews) {
-        const student = allStudents.find(s => s.id === inv.userId);
-        if (!student) continue;
-        const key = student.id;
-        if (!studentScores[key]) studentScores[key] = { name: `${student.firstName || ''} ${student.lastName || ''}`.trim() || student.email || 'Unknown', dept: student.department || '', total: 0, count: 0 };
-        studentScores[key].total += inv.overallScore || 0;
-        studentScores[key].count++;
-      }
-      const topPerformers = Object.values(studentScores)
-        .map(s => ({ ...s, avgScore: Math.round(s.total / s.count) }))
-        .sort((a, b) => b.avgScore - a.avgScore)
-        .slice(0, 10);
+          // ── Top performers ──
+          const studentScores: Record<string, { name: string; dept: string; total: number; count: number }> = {};
+          for (const inv of completedInterviews) {
+            const student = studentById.get(inv.userId);
+            if (!student) continue;
+            const key = student.id;
+            if (!studentScores[key]) studentScores[key] = { name: `${student.firstName || ''} ${student.lastName || ''}`.trim() || student.email || 'Unknown', dept: student.department || '', total: 0, count: 0 };
+            studentScores[key].total += inv.overallScore || 0;
+            studentScores[key].count++;
+          }
+          const topPerformers = Object.values(studentScores)
+            .map(s => ({ ...s, avgScore: Math.round(s.total / s.count) }))
+            .sort((a, b) => b.avgScore - a.avgScore)
+            .slice(0, 10);
 
-      res.json({
-        today: todayStats,
-        daily: dailyStats,
-        branchPerformance,
-        interviewTypeBreakdown,
-        scoreDistribution: scoreBuckets,
-        skillGaps: skillGaps?.slice(0, 10) || [],
-        statusSummary,
-        topPerformers,
-        totalStudents: allStudents.length,
-        totalInterviews: allInterviewsList.length,
+          return {
+            today: todayStats,
+            daily: dailyStats,
+            branchPerformance,
+            interviewTypeBreakdown,
+            scoreDistribution: scoreBuckets,
+            skillGaps: skillGaps?.slice(0, 10) || [],
+            statusSummary,
+            topPerformers,
+            totalStudents: allStudents.length,
+            totalInterviews: allInterviewsList.length,
+          };
+        },
       });
+
+      res.json(payload);
     } catch (error) {
       console.error("Error fetching detailed analytics:", error);
       res.status(500).json({ message: "Failed to fetch detailed analytics" });

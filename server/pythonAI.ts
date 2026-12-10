@@ -3,6 +3,8 @@
  * Communicates with FastAPI service running on port 8000
  */
 
+import { markAiKeyCooldown, isAiKeyInCooldown } from "./redis";
+
 const PYTHON_AI_SERVICE_URL = process.env.PYTHON_AI_SERVICE_URL || 'http://localhost:8060';
 const PYTHON_AI_STANDBY_URL = process.env.PYTHON_AI_STANDBY_URL || 'http://127.0.0.1:8061';
 const AI_SERVICE_API_KEY = process.env.AI_SERVICE_API_KEY || '';
@@ -413,7 +415,18 @@ class GroqKeyPoolManager {
     }
     if (this.slots.length === 0) return null;
 
-    const immediate = this.getAvailableSlot(excludeKeys);
+    // Prefer slots not in shared cluster Redis cooldown first
+    const mergedExclude = new Set<string>(excludeKeys || []);
+    for (const s of this.slots) {
+      if (!mergedExclude.has(s.key) && s.cooldownUntil <= Date.now()) {
+        if (await isAiKeyInCooldown("groq_stt", s.key)) {
+          s.cooldownUntil = Date.now() + 10000;
+          mergedExclude.add(s.key);
+        }
+      }
+    }
+
+    const immediate = this.getAvailableSlot(mergedExclude);
     if (immediate) {
       immediate.activeCalls++;
       return immediate;
@@ -445,10 +458,12 @@ class GroqKeyPoolManager {
     if (kind === 'rate_limit') {
       slot.total429++;
       slot.cooldownUntil = Date.now() + 15000;
-      console.warn(`[GroqKeyPool] Key ${slot.key.slice(0, 10)}... rate limited. In cooldown for 15s`);
+      void markAiKeyCooldown("groq_stt", slot.key, 15);
+      console.warn(`[GroqKeyPool] Key ${slot.key.slice(0, 10)}... rate limited. Shared cooldown 15s`);
     } else if (kind === 'auth_error') {
       slot.cooldownUntil = Date.now() + 300000;
-      console.warn(`[GroqKeyPool] Key ${slot.key.slice(0, 10)}... auth rejected. In cooldown for 5m`);
+      void markAiKeyCooldown("groq_stt", slot.key, 300);
+      console.warn(`[GroqKeyPool] Key ${slot.key.slice(0, 10)}... auth rejected. Shared cooldown 5m`);
     } else if (kind === 'transient_error') {
       slot.cooldownUntil = Date.now() + 5000;
     } else {

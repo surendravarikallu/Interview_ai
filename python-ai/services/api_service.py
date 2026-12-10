@@ -542,20 +542,31 @@ async def text_to_speech(request: TTSRequest):
         except Exception as dg_err:
             print(f"[TTS Deepgram Aura Error]: {dg_err}")
 
-    # Primary High-Speed Voice Engine: Edge-TTS Neural Voice
+    # Primary High-Speed Voice Engine: Edge-TTS Neural Voice (with shared Redis cache for common prompts)
     try:
         import edge_tts
+        import hashlib as _hashlib
         import re as _re
         req_voice = (request.voice or "").strip()
         voice = req_voice if _re.fullmatch(r"en-[A-Za-z0-9-]+Neural", req_voice) else "en-IN-NeerjaNeural"
+        tts_cache_key = f"tts:{voice}:{_hashlib.sha256(text.encode('utf-8')).hexdigest()[:16]}"
+        if len(text) <= 600:
+            cached_audio = await redis_cache.get_bytes(tts_cache_key)
+            if cached_audio:
+                from fastapi.responses import Response
+                return Response(content=cached_audio, media_type="audio/mp3", headers={"Content-Disposition": "inline; filename=speech.mp3"})
+
         communicate = edge_tts.Communicate(text, voice, rate="+0%")
-        audio_bytes = b""
+        audio_chunks = bytearray()
         async for chunk in communicate.stream():
             if chunk["type"] == "audio":
-                audio_bytes += chunk["data"]
+                audio_chunks.extend(chunk["data"])
+        audio_bytes = bytes(audio_chunks)
 
         min_expected = max(800, int(len(text) * 45))
         if len(audio_bytes) >= min_expected:
+            if len(text) <= 600 and len(audio_bytes) <= 512_000:
+                await redis_cache.set_bytes(tts_cache_key, audio_bytes, ttl_seconds=86400)
             from fastapi.responses import Response
             return Response(content=audio_bytes, media_type="audio/mp3", headers={"Content-Disposition": "inline; filename=speech.mp3"})
         else:
@@ -669,12 +680,16 @@ async def transcribe_audio(
         print(f"[STT] Transcribe request received: {len(audio_data)} bytes, type: {file.content_type}")
         groq_keys = [] if (skip_groq and str(skip_groq).lower() in ("1", "true")) else get_groq_keys()
 
-        # --- Attempt 1: Groq Cloud Whisper API (fast skip on 400 invalid media) ---
+        # --- Attempt 1: Groq Cloud Whisper API (with shared Redis cooldown tracking) ---
         if groq_keys:
+            ready_stt_keys = await redis_cache.filter_ready_keys_redis("groq_stt", groq_keys)
+            candidate_stt_keys = ready_stt_keys if ready_stt_keys is not None else groq_keys
+            if not candidate_stt_keys:
+                candidate_stt_keys = groq_keys
             async with groq_stt_semaphore:
                 client = _get_http_client()
-                for attempt in range(min(3, len(groq_keys))):
-                    groq_key = get_next_groq_key()
+                for attempt in range(min(3, len(candidate_stt_keys))):
+                    groq_key = candidate_stt_keys[attempt % len(candidate_stt_keys)]
                     if not groq_key:
                         break
                     try:
@@ -697,7 +712,8 @@ async def transcribe_audio(
                             print(f"[STT] Groq 400 invalid media (skipping retries): {resp.text[:100]}")
                             break
                         elif resp.status_code == 429:
-                            await asyncio.sleep((attempt + 1) * 0.7)
+                            await redis_cache.mark_key_cooldown("groq_stt", groq_key, 15.0)
+                            await asyncio.sleep((attempt + 1) * 0.5)
                             continue
                         print(f"[STT] Groq Cloud API status {resp.status_code}: {resp.text[:100]}")
                     except Exception as e:

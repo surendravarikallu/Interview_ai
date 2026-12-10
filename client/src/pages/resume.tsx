@@ -115,6 +115,13 @@ export default function ResumePage() {
       setJdTitle(""); setJdCompany(""); setJdDescription("");
       toast({ title: "Opportunity Indexed", description: "Job matching analysis complete." });
     },
+    onError: (err: any) => {
+      toast({
+        title: "Unable to Add Opportunity",
+        description: err?.message || "Failed to analyze job description.",
+        variant: "destructive",
+      });
+    },
   });
 
   const handleFileChange = useCallback((e: React.ChangeEvent<HTMLInputElement>) => {
@@ -131,10 +138,18 @@ export default function ResumePage() {
   const handleDrop = useCallback((e: React.DragEvent) => {
     e.preventDefault();
     const file = e.dataTransfer.files?.[0];
-    if (file && (file.type === 'application/pdf' || file.name.endsWith('.docx'))) {
-      uploadResumeMutation.mutate(file);
+    if (!file) return;
+    const isPdfOrDocx = file.type === 'application/pdf' || file.name.toLowerCase().endsWith('.pdf') || file.name.toLowerCase().endsWith('.docx');
+    if (!isPdfOrDocx) {
+      toast({ title: "Unsupported File", description: "Please upload a PDF or DOCX resume.", variant: "destructive" });
+      return;
     }
-  }, [uploadResumeMutation]);
+    if (file.size > 5 * 1024 * 1024) {
+      toast({ title: "Payload Overflow", description: "Limit file size to 5MB for analysis.", variant: "destructive" });
+      return;
+    }
+    uploadResumeMutation.mutate(file);
+  }, [uploadResumeMutation, toast]);
 
   const hasResume = !!resume && !!resume.id;
   const parsedData = hasResume ? (resume.parsedData as any) : null;
@@ -755,7 +770,7 @@ export default function ResumePage() {
 
           {resume && (
             <div className="flex-1 min-h-0 overflow-hidden">
-              {resume.fileUrl ? (
+              {resume.fileUrl && resume.fileUrl.toLowerCase().endsWith('.pdf') ? (
                 <iframe
                   src={resume.fileUrl}
                   className="w-full h-full min-h-[70vh] border-0 bg-muted"

@@ -307,40 +307,6 @@ export function useTextToSpeech(): UseTextToSpeechReturn {
     });
   }, [speakWithBrowserTTS]);
 
-  /**
-   * Emergency fallback: use browser speechSynthesis if server TTS fails.
-   */
-  const fallbackBrowserTTS = useCallback((text: string, gen: number, cleanup: (g: number) => void) => {
-    if (!('speechSynthesis' in window)) {
-      console.error("[TTS] No browser fallback available");
-      cleanup(gen);
-      return;
-    }
-
-    try {
-      window.speechSynthesis.cancel();
-      const utterance = new SpeechSynthesisUtterance(text);
-      utterance.rate = 0.85;
-      utterance.lang = 'en-US';
-      utterance.onend = () => cleanup(gen);
-      utterance.onerror = () => cleanup(gen);
-
-      // Safety timeout
-      setTimeout(() => {
-        if (gen === generationRef.current) {
-          try { window.speechSynthesis.cancel(); } catch (e) {}
-          cleanup(gen);
-        }
-      }, 15000);
-
-      window.speechSynthesis.speak(utterance);
-      console.log("[TTS] Using browser speechSynthesis as fallback");
-    } catch (e) {
-      console.error("[TTS] Browser fallback also failed:", e);
-      cleanup(gen);
-    }
-  }, []);
-
   const stop = useCallback(() => {
     console.log("[TTS] stop() called");
     generationRef.current++;

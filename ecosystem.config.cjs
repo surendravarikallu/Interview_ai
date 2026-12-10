@@ -8,6 +8,7 @@ module.exports = {
       env: {
         NODE_ENV: 'production',
         PORT: 5070,
+        DB_POOL_MAX: '12',
         REDIS_URL: 'redis://127.0.0.1:6382',
         REDIS_KEY_PREFIX: 'skillnoxai:'
       },

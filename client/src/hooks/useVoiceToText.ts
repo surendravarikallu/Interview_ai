@@ -52,6 +52,9 @@ export function useVoiceToText(): UseVoiceToTextReturn {
   const analyserRef = useRef<AnalyserNode | null>(null);
   const vadIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const lastSpeechTimeRef = useRef<number>(0);
+  const lastWebSpeechResultAtRef = useRef<number>(0);
+  const lastUiAudioLevelRef = useRef<number>(0);
+  const lastUiAudioEmitAtRef = useRef<number>(0);
   const whisperSyncingRef = useRef<boolean>(false);
   const lastWhisperSyncRef = useRef<number>(0);
   const attachedStreamRef = useRef<MediaStream | null>(null);
@@ -213,6 +216,7 @@ export function useVoiceToText(): UseVoiceToTextReturn {
       consecutiveEmptyRestartsRef.current = 0;
       restartDelayRef.current = 300;
       lastSpeechTimeRef.current = Date.now();
+      lastWebSpeechResultAtRef.current = Date.now();
       setIsUserSpeaking(true);
 
       let currentFinal = "";
@@ -838,7 +842,12 @@ export function useVoiceToText(): UseVoiceToTextReturn {
           const sum = dataArray.reduce((acc, val) => acc + val, 0);
           const avg = sum / dataArray.length;
           const normalized = Math.min(100, Math.round((avg / 128) * 100));
-          setAudioLevel(normalized);
+          const nowMs = Date.now();
+          if (Math.abs(normalized - lastUiAudioLevelRef.current) >= 12 || (nowMs - lastUiAudioEmitAtRef.current >= 450 && normalized !== lastUiAudioLevelRef.current)) {
+            lastUiAudioLevelRef.current = normalized;
+            lastUiAudioEmitAtRef.current = nowMs;
+            setAudioLevel(normalized);
+          }
 
           // Highly sensitive natural conversational threshold (level >= 2) with 2500ms natural speech pause hold
           if (normalized >= 2) {
@@ -868,8 +877,9 @@ export function useVoiceToText(): UseVoiceToTextReturn {
       if (!audioChunksRef.current || audioChunksRef.current.length < 3) return;
 
       const now = Date.now();
-      // If candidate has been speaking recently (< 3.5s ago) AND at least 2.4s passed since last sync
-      if (now - lastSpeechTimeRef.current < 3500 && now - lastWhisperSyncRef.current >= 2400) {
+      // Skip background full-buffer Whisper re-upload when Web Speech is actively streaming words
+      const webSpeechHealthy = now - lastWebSpeechResultAtRef.current < 3500;
+      if (!webSpeechHealthy && now - lastSpeechTimeRef.current < 3500 && now - lastWhisperSyncRef.current >= 2400) {
         const mime = mediaRecorderRef.current?.mimeType || 'audio/webm';
         const sliceBlob = new Blob([...audioChunksRef.current], { type: mime });
         if (sliceBlob.size > 2000) {

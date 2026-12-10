@@ -27,6 +27,7 @@ import {
   publishCacheEvent,
   subscribeCacheEvent,
   getRedisTelemetry,
+  isRedisHealthy,
 } from "./redis";
 
 const execFileAsync = promisify(execFile);
@@ -108,7 +109,7 @@ export async function getCareerOpsEngineInfo() {
   const boardSummary = await getEmployerBoardSummary();
   return {
     version: syncMeta.version || "1.41.0",
-    upstreamCommit: syncMeta.upstreamCommit || "9bfd903",
+    upstreamCommit: syncMeta.upstreamCommit || "f98f544f",
     upstreamDate: syncMeta.upstreamDate || "2026-12-08T08:42:42Z",
     syncedAt: syncMeta.syncedAt || new Date().toISOString(),
     providerCount,
@@ -696,27 +697,61 @@ export async function syncStudentCareerOpsWorkspace(
 }
 
 /**
- * Cross-worker exclusive workspace lock (prevents PM2 4-worker file collisions on shared student directories).
+ * Cross-worker exclusive workspace lock (Redis primary lock with async filesystem fallback; never blocks event loop).
  */
 async function withWorkspaceLock<T>(userId: string, fn: () => Promise<T>): Promise<T> {
   const wsRoot = resolveSafeWorkspacePath(userId);
-  fs.mkdirSync(wsRoot, { recursive: true });
-  const lockPath = path.join(wsRoot, ".workspace.lock");
-  const deadline = Date.now() + 90_000;
-  let acquired = false;
+  await fs.promises.mkdir(wsRoot, { recursive: true });
 
+  const redisLockKey = `careerops:wslock:${userId}`;
+  const deadline = Date.now() + 90_000;
+  let redisToken: string | null = null;
+  let usingDiskFallback = false;
+
+  while (Date.now() <= deadline) {
+    redisToken = await acquireDistributedLock(redisLockKey, 95_000);
+    if (redisToken) break;
+    if (!isRedisHealthy()) {
+      usingDiskFallback = true;
+      break;
+    }
+    await new Promise((r) => setTimeout(r, 120));
+  }
+
+  if (redisToken) {
+    const keepAlive = setInterval(() => {
+      void extendDistributedLock(redisLockKey, redisToken!, 95_000);
+    }, 30_000);
+    keepAlive.unref();
+    try {
+      return await fn();
+    } finally {
+      clearInterval(keepAlive);
+      await releaseDistributedLock(redisLockKey, redisToken);
+    }
+  }
+
+  if (!usingDiskFallback) {
+    throw new Error("Workspace busy across concurrent Career-Ops job; please retry in a moment.");
+  }
+
+  const lockPath = path.join(wsRoot, ".workspace.lock");
+  let acquired = false;
   while (!acquired) {
     try {
-      const fd = fs.openSync(lockPath, "wx");
-      fs.writeFileSync(fd, `${process.pid}:${Date.now()}`, "utf-8");
-      fs.closeSync(fd);
+      const fh = await fs.promises.open(lockPath, "wx");
+      try {
+        await fh.writeFile(`${process.pid}:${Date.now()}`, "utf-8");
+      } finally {
+        await fh.close();
+      }
       acquired = true;
     } catch (err: any) {
       if (err?.code !== "EEXIST") throw err;
       try {
-        const stat = fs.statSync(lockPath);
+        const stat = await fs.promises.stat(lockPath);
         if (Date.now() - stat.mtimeMs > 180_000) {
-          fs.unlinkSync(lockPath);
+          await fs.promises.unlink(lockPath).catch(() => {});
           continue;
         }
       } catch {}
@@ -730,9 +765,7 @@ async function withWorkspaceLock<T>(userId: string, fn: () => Promise<T>): Promi
   try {
     return await fn();
   } finally {
-    try {
-      if (fs.existsSync(lockPath)) fs.unlinkSync(lockPath);
-    } catch {}
+    await fs.promises.unlink(lockPath).catch(() => {});
   }
 }
 
@@ -1153,26 +1186,49 @@ async function callCloudLlmBridge(
   return String(data?.choices?.[0]?.message?.content || "").trim();
 }
 
+export function repairAndParseLlmJson(rawContent: string): any {
+  let content = String(rawContent || "")
+    .replace(/^\s*```(?:json)?\s*/i, "")
+    .replace(/\s*```\s*$/, "")
+    .trim();
+  const tryParse = (candidate: string): { ok: boolean; value?: any } => {
+    try {
+      return { ok: true, value: JSON.parse(candidate) };
+    } catch {
+      return { ok: false };
+    }
+  };
+  let attempt = tryParse(content);
+  if (attempt.ok) return attempt.value;
+
+  const match = content.match(/\{[\s\S]*\}/);
+  const sliced = match ? match[0] : content;
+  attempt = tryParse(sliced);
+  if (attempt.ok) return attempt.value;
+
+  // Repair common Cloud LLM JSON syntax slips: trailing commas, JS comments, unquoted keys
+  const repaired = sliced
+    .replace(/,\s*([}\]])/g, "$1")
+    .replace(/([{,]\s*)([A-Za-z_][A-Za-z0-9_]*)\s*:/g, '$1"$2":');
+  attempt = tryParse(repaired);
+  if (attempt.ok) return attempt.value;
+
+  throw new Error("Career-Ops LLM response did not return valid JSON.");
+}
+
 async function callCloudLlmJson(
   systemPrompt: string,
   userPrompt: string,
   maxTokens = 4096,
   timeoutMs = 95_000,
 ): Promise<any> {
-  let content = await callCloudLlmBridge(systemPrompt, userPrompt, {
+  const content = await callCloudLlmBridge(systemPrompt, userPrompt, {
     maxTokens,
     temperature: 0.2,
     json: true,
     timeoutMs,
   });
-  content = content.replace(/^\s*```(?:json)?\s*/i, "").replace(/\s*```\s*$/, "").trim();
-  try {
-    return JSON.parse(content);
-  } catch {
-    const match = content.match(/\{[\s\S]*\}/);
-    if (!match) throw new Error("Career-Ops tailoring did not return valid JSON.");
-    return JSON.parse(match[0]);
-  }
+  return repairAndParseLlmJson(content);
 }
 
 const EXP_MONTHS: Record<string, number> = {
@@ -2231,6 +2287,7 @@ export interface CareerOpsJobState {
 }
 
 const CAREER_OPS_JOBS_DIR = path.join(WORKSPACES_BASE_DIR, "_jobs");
+const localJobsCache = new Map<string, CareerOpsJobState>();
 
 function getJobFilePath(jobId: string): string | null {
   if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(jobId)) {
@@ -2240,73 +2297,69 @@ function getJobFilePath(jobId: string): string | null {
 }
 
 function writeCareerOpsJobState(state: CareerOpsJobState) {
+  localJobsCache.set(state.jobId, state);
   void cacheSetJson(`careerops:job:${state.jobId}`, state, 3600);
-  fs.mkdirSync(CAREER_OPS_JOBS_DIR, { recursive: true });
+  // Non-blocking async mirror to disk as fail-open backup (never blocks event loop with Atomics.wait)
   const fp = getJobFilePath(state.jobId);
   if (!fp) return;
-  const tmp = `${fp}.${process.pid}.tmp`;
-  try {
-    fs.writeFileSync(tmp, JSON.stringify(state), "utf-8");
-    for (let attempt = 0; attempt < 3; attempt++) {
-      try {
-        fs.renameSync(tmp, fp);
-        return;
-      } catch (err: any) {
-        if ((err?.code === "EPERM" || err?.code === "EBUSY") && attempt < 2) {
-          Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 25 * (attempt + 1));
-          continue;
-        }
-        fs.copyFileSync(tmp, fp);
-        return;
-      }
-    }
-  } finally {
+  const serialized = JSON.stringify(state);
+  void (async () => {
     try {
-      if (fs.existsSync(tmp)) fs.unlinkSync(tmp);
+      await fs.promises.mkdir(CAREER_OPS_JOBS_DIR, { recursive: true });
+      const tmp = `${fp}.${process.pid}.${Date.now()}.tmp`;
+      await fs.promises.writeFile(tmp, serialized, "utf-8");
+      try {
+        await fs.promises.rename(tmp, fp);
+      } catch {
+        await fs.promises.copyFile(tmp, fp).catch(() => {});
+        await fs.promises.unlink(tmp).catch(() => {});
+      }
     } catch {}
-  }
+  })();
 }
 
 const MAX_ACTIVE_JOBS_PER_USER = 2;
 
 function countActiveJobsForUser(userId: string): number {
-  if (!fs.existsSync(CAREER_OPS_JOBS_DIR)) return 0;
   const activeCutoff = Date.now() - 10 * 60 * 1000;
   let active = 0;
-  for (const fname of fs.readdirSync(CAREER_OPS_JOBS_DIR)) {
-    if (!fname.endsWith(".json")) continue;
-    try {
-      const data = JSON.parse(fs.readFileSync(path.join(CAREER_OPS_JOBS_DIR, fname), "utf-8")) as CareerOpsJobState;
-      if (
-        data &&
-        data.userId === userId &&
-        data.stage !== "completed" &&
-        data.stage !== "error" &&
-        (data.updatedAt || 0) >= activeCutoff
-      ) {
-        active++;
-      }
-    } catch {}
+  for (const data of Array.from(localJobsCache.values())) {
+    if (
+      data &&
+      data.userId === userId &&
+      data.stage !== "completed" &&
+      data.stage !== "error" &&
+      (data.updatedAt || 0) >= activeCutoff
+    ) {
+      active++;
+    }
   }
   return active;
 }
 
 function pruneOldCareerOpsJobs() {
-  if (!fs.existsSync(CAREER_OPS_JOBS_DIR)) return;
   const cutoff = Date.now() - 30 * 60 * 1000;
-  for (const fname of fs.readdirSync(CAREER_OPS_JOBS_DIR)) {
-    if (!fname.endsWith(".json")) continue;
-    const fp = path.join(CAREER_OPS_JOBS_DIR, fname);
-    try {
-      const stat = fs.statSync(fp);
-      if (stat.mtimeMs < cutoff) fs.unlinkSync(fp);
-    } catch {
-      // ignore race on concurrent prune
-    }
+  for (const [id, st] of Array.from(localJobsCache.entries())) {
+    if ((st.updatedAt || 0) < cutoff) localJobsCache.delete(id);
   }
+  void (async () => {
+    try {
+      const files = await fs.promises.readdir(CAREER_OPS_JOBS_DIR).catch(() => []);
+      for (const fname of files) {
+        if (!fname.endsWith(".json")) continue;
+        const fp = path.join(CAREER_OPS_JOBS_DIR, fname);
+        const stat = await fs.promises.stat(fp).catch(() => null);
+        if (stat && stat.mtimeMs < cutoff) {
+          await fs.promises.unlink(fp).catch(() => {});
+        }
+      }
+    } catch {}
+  })();
 }
 
 export function getCareerOpsJob(jobId: string, userId: string): CareerOpsJobState | undefined {
+  const mem = localJobsCache.get(jobId);
+  if (mem && mem.userId === userId) return mem;
   const fp = getJobFilePath(jobId);
   if (!fp || !fs.existsSync(fp)) return undefined;
   try {
@@ -4122,6 +4175,10 @@ interface CatalogSnapshot {
   fetchedAt: number;
   items: ScannedJobLightweight[];
   stats: ScannedJobsFullStats;
+  indiaStrictItems?: ScannedJobLightweight[];
+  indiaStrictStats?: ScannedJobsFullStats;
+  indiaGlobalRemoteItems?: ScannedJobLightweight[];
+  indiaGlobalRemoteStats?: ScannedJobsFullStats;
 }
 
 let localCatalogSnapshot: CatalogSnapshot | null = null;
@@ -4186,15 +4243,72 @@ async function getClusterCatalogSnapshot(): Promise<CatalogSnapshot> {
     l1Map: catalogL1Map,
     l1TtlMs: 30_000,
     fetcher: async () => {
-      const [items, stats] = await Promise.all([
+      const [items, stats, mods] = await Promise.all([
         storage.getScannedJobsLightweightIndex(),
         storage.getScannedJobsStats(),
+        getCareerOpsModules(),
       ]);
+
+      const computeScoped = (allowGlobalRemote: boolean): { items: ScannedJobLightweight[]; stats: ScannedJobsFullStats } => {
+        const filtered = items.filter((row) => {
+          if (row.isPinned && !row.location) return true;
+          return evaluateIndiaJobEligibility(
+            mods,
+            { location: row.location, title: row.title, isRemote: row.isRemote },
+            { allowGlobalRemote },
+          ).eligible;
+        });
+        const bandCounts = { all: filtered.length, fresher_entry: 0, intern: 0, mid: 0, senior: 0 };
+        let indiaHydrated = 0;
+        let indiaPinned = 0;
+        let indiaRemote = 0;
+        const compCounts = new Map<string, number>();
+        const archCounts = new Map<string, number>();
+        for (const r of filtered) {
+          if (r.isHydrated) indiaHydrated++;
+          if (r.isPinned) indiaPinned++;
+          if (r.isRemote) indiaRemote++;
+          if (r.experienceBand === "intern") bandCounts.intern++;
+          if (["intern", "fresher", "entry"].includes(r.experienceBand)) bandCounts.fresher_entry++;
+          else if (r.experienceBand === "mid") bandCounts.mid++;
+          else if (r.experienceBand === "senior") bandCounts.senior++;
+          compCounts.set(r.company, (compCounts.get(r.company) || 0) + 1);
+          const archKey = r.archetype || "Software Engineering (Full Stack / SDE)";
+          archCounts.set(archKey, (archCounts.get(archKey) || 0) + 1);
+        }
+        return {
+          items: filtered,
+          stats: {
+            ...stats,
+            totalActive: filtered.length,
+            totalHydrated: indiaHydrated,
+            pinnedCount: indiaPinned,
+            remoteCount: indiaRemote,
+            byBand: bandCounts,
+            topCompanies: Array.from(compCounts.entries())
+              .map(([company, count]) => ({ company, count }))
+              .sort((a, b) => b.count - a.count)
+              .slice(0, 12),
+            archetypes: Array.from(archCounts.entries())
+              .map(([archetype, count]) => ({ archetype, count }))
+              .sort((a, b) => b.count - a.count)
+              .slice(0, 10),
+          },
+        };
+      };
+
+      const strictView = computeScoped(false);
+      const globalRemoteView = computeScoped(true);
+
       return {
         version: ver,
         fetchedAt: Date.now(),
         items,
         stats,
+        indiaStrictItems: strictView.items,
+        indiaStrictStats: strictView.stats,
+        indiaGlobalRemoteItems: globalRemoteView.items,
+        indiaGlobalRemoteStats: globalRemoteView.stats,
       };
     },
   });
@@ -4420,68 +4534,45 @@ export async function getEnrichedScannedJobsFeedForStudent(
   indiaOnly: boolean;
   stats: ScannedJobsFullStats;
 }> {
-  const [snapshot, resume, mods, scanConfig] = await Promise.all([
+  const [snapshot, resume, scanConfig] = await Promise.all([
     getClusterCatalogSnapshot(),
     params.userId ? storage.getResumeByUserId(params.userId) : Promise.resolve(undefined),
-    getCareerOpsModules(),
     getCampusScanConfig(),
   ]);
 
   const enforceIndiaOnly = params.indiaOnly !== false;
   const allowGlobalRemote = Boolean(scanConfig.includeGlobalRemote);
 
-  // Enforce strict India location gate across all cached items so out-of-India roles never show
-  const indiaEligibleItems = enforceIndiaOnly
-    ? snapshot.items.filter((row) => {
-        if (row.isPinned && !row.location) return true;
-        return evaluateIndiaJobEligibility(
-          mods,
-          { location: row.location, title: row.title, isRemote: row.isRemote },
-          { allowGlobalRemote },
-        ).eligible;
-      })
-    : snapshot.items;
+  // Use precomputed India-eligible catalog & scoped stats from cluster SWR snapshot
+  let indiaEligibleItems: ScannedJobLightweight[];
+  let scopedStats: ScannedJobsFullStats;
+
+  if (!enforceIndiaOnly) {
+    indiaEligibleItems = snapshot.items;
+    scopedStats = snapshot.stats;
+  } else if (allowGlobalRemote && snapshot.indiaGlobalRemoteItems && snapshot.indiaGlobalRemoteStats) {
+    indiaEligibleItems = snapshot.indiaGlobalRemoteItems;
+    scopedStats = snapshot.indiaGlobalRemoteStats;
+  } else if (!allowGlobalRemote && snapshot.indiaStrictItems && snapshot.indiaStrictStats) {
+    indiaEligibleItems = snapshot.indiaStrictItems;
+    scopedStats = snapshot.indiaStrictStats;
+  } else {
+    const mods = await getCareerOpsModules();
+    indiaEligibleItems = snapshot.items.filter((row) => {
+      if (row.isPinned && !row.location) return true;
+      return evaluateIndiaJobEligibility(
+        mods,
+        { location: row.location, title: row.title, isRemote: row.isRemote },
+        { allowGlobalRemote },
+      ).eligible;
+    });
+    scopedStats = snapshot.stats;
+  }
 
   // If the India-eligible catalog is empty or stale on first visit, trigger an asynchronous background seed immediately
   if (indiaEligibleItems.length === 0 && !activeScanCyclePromise) {
     void runCampusJobScanCycle({ reason: "cold-feed-auto-seed", maxBoards: 30 }).catch(() => {});
   }
-
-  // Recompute feed summary stats strictly on the India-eligible catalog
-  const bandCounts = { all: indiaEligibleItems.length, fresher_entry: 0, intern: 0, mid: 0, senior: 0 };
-  let indiaHydrated = 0;
-  let indiaPinned = 0;
-  let indiaRemote = 0;
-  const compCounts = new Map<string, number>();
-  const archCounts = new Map<string, number>();
-  for (const r of indiaEligibleItems) {
-    if (r.isHydrated) indiaHydrated++;
-    if (r.isPinned) indiaPinned++;
-    if (r.isRemote) indiaRemote++;
-    if (r.experienceBand === "intern") bandCounts.intern++;
-    if (["intern", "fresher", "entry"].includes(r.experienceBand)) bandCounts.fresher_entry++;
-    else if (r.experienceBand === "mid") bandCounts.mid++;
-    else if (r.experienceBand === "senior") bandCounts.senior++;
-    compCounts.set(r.company, (compCounts.get(r.company) || 0) + 1);
-    const archKey = r.archetype || "Software Engineering (Full Stack / SDE)";
-    archCounts.set(archKey, (archCounts.get(archKey) || 0) + 1);
-  }
-  const scopedStats: ScannedJobsFullStats = {
-    ...snapshot.stats,
-    totalActive: indiaEligibleItems.length,
-    totalHydrated: indiaHydrated,
-    pinnedCount: indiaPinned,
-    remoteCount: indiaRemote,
-    byBand: bandCounts,
-    topCompanies: Array.from(compCounts.entries())
-      .map(([company, count]) => ({ company, count }))
-      .sort((a, b) => b.count - a.count)
-      .slice(0, 12),
-    archetypes: Array.from(archCounts.entries())
-      .map(([archetype, count]) => ({ archetype, count }))
-      .sort((a, b) => b.count - a.count)
-      .slice(0, 10),
-  };
 
   const profile = await getStudentCanonicalResumeProfile(resume);
   const sortMode = params.sort || (profile ? "best_fit" : "recent");
@@ -5312,7 +5403,12 @@ export async function getCampusScannerStatus() {
 export async function getAdminCareerOpsDashboardData() {
   const [stats, studentOverview, scanConfig, boardStatesSetting, engineInfo, redisTelemetry] = await Promise.all([
     storage.getScannedJobsStats(),
-    storage.getAdminCareerOpsOverview(),
+    getCachedSWR({
+      key: "admin:careerops:overview",
+      ttlSeconds: 45,
+      softTtlSeconds: 15,
+      fetcher: () => storage.getAdminCareerOpsOverview(),
+    }),
     getCampusScanConfig(),
     storage.getGlobalSetting(BOARD_STATES_SETTING_KEY).catch(() => undefined),
     getCareerOpsEngineInfo(),

@@ -26,16 +26,6 @@ export function InterviewBot({
   totalQuestions,
   className,
 }: InterviewBotProps) {
-  const [pulsePhase, setPulsePhase] = useState(0);
-
-  // Smooth ambient pulse cycle
-  useEffect(() => {
-    const interval = setInterval(() => {
-      setPulsePhase((prev) => (prev + 1) % 100);
-    }, 50);
-    return () => clearInterval(interval);
-  }, []);
-
   const spokenWordsCount = useMemo(() => {
     return candidateTranscript.trim().split(/\s+/).filter(Boolean).length;
   }, [candidateTranscript]);

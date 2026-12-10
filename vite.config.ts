@@ -34,14 +34,17 @@ export default defineConfig({
       output: {
         manualChunks(id) {
           if (id.includes('node_modules')) {
-            if (id.includes('react') || id.includes('react-dom') || id.includes('wouter')) {
+            if (/[\\/]node_modules[\\/](react|react-dom|scheduler|wouter)[\\/]/.test(id)) {
               return 'vendor-react';
             }
-            if (id.includes('framer-motion') || id.includes('lucide-react')) {
+            if (/[\\/]node_modules[\\/]@tanstack[\\/]/.test(id)) {
+              return 'vendor-query';
+            }
+            if (/[\\/]node_modules[\\/](framer-motion|lucide-react)[\\/]/.test(id)) {
               return 'vendor-ui';
             }
-            if (id.includes('tanstack') || id.includes('query')) {
-              return 'vendor-query';
+            if (/[\\/]node_modules[\\/]recharts[\\/]/.test(id)) {
+              return 'vendor-charts';
             }
           }
         }

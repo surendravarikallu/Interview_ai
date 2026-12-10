@@ -1,0 +1,3 @@
+# Optional offline fine-tuning & Kaggle export packages (not needed by production FastAPI runtime)
+transformers>=4.40.0
+accelerate>=0.28.0

@@ -78,9 +78,13 @@ export function AdminJobScanControls({
   const queryClient = useQueryClient();
   const [trackedScanId, setTrackedScanId] = useState<string | null>(null);
   const completedToastRef = useRef<string | null>(null);
+  const onScanCompletedRef = useRef(onScanCompleted);
+  useEffect(() => {
+    onScanCompletedRef.current = onScanCompleted;
+  }, [onScanCompleted]);
 
   const { data: statusData } = useQuery<ScanStatusResponse>({
-    queryKey: ["/api/admin/career-ops/scan-jobs/status", trackedScanId || "latest"],
+    queryKey: ["/api/admin/career-ops/scan-jobs/status", "latest"],
     queryFn: async () => {
       const qs = trackedScanId ? `?scanId=${encodeURIComponent(trackedScanId)}` : "";
       const res = await fetch(`/api/admin/career-ops/scan-jobs/status${qs}`, {
@@ -122,7 +126,7 @@ export function AdminJobScanControls({
         title: "Career-Ops Job Scan Complete",
         description: `${currentScan.newJobsIngested} roles refreshed/added · ${currentScan.expiredSwept} expired · ${currentScan.nonIndiaArchived} archived.`,
       });
-      onScanCompleted?.();
+      onScanCompletedRef.current?.();
     } else if (currentScan.stage === "error" && completedToastRef.current !== currentScan.scanId) {
       completedToastRef.current = currentScan.scanId;
       toast({
@@ -131,7 +135,7 @@ export function AdminJobScanControls({
         variant: "destructive",
       });
     }
-  }, [currentScan, onScanCompleted, queryClient, toast]);
+  }, [currentScan, queryClient, toast]);
 
   const startScanMutation = useMutation({
     mutationFn: async (opts: { mode: UnifiedAdminScanMode; sinceDays: number; verifyLiveness?: boolean }) => {

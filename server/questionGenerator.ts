@@ -93,16 +93,15 @@ export async function createFullInterviewWithQuestions(params: {
     startedAt: null,
   });
 
-  // 3. Save questions into interview_questions table (CRITICAL FIX!)
-  const dbQuestionPromises = finalQuestions.map((q, index) =>
-    storage.createInterviewQuestion({
+  // 3. Save questions into interview_questions table in a single bulk insert
+  await storage.createInterviewQuestionsBulk(
+    finalQuestions.map((q, index) => ({
       interviewId: interview.id,
       question: q.text,
       round: q.round,
       orderIndex: index,
-    })
+    }))
   );
-  await Promise.all(dbQuestionPromises);
 
   if (user) {
     await storage.updateUserInterviewCount(user.id);

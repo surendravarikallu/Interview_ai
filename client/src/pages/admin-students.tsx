@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, useMemo } from "react";
 import { useLocation } from "wouter";
 import { useQuery, useQueryClient, useMutation } from "@tanstack/react-query";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -129,7 +129,7 @@ export default function AdminStudentsPage() {
 
   const { data: students, isLoading: loadingStudents } = useQuery<User[]>({
     queryKey: ["/api/admin/students"],
-    refetchInterval: 15000, // Live poll every 15s for real-time status updates
+    refetchInterval: activeTab === "view" && !isEditDialogOpen ? 15000 : false,
   });
 
   const toggleFolder = (branch: string) => {
@@ -140,58 +140,67 @@ export default function AdminStudentsPage() {
   };
 
   // Live Statistics Counters across all students
-  const totalCount = students?.length || 0;
-  const inProgressCount = students?.filter((s: any) => s.activeInterviewStatus === "in_progress").length || 0;
-  const completedCount = students?.filter((s: any) => s.activeInterviewStatus === "completed").length || 0;
-  const pendingCount = students?.filter((s: any) => s.activeInterviewStatus === "pending").length || 0;
+  const { totalCount, inProgressCount, completedCount, pendingCount } = useMemo(() => {
+    const list = students || [];
+    let inProgress = 0;
+    let completed = 0;
+    let pending = 0;
+    for (const s of list as any[]) {
+      if (s.activeInterviewStatus === "in_progress") inProgress++;
+      else if (s.activeInterviewStatus === "completed") completed++;
+      else if (s.activeInterviewStatus === "pending") pending++;
+    }
+    return { totalCount: list.length, inProgressCount: inProgress, completedCount: completed, pendingCount: pending };
+  }, [students]);
 
-  const filteredStudents =
-    students
-      ?.filter((student: any) => {
-        const query = searchQuery.toLowerCase();
+  const filteredStudents = useMemo(() => {
+    const query = searchQuery.toLowerCase();
+    return (
+      students?.filter((student: any) => {
         const fullName = `${student.firstName || ""} ${student.lastName || ""}`.toLowerCase();
         const matchesQuery =
+          !query ||
           fullName.includes(query) ||
           student.email?.toLowerCase().includes(query) ||
           student.department?.toLowerCase().includes(query) ||
           student.rollNumber?.toLowerCase().includes(query);
 
         if (!matchesQuery) return false;
+        if (statusFilter === "all") return true;
+        return student.activeInterviewStatus === statusFilter;
+      }) || []
+    );
+  }, [students, searchQuery, statusFilter]);
 
-        if (statusFilter === "in_progress") return student.activeInterviewStatus === "in_progress";
-        if (statusFilter === "completed") return student.activeInterviewStatus === "completed";
-        if (statusFilter === "pending") return student.activeInterviewStatus === "pending";
-        if (statusFilter === "not_scheduled") return student.activeInterviewStatus === "not_scheduled";
-        return true;
-      }) || [];
+  const groupedStudents = useMemo(() => {
+    return Object.entries(
+      filteredStudents.reduce<Record<string, User[]>>((acc, student) => {
+        const branch = student.department || "Unassigned";
+        if (!acc[branch]) acc[branch] = [];
+        acc[branch].push(student);
+        return acc;
+      }, {})
+    )
+      .sort(([branchA], [branchB]) => branchA.localeCompare(branchB))
+      .map(([branch, group]) => ({
+        branch,
+        students: [...group].sort((a, b) => {
+          const rollA = (a.rollNumber || "").toLowerCase();
+          const rollB = (b.rollNumber || "").toLowerCase();
+          if (rollA && rollB && rollA !== rollB) {
+            return rollA.localeCompare(rollB, undefined, { numeric: true, sensitivity: 'base' });
+          }
+          const nameA = `${a.firstName || ""} ${a.lastName || ""}`.trim();
+          const nameB = `${b.firstName || ""} ${b.lastName || ""}`.trim();
+          return nameA.localeCompare(nameB);
+        }),
+      }));
+  }, [filteredStudents]);
 
-  const groupedStudents = Object.entries(
-    filteredStudents.reduce<Record<string, User[]>>((acc, student) => {
-      const branch = student.department || "Unassigned";
-      if (!acc[branch]) {
-        acc[branch] = [];
-      }
-      acc[branch].push(student);
-      return acc;
-    }, {})
-  )
-    .sort(([branchA], [branchB]) => branchA.localeCompare(branchB))
-    .map(([branch, group]) => ({
-      branch,
-      students: group.sort((a, b) => {
-        // Natural Ascending Order sorting by Roll Number (e.g. 23JK1A0401 < 23JK1A0402 < 23JK1A0410)
-        const rollA = (a.rollNumber || "").toLowerCase();
-        const rollB = (b.rollNumber || "").toLowerCase();
-        if (rollA && rollB && rollA !== rollB) {
-          return rollA.localeCompare(rollB, undefined, { numeric: true, sensitivity: 'base' });
-        }
-        const nameA = `${a.firstName || ""} ${a.lastName || ""}`.trim();
-        const nameB = `${b.firstName || ""} ${b.lastName || ""}`.trim();
-        return nameA.localeCompare(nameB);
-      }),
-    }));
-
-  const branchOptions = ["All", ...Array.from(new Set(students?.map((s) => s.department || "Unassigned") || []))];
+  const branchOptions = useMemo(
+    () => ["All", ...Array.from(new Set(students?.map((s) => s.department || "Unassigned") || []))],
+    [students],
+  );
 
   const handleDownloadTemplate = () => {
     const header = "Name,Roll Number,Branch,Password\n";

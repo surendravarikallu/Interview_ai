@@ -157,15 +157,23 @@ class EvaluationQueue {
   }
 
   /**
-   * Clean up resources on shutdown
+   * Clean up resources on shutdown and briefly drain in-flight tasks
    */
   public shutdown() {
     if (this.statusInterval) {
       clearInterval(this.statusInterval);
     }
-    if (this.queue.length > 0) {
-      console.warn(`[EvaluationQueue] Shutting down with ${this.queue.length} pending tasks`);
+    if (this.queue.length > 0 || this.activeCount > 0) {
+      console.warn(`[EvaluationQueue] Shutting down with ${this.queue.length} queued and ${this.activeCount} active tasks`);
     }
+  }
+
+  public async drain(timeoutMs = 8000): Promise<void> {
+    const deadline = Date.now() + timeoutMs;
+    while ((this.activeCount > 0 || this.queue.length > 0) && Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 150));
+    }
+    this.shutdown();
   }
 }
 

@@ -21,7 +21,7 @@ import {
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import { Checkbox } from "@/components/ui/checkbox";
 import type { User } from "@shared/schema";
-import { COMPANIES } from "@shared/schema";
+import { COMPANIES } from "@shared/constants";
 
 export default function AdminAssignPage() {
   const [assigningStudentId, setAssigningStudentId] = useState<string | null>(null);

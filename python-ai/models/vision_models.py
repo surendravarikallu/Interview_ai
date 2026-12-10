@@ -233,32 +233,28 @@ class EmotionAnalyzer:
         image = self.preprocess_image(image)
         faces = self.face_detector.detect_faces(image)
         if not faces:
-            return {
-                'emotion': 'Neutral',
-                'emotion_probabilities': {'Neutral': 1.0},
-                'confidence': 50.0,
-                'eye_contact': 50.0,
-                'nervousness': 50.0,
-                'emotion_score': 50.0,
-                'note': 'No face detected',
-            }
-        best_face = max(faces, key=lambda f: f[2] * f[3])
-        x, y, w, h = best_face
-        face_img = image.crop((x, y, x + w, y + h))
-        emotion_result = self.emotion_classifier.predict(face_img)
-        eye_contact = self.eye_contact_analyzer.analyze(image, best_face)
-        nervousness = self.nervousness_detector.detect(emotion_result['probabilities'])
-        dominant_emotion = emotion_result['emotion']
-        emotion_score = self._calculate_emotion_score(
-            emotion_result['probabilities'], eye_contact, nervousness
+            faces = [image]
+
+        best_face = max(
+            faces,
+            key=lambda f: (f.size[0] * f.size[1]) if hasattr(f, "size") else 0,
         )
+        result = self.emotion_recognizer.predict(best_face)
+        emotion = result.get('emotion', 'Neutral')
+        probs = result.get('emotion_probabilities', {'Neutral': 1.0})
+        confidence_pct = float(result.get('confidence_pct', 50.0))
+
+        emotion_score = self._map_emotion_to_score(emotion, probs)
+        nervousness = self._estimate_nervousness(probs)
+        eye_contact = self._estimate_eye_contact(probs)
+
         return {
-            'emotion': dominant_emotion,
-            'emotion_probabilities': emotion_result['probabilities'],
-            'confidence': emotion_result['confidence'] * 100,
-            'eye_contact': eye_contact,
-            'nervousness': nervousness,
-            'emotion_score': emotion_score,
+            'emotion': emotion,
+            'emotion_probabilities': probs,
+            'confidence': round(confidence_pct, 1),
+            'eye_contact': round(eye_contact, 1),
+            'nervousness': round(nervousness, 1),
+            'emotion_score': round(emotion_score, 1),
         }
 
     async def analyze_async(self, image, http_client=None) -> Dict:

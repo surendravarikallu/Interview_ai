@@ -1,5 +1,5 @@
 import { useState, useEffect } from "react";
-import { useQuery, useMutation } from "@tanstack/react-query";
+import { useQuery, useMutation, keepPreviousData } from "@tanstack/react-query";
 import { Link, useLocation } from "wouter";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -221,7 +221,7 @@ export default function CareerOpsPage() {
     boardFamilies?: number;
   }>({
     queryKey: ["/api/career-ops/engine-info"],
-    staleTime: 5 * 60 * 1000,
+    staleTime: 60 * 60 * 1000,
   });
 
   const { data: upskillData, isLoading: loadingUpskill } = useQuery<{
@@ -290,6 +290,7 @@ export default function CareerOpsPage() {
       const res = await apiRequest("GET", `/api/career-ops/scanned-jobs?${qs.toString()}`);
       return res.json();
     },
+    placeholderData: keepPreviousData,
   });
 
   const { data: previewJobData, isLoading: loadingPreviewJob } = useQuery<{
@@ -342,6 +343,7 @@ export default function CareerOpsPage() {
       );
       return res.json();
     },
+    placeholderData: keepPreviousData,
     enabled: activeSection === "boards",
   });
 
@@ -614,6 +616,9 @@ export default function CareerOpsPage() {
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["/api/career-ops/applications"] });
+    },
+    onError: (err: Error) => {
+      toast({ title: "Status Update Failed", description: err.message, variant: "destructive" });
     },
   });
 
@@ -2188,7 +2193,11 @@ export default function CareerOpsPage() {
                     <Button
                       variant="ghost"
                       size="icon"
-                      onClick={() => deleteMutation.mutate(activeApp.id)}
+                      onClick={() => {
+                        if (window.confirm(`Delete evaluation and tailored CV for ${activeApp.company} (${activeApp.jobTitle})?`)) {
+                          deleteMutation.mutate(activeApp.id);
+                        }
+                      }}
                       className="rounded-xl text-muted-foreground hover:text-rose-400"
                       title="Delete Evaluation"
                     >

@@ -131,7 +131,7 @@ export default function InterviewRoom() {
     "Generating Comprehensive Autonomous Assessment & Feedback Report..."
   ];
 
-  // Slot check for gate
+  // Slot check for preflight gate (stops polling once student enters live interview)
   const { data: slotInfo } = useQuery<{
     isSlotActive: boolean;
     inWaitingRoom: boolean;
@@ -140,7 +140,7 @@ export default function InterviewRoom() {
   }>({
     queryKey: ['/api/slots/my-slot'],
     refetchInterval: 10000,
-    enabled: !!user && user.role !== 'admin',
+    enabled: !!user && user.role !== 'admin' && !preflightCompleted,
   });
 
   const {
@@ -184,6 +184,7 @@ export default function InterviewRoom() {
   const screenStreamRef = useRef<MediaStream | null>(null);
   const reportedExtensionsRef = useRef<Set<string>>(new Set());
   const pendingTurnAckRef = useRef<(() => void) | null>(null);
+  const activeTurnIdRef = useRef<string | null>(null);
   const thinkingWatchdogRef = useRef<NodeJS.Timeout | null>(null);
   const timeElapsedRef = useRef<number>(0);
   const audioLevelRef = useRef(audioLevel);
@@ -208,11 +209,15 @@ export default function InterviewRoom() {
 
   const { data: interview, isLoading: loadingInterview } = useQuery<Interview>({
     queryKey: ['/api/interviews', id],
+    staleTime: 0,
+    refetchOnMount: "always",
   });
 
   const { data: initialQuestions, isLoading: loadingQuestions } = useQuery<InterviewQuestion[]>({
     queryKey: ['/api/interviews', id, 'questions'],
     enabled: !!id && (!interview || interview.status !== 'pending'),
+    staleTime: 0,
+    refetchOnMount: "always",
     queryFn: async () => {
       const response = await apiRequest('GET', `/api/interviews/${id}/questions`);
       return await response.json();
@@ -259,7 +264,7 @@ export default function InterviewRoom() {
       return interview.questions.length;
     }
     return isTestInterview ? 8 : 15;
-  }, [initialQuestions, interview?.questions, isTestInterview]);
+  }, [serverTotalQuestions, initialQuestions, interview?.questions, isTestInterview]);
 
   const startInterviewMutation = useMutation({
     mutationFn: async () => {
@@ -679,11 +684,15 @@ export default function InterviewRoom() {
       }
     ]);
 
+    const turnId = `turn-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+    activeTurnIdRef.current = turnId;
+
     // Safety watchdog: 25s for LLM reasoning to prevent UI soft-lock
     if (thinkingWatchdogRef.current) clearTimeout(thinkingWatchdogRef.current);
     thinkingWatchdogRef.current = setTimeout(() => {
-      if (turnPendingRef.current) {
+      if (turnPendingRef.current && activeTurnIdRef.current === turnId) {
         console.warn("[InterviewRoom] Watchdog timeout: AI response took >25s, auto-recovering mic...");
+        activeTurnIdRef.current = null;
         turnPendingRef.current = false;
         setAgentState('listening');
         startListening();
@@ -700,6 +709,7 @@ export default function InterviewRoom() {
     if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
       wsRef.current.send(JSON.stringify({
         type: "CANDIDATE_UTTERANCE",
+        turnId,
         transcript: candidateAnswer,
         timeElapsedSeconds: currentElapsed,
         totalDurationSeconds: 1200,
@@ -885,7 +895,7 @@ export default function InterviewRoom() {
         }, 1000);
       }, 2500);
     }
-  }, [transcript, agentState, isAISpeaking, isAnalyzingReport, isRecoveringAudio, isUserSpeaking, audioLevel]);
+  }, [transcript, agentState, isAISpeaking, isAnalyzingReport, isRecoveringAudio, isUserSpeaking]);
 
   // Full-Duplex Barge-In Interruption Handler (BerryBot Parity)
   useEffect(() => {
@@ -946,21 +956,35 @@ export default function InterviewRoom() {
                 setCurrentQuestionText(payload.initialQuestion);
                 setDialogueHistory(prev => {
                   const now = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+                  const topic = payload.currentTopic || "Core Technical Concepts";
                   if (prev.length === 0) {
                     const restoredEntries: Array<any> = Array.isArray(payload.dialogueHistory)
                       ? payload.dialogueHistory.flatMap((turn: any) => [
-                        { role: 'interviewer', text: turn.interviewer, topic: payload.currentTopic || "Core Technical Concepts", timestamp: now },
+                        { role: 'interviewer', text: turn.interviewer, topic, timestamp: now },
                         { role: 'candidate', text: turn.candidate, timestamp: now },
                       ])
                       : [];
                     restoredEntries.push({
                       role: 'interviewer',
                       text: payload.initialQuestion,
-                      topic: payload.currentTopic || "Core Technical Concepts",
+                      topic,
                       decision: "PROBE",
                       timestamp: now,
                     });
                     return restoredEntries;
+                  }
+                  const alreadyHasQuestion = prev.some((entry: any) => entry.role === 'interviewer' && entry.text === payload.initialQuestion);
+                  if (!alreadyHasQuestion) {
+                    return [
+                      ...prev,
+                      {
+                        role: 'interviewer',
+                        text: payload.initialQuestion,
+                        topic,
+                        decision: "PROBE",
+                        timestamp: now,
+                      },
+                    ];
                   }
                   return prev;
                 });
@@ -974,6 +998,11 @@ export default function InterviewRoom() {
             }
 
             case "AI_RESPONSE": {
+              if (payload.turnId && activeTurnIdRef.current && payload.turnId !== activeTurnIdRef.current) {
+                console.warn("[WebSocket] Ignoring stale AI_RESPONSE for timed-out turn:", payload.turnId);
+                break;
+              }
+              activeTurnIdRef.current = null;
               if (thinkingWatchdogRef.current) clearTimeout(thinkingWatchdogRef.current);
               if (handleAIResponseRef.current) handleAIResponseRef.current(payload);
               break;
@@ -988,6 +1017,10 @@ export default function InterviewRoom() {
             }
 
             case "AI_ERROR": {
+              if (payload.turnId && activeTurnIdRef.current && payload.turnId !== activeTurnIdRef.current) {
+                break;
+              }
+              activeTurnIdRef.current = null;
               if (thinkingWatchdogRef.current) clearTimeout(thinkingWatchdogRef.current);
               console.warn("[WebSocket] AI Turn Error:", payload.message);
               turnPendingRef.current = false;

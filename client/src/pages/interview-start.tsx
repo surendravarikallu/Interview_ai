@@ -21,7 +21,7 @@ import { apiRequest, queryClient } from "@/lib/queryClient";
 import { useToast } from "@/hooks/use-toast";
 import { useAuth } from "@/hooks/useAuth";
 import { BorderBeam } from "@/components/ui/border-beam";
-import { COMPANIES } from "@shared/schema";
+import { COMPANIES } from "@shared/constants";
 import type { User } from "@shared/schema";
 import { cn } from "@/lib/utils";
 

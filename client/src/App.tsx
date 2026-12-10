@@ -6,10 +6,6 @@ import { TooltipProvider } from "@/components/ui/tooltip";
 import { ThemeProvider } from "@/components/theme-provider";
 import { useAuth } from "@/hooks/useAuth";
 import { lazy, Suspense } from "react";
-import Layout from "@/components/layout";
-import Landing from "@/pages/landing";
-import Login from "@/pages/login";
-import Dashboard from "@/pages/dashboard";
 import NotFound from "@/pages/not-found";
 
 function lazyWithRetry<T extends React.ComponentType<any>>(factory: () => Promise<{ default: T }>) {
@@ -27,7 +23,11 @@ function lazyWithRetry<T extends React.ComponentType<any>>(factory: () => Promis
   );
 }
 
-// Code splitting: Lazy load heavy routes
+// Code splitting: Lazy load route pages & layout shell
+const Layout = lazyWithRetry(() => import("@/components/layout"));
+const Landing = lazyWithRetry(() => import("@/pages/landing"));
+const Login = lazyWithRetry(() => import("@/pages/login"));
+const Dashboard = lazyWithRetry(() => import("@/pages/dashboard"));
 const InterviewStart = lazyWithRetry(() => import("@/pages/interview-start"));
 const InterviewRoom = lazyWithRetry(() => import("@/pages/interview-room"));
 const InterviewResults = lazyWithRetry(() => import("@/pages/interview-results"));
@@ -74,9 +74,10 @@ function AdminGuard({ component: Component }: { component: React.ComponentType }
 
 function AuthenticatedRoutes() {
   return (
-    <Layout>
-      <Suspense fallback={<PageLoader />}>
-        <Switch>
+    <Suspense fallback={<PageLoader />}>
+      <Layout>
+        <Suspense fallback={<PageLoader />}>
+          <Switch>
           <Route path="/" component={RoleBasedDashboard} />
           <Route path="/dashboard" component={RoleBasedDashboard} />
           <Route path="/interviews" component={Interviews} />
@@ -100,6 +101,7 @@ function AuthenticatedRoutes() {
         </Switch>
       </Suspense>
     </Layout>
+    </Suspense>
   );
 }
 

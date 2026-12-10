@@ -6,6 +6,7 @@ Enables both :8060 primary and :8061 standby processes to share cloud LLM cooldo
 import os
 import json
 import time
+import base64
 import hashlib
 from typing import Any, List, Optional
 
@@ -38,9 +39,9 @@ def _get_client() -> Any:
             _client = aioredis.from_url(
                 REDIS_URL,
                 decode_responses=True,
-                socket_timeout=0.8,
-                socket_connect_timeout=0.8,
-                retry_on_timeout=False,
+                socket_timeout=2.0,
+                socket_connect_timeout=1.5,
+                retry_on_timeout=True,
                 max_connections=64,
             )
         except Exception:
@@ -78,6 +79,28 @@ async def set_json(key: str, value: Any, ttl_seconds: int = 600) -> None:
         await client.set(_k(key), payload, ex=max(1, int(ttl_seconds)))
     except Exception:
         _trip_circuit()
+
+
+async def get_bytes(key: str) -> Optional[bytes]:
+    client = _get_client()
+    if client is None:
+        return None
+    try:
+        raw = await client.get(_k(key))
+        return base64.b64decode(raw) if raw else None
+    except Exception:
+        return None
+
+
+async def set_bytes(key: str, data: bytes, ttl_seconds: int = 86400) -> None:
+    client = _get_client()
+    if client is None or not data:
+        return
+    try:
+        encoded = base64.b64encode(data).decode("ascii")
+        await client.set(_k(key), encoded, ex=max(1, int(ttl_seconds)))
+    except Exception:
+        pass
 
 
 async def mark_key_cooldown(provider: str, raw_key: str, cooldown_seconds: float) -> None:

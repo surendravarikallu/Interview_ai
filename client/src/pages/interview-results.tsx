@@ -212,29 +212,27 @@ export default function InterviewResults() {
     }
   }
 
+  const [isDownloadingPdf, setIsDownloadingPdf] = useState(false);
+
   const handleDownloadPDF = async () => {
+    setIsDownloadingPdf(true);
+    const prevTitle = document.title;
     try {
       if (typeof document !== 'undefined' && (document as any).fonts) {
         await (document as any).fonts.ready;
       }
-      // @ts-ignore - html2pdf.js types
-      const html2pdf = (await import('html2pdf.js')).default;
-      const element = document.getElementById('report-content');
-      if (!element) return;
-      
-      const opt = {
-        margin: [0.4, 0.4] as [number, number],
-        filename: `SkillnoxAI_${interview?.company || interview?.type || 'Placement'}_Report.pdf`,
-        image: { type: 'jpeg' as const, quality: 0.98 },
-        html2canvas: { scale: 2, useCORS: true },
-        jsPDF: { unit: 'in' as const, format: 'a4' as const, orientation: 'portrait' as const },
-        pagebreak: { mode: ['avoid-all', 'css', 'legacy'] }
-      };
-      
-      html2pdf().set(opt).from(element).save();
-    } catch (e) {
-      console.error("PDF download failed:", e);
+      document.title = `SkillnoxAI_${interview?.company || interview?.type || 'Placement'}_Report`;
       window.print();
+    } catch (e) {
+      console.error("PDF print failed:", e);
+      toast({
+        title: "Print Failed",
+        description: "Unable to open print preview for PDF export.",
+        variant: "destructive",
+      });
+    } finally {
+      document.title = prevTitle;
+      setIsDownloadingPdf(false);
     }
   };
 
@@ -243,7 +241,7 @@ export default function InterviewResults() {
   return (
     <div className="max-w-4xl mx-auto space-y-8 pb-16">
       {/* Navigation & Header Actions */}
-      <div className="flex items-center justify-between gap-4 flex-wrap" data-html2canvas-ignore="true">
+      <div className="flex items-center justify-between gap-4 flex-wrap print:hidden" data-html2canvas-ignore="true">
         <div>
           <Link href="/">
             <Button variant="ghost" size="sm" className="mb-2 text-xs font-mono" data-testid="button-back">
@@ -263,9 +261,9 @@ export default function InterviewResults() {
           </div>
         </div>
         <div className="flex gap-2">
-          <Button variant="outline" size="sm" onClick={handleDownloadPDF} className="rounded-xl text-xs font-mono font-bold" data-testid="button-download">
-            <Download className="w-3.5 h-3.5 mr-1.5" />
-            Download PDF
+          <Button variant="outline" size="sm" onClick={handleDownloadPDF} disabled={isDownloadingPdf} className="rounded-xl text-xs font-mono font-bold" data-testid="button-download">
+            {isDownloadingPdf ? <Loader2 className="w-3.5 h-3.5 mr-1.5 animate-spin" /> : <Download className="w-3.5 h-3.5 mr-1.5" />}
+            {isDownloadingPdf ? "Preparing PDF..." : "Download PDF"}
           </Button>
           <Button 
             variant="outline"
@@ -282,7 +280,7 @@ export default function InterviewResults() {
       </div>
 
       {/* Recruiter Verified Portfolio Sharing */}
-      <Card className="border border-border bg-card p-6 rounded-2xl shadow-sm" data-html2canvas-ignore="true">
+      <Card className="border border-border bg-card p-6 rounded-2xl shadow-sm print:hidden" data-html2canvas-ignore="true">
         <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
           <div className="space-y-1">
             <h3 className="font-heading font-bold text-sm flex items-center gap-2 text-foreground">

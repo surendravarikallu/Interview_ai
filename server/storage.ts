@@ -39,6 +39,18 @@ import {
 } from "@shared/schema";
 import { db } from "./db";
 import { eq, desc, and, or, ilike, inArray, notInArray, gte, lte, isNull, lt, sql } from "drizzle-orm";
+import { cacheGetJson, cacheSetJson, cacheDel, publishCacheEvent, subscribeCacheEvent } from "./redis";
+
+const globalSettingsL1 = new Map<string, { value: GlobalSetting | null; expiresAt: number }>();
+let settingsSubInit = false;
+function ensureSettingsSubscription() {
+  if (settingsSubInit) return;
+  settingsSubInit = true;
+  subscribeCacheEvent("settings:evict", (msg: { key?: string }) => {
+    if (msg?.key) globalSettingsL1.delete(msg.key);
+    else globalSettingsL1.clear();
+  });
+}
 
 export interface ScannedJobsFeedParams {
   userId?: string;
@@ -238,7 +250,9 @@ export interface IStorage {
 
   // Interview Questions operations
   getQuestionsByInterviewId(interviewId: string): Promise<InterviewQuestion[]>;
+  getQuestionsByInterviewIds(interviewIds: string[]): Promise<InterviewQuestion[]>;
   createInterviewQuestion(question: InsertInterviewQuestion): Promise<InterviewQuestion>;
+  createInterviewQuestionsBulk(questionsList: InsertInterviewQuestion[]): Promise<InterviewQuestion[]>;
   getInterviewQuestionById(id: string): Promise<InterviewQuestion | undefined>;
   updateInterviewQuestion(id: string, data: Partial<InsertInterviewQuestion>): Promise<InterviewQuestion>;
 
@@ -268,6 +282,7 @@ export interface IStorage {
 
   // Scheduled Campaign operations
   getScheduledCampaigns(): Promise<ScheduledCampaign[]>;
+  getDueScheduledCampaigns(now?: Date): Promise<ScheduledCampaign[]>;
   createScheduledCampaign(campaign: InsertScheduledCampaign): Promise<ScheduledCampaign>;
   deleteScheduledCampaign(id: string): Promise<void>;
   updateScheduledCampaign(id: string, data: Partial<InsertScheduledCampaign>): Promise<ScheduledCampaign>;
@@ -1231,9 +1246,23 @@ export class DatabaseStorage implements IStorage {
     return await db.select().from(interviewQuestions).where(eq(interviewQuestions.interviewId, interviewId)).orderBy(interviewQuestions.orderIndex);
   }
 
+  async getQuestionsByInterviewIds(interviewIds: string[]): Promise<InterviewQuestion[]> {
+    if (!interviewIds.length) return [];
+    return await db
+      .select()
+      .from(interviewQuestions)
+      .where(inArray(interviewQuestions.interviewId, interviewIds))
+      .orderBy(interviewQuestions.interviewId, interviewQuestions.orderIndex);
+  }
+
   async createInterviewQuestion(question: InsertInterviewQuestion): Promise<InterviewQuestion> {
     const [newQuestion] = await db.insert(interviewQuestions).values(question).returning();
     return newQuestion;
+  }
+
+  async createInterviewQuestionsBulk(questionsList: InsertInterviewQuestion[]): Promise<InterviewQuestion[]> {
+    if (!questionsList.length) return [];
+    return await db.insert(interviewQuestions).values(questionsList).returning();
   }
 
   async getInterviewQuestionById(id: string): Promise<InterviewQuestion | undefined> {
@@ -1334,7 +1363,21 @@ export class DatabaseStorage implements IStorage {
   }
 
   async getGlobalSetting(key: string): Promise<GlobalSetting | undefined> {
+    ensureSettingsSubscription();
+    const now = Date.now();
+    const l1 = globalSettingsL1.get(key);
+    if (l1 && l1.expiresAt > now) {
+      return l1.value ?? undefined;
+    }
+    const cacheKey = `global_setting:${key}`;
+    const redisHit = await cacheGetJson<{ found: boolean; row: GlobalSetting | null }>(cacheKey);
+    if (redisHit && typeof redisHit.found === "boolean") {
+      globalSettingsL1.set(key, { value: redisHit.row, expiresAt: now + 15_000 });
+      return redisHit.row ?? undefined;
+    }
     const [setting] = await db.select().from(globalSettings).where(eq(globalSettings.key, key));
+    globalSettingsL1.set(key, { value: setting ?? null, expiresAt: now + 15_000 });
+    void cacheSetJson(cacheKey, { found: Boolean(setting), row: setting ?? null }, 120);
     return setting;
   }
 
@@ -1347,12 +1390,23 @@ export class DatabaseStorage implements IStorage {
         set: { value, updatedAt: new Date() },
       })
       .returning();
+    globalSettingsL1.set(key, { value: setting, expiresAt: Date.now() + 15_000 });
+    void cacheSetJson(`global_setting:${key}`, { found: true, row: setting }, 120);
+    void publishCacheEvent("settings:evict", { key });
     return setting;
   }
 
   // Scheduled Campaign operations
   async getScheduledCampaigns(): Promise<ScheduledCampaign[]> {
     return await db.select().from(scheduledCampaigns).orderBy(desc(scheduledCampaigns.scheduledAt));
+  }
+
+  async getDueScheduledCampaigns(now: Date = new Date()): Promise<ScheduledCampaign[]> {
+    return await db
+      .select()
+      .from(scheduledCampaigns)
+      .where(and(eq(scheduledCampaigns.status, 'pending'), lte(scheduledCampaigns.scheduledAt, now)))
+      .orderBy(scheduledCampaigns.scheduledAt);
   }
 
   async createScheduledCampaign(campaign: InsertScheduledCampaign): Promise<ScheduledCampaign> {
