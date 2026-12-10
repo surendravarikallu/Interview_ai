@@ -12,6 +12,10 @@ const AI_SERVICE_API_KEY = process.env.AI_SERVICE_API_KEY || '';
 const _unhealthyPythonUntil = new Map<string, number>();
 let _pythonRoundRobinIdx = 0;
 
+function bufferToBlob(data: Buffer, type: string): Blob {
+  return new Blob([new Uint8Array(data)], { type });
+}
+
 function getPythonServiceCandidates(): string[] {
   const configured = (process.env.PYTHON_AI_SERVICE_URLS || '')
     .split(',')
@@ -81,8 +85,7 @@ async function callPythonService(
     if (file) {
       // @ts-ignore - FormData is available in Node.js 18+
       const formData = new FormData();
-      // @ts-ignore
-      const blob = new Blob([file.data], { type: file.contentType });
+      const blob = bufferToBlob(file.data, file.contentType);
       formData.append('file', blob, file.filename);
       if (body && body.transcript) {
         formData.append('transcript', body.transcript);
@@ -553,7 +556,7 @@ async function transcribeWithGroqDirect(audioData: Buffer, contentType: string):
       else if (contentType.includes('ogg')) filename = 'recording.ogg';
       else if (contentType.includes('mp4') || contentType.includes('m4a')) filename = 'recording.mp4';
 
-      const blob = new Blob([audioData], { type: contentType || 'audio/webm' });
+      const blob = bufferToBlob(audioData, contentType || 'audio/webm');
       const formData = new FormData();
       formData.append('file', blob, filename);
       formData.append('model', model);
@@ -642,7 +645,7 @@ export async function transcribeAudio(
     const hasStandby = i < baseUrls.length - 1;
     try {
       const formData = new FormData();
-      const blob = new Blob([audioData], { type: contentType });
+      const blob = bufferToBlob(audioData, contentType);
       formData.append('file', blob, 'recording.webm');
       formData.append('skip_groq', 'true');
 
