@@ -2,37 +2,45 @@
 
 ## Overview
 
-Skillnox AI integrates the upstream Career-Ops Node CLI toolkit ([services/career-ops/](file:///C:/Users/Admin/Documents/skillnox_ai/services/career-ops)) into a multi-tenant campus placement & job discovery platform ([server/careerOpsService.ts](file:///C:/Users/Admin/Documents/skillnox_ai/server/careerOpsService.ts)).
+Skillnox AI embeds and extends the open-source Career-Ops engine ([`services/career-ops/`](file:///c:/Users/Admin/Documents/skillnox_ai/services/career-ops), synced to upstream [`career-ops-hq/career-ops`](https://github.com/career-ops-hq/career-ops) commit `9480835ca`) inside a multi-tenant campus placement & India job discovery service ([`server/careerOpsService.ts`](file:///c:/Users/Admin/Documents/skillnox_ai/server/careerOpsService.ts) & [`server/careerOpsModules.ts`](file:///c:/Users/Admin/Documents/skillnox_ai/server/careerOpsModules.ts)).
 
 ---
 
-## Key Student Workflows (`/career-ops` — [career-ops.tsx](file:///C:/Users/Admin/Documents/skillnox_ai/client/src/pages/career-ops.tsx))
+## Curated India-Only Target Scope (67 Enterprise & Startup Boards)
 
-1. **India-First Cached Job Feed (`GET /api/career-ops/scanned-jobs`):**
-   - Filters `scanned_jobs` through `evaluateIndiaJobEligibility` (`providers/_country.mjs`), experience-band matching (`intern`, `fresher_entry`, `mid`, `senior`), archetype filtering, and student resume skills pre-scoring.
-   - Displays direct **Apply** links (`canonicalUrl`) alongside one-click **Match & Tailor CV**.
-2. **Async Evaluation & Chrome Headless PDF CV Tailoring:**
-   - `POST /api/career-ops/scanned-jobs/:jobId/match` hydrates the JD if missing, matches against the student's resume via Python AI, and optionally executes `generate-pdf.mjs` (`MAX_BROWSER_CONCURRENCY = 1` per Node worker) to export a tailored 1-page or 2-page PDF CV.
-   - Live stage updates write to Redis (`careerops:job:{jobId}`) and poll cleanly (`3000ms`, paused on background tabs) via `GET /api/career-ops/jobs/:jobId`.
+To guarantee high-signal campus and early-career opportunities without unrelated foreign small-company noise:
+- **Global public ATS directory crawling (`scan-ats-full.mjs`) is disabled.**
+- **Third-party scrapers `internshala.mjs` and `instahyre.mjs` are removed.**
+- All scanning targets **67 curated boards** across four India-focused tiers:
+  1. **Indian IT Giants & Global Delivery Hubs:** Deloitte India (`southasiacareers.deloitte.com`), Wipro, HCLTech, Capgemini + Capgemini Financial Services, Genpact, Accenture + Accenture India, Cognizant, Tech Mahindra, Tata Consulting Engineers, Tata Electronics, Tata Power.
+  2. **Banking & Financial Services:** Goldman Sachs (`higher.gs.com`), JPMorgan Chase (`oraclecloud`), DBS Bank, Citi, Barclays, Standard Chartered, Wells Fargo, Morgan Stanley, BNY Mellon, Visa, Mastercard, PayPal.
+  3. **Top Global Tech MNCs (India Centers):** Google India (`feed.xml`), Microsoft AI, NVIDIA (Workday with multi-location India resolution), Amazon India (`IND`), IBM India, Oracle, Adobe, Cisco, Salesforce, Intel, Broadcom, ServiceNow, Zscaler, Stripe, Databricks, Cloudflare, MongoDB, GitLab, Elastic, Intuit, Bosch, Twilio.
+  4. **Wellfound India Startups & Indian Unicorns:** `wellfound:india-startups` (`software-engineer`, `full-stack-engineer`, `backend-engineer`, `data-scientist` across `india`, `bangalore`, `hyderabad`, `pune`, `mumbai`, `remote: false`) plus direct ATS boards for Razorpay, Groww, CRED, Meesho, Paytm, Paytm Payments, Zomato, Freshworks, BrowserStack, Atlan, Druva, Zenoti, HighRadius, HackerRank, Sprinto, Mindtickle, Cars24, Shipsy, and Innovaccer Analytics.
 
 ---
 
-## Dedicated Admin Dashboard Job Scanner (`Scan & Refresh Jobs`)
+## Cloud LLM Model Config Wiring (`OpenAI-Compatible Bridge`)
 
-Admins can search newly posted jobs and refresh existing boards directly from **either**:
-- **Main Admin Dashboard (`/admin`):** [admin.tsx](file:///C:/Users/Admin/Documents/skillnox_ai/client/src/pages/admin.tsx) header action bar
-- **Admin Career-Ops Command Center (`/admin/career-ops`):** [admin-career-ops.tsx](file:///C:/Users/Admin/Documents/skillnox_ai/client/src/pages/admin-career-ops.tsx) header (with live Redis telemetry badge)
+Career-Ops scripts and in-process evaluators do not require separate third-party API keys on student workspaces. Instead, [`server/careerOpsService.ts`](file:///c:/Users/Admin/Documents/skillnox_ai/server/careerOpsService.ts) wires Career-Ops directly into Skillnox AI's dual FastAPI Cloud pool:
 
-Implemented via shared component [AdminJobScanButton.tsx](file:///C:/Users/Admin/Documents/skillnox_ai/client/src/components/AdminJobScanButton.tsx):
+1. **Subprocess CLI Environment (`buildCareerOpsEnv`):**
+   - Sets `OPENAI_BASE_URL` -> `http://127.0.0.1:8060/v1`
+   - Sets `OPENAI_API_KEY` -> `process.env.AI_SERVICE_API_KEY`
+   - Sets `OPENAI_MODEL` -> `process.env.GROQ_LLM_MODEL` (`openai/gpt-oss-20b`)
+   - Configures headless Chrome via `PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH` (`PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1`) for 1-page / 2-page PDF CV rendering (`generate-pdf.mjs`).
+2. **In-Process Evaluation Bridge (`callCloudLlmBridge`):**
+   - Calls `POST /v1/chat/completions` on FastAPI, which routes through Groq Cloud (`openai/gpt-oss-20b`) with automatic failover to NVIDIA NIM (`nvidia/nemotron-3.5-bolt-e4b`) and shared Redis `429` key cooldown tracking.
 
-### Scan Modes (`POST /api/admin/career-ops/scan-jobs`)
-1. **`quick_refresh` (Quick Board Refresh):** Runs curated ATS API delta sync (`runCampusJobScanCycle`, up to 30 boards) + `scan.mjs --json --since 2 --quiet`.
-2. **`discover_new` (Default — Search New Posted Last 3d):** Runs curated ATS sync (up to 50 boards) + `scan.mjs --json --since 3 --quiet` + `scan-ats-full.mjs --since 3 --limit 120` to surface newly posted roles from public ATS directories.
-3. **`full_deep` (Deep Discovery + Liveness Verify):** Runs `--since 7 --verify` on `scan.mjs` + `--limit 250` on `scan-ats-full.mjs` with portal liveness verification.
+---
 
-### Execution & Accuracy Pipeline (`startUnifiedAdminJobScan`)
-1. Acquires distributed Redis lock `lock:admin-job-scan` (`300s` TTL with `30s` heartbeat extension) so parallel admin clicks attach to the same active scan (`alreadyRunning: true`).
-2. Syncs `tracked_companies`, `title_filter`, `location_filter`, and `workplace_policy: { country: IN }` dynamically into `uploads/career-ops-workspaces/_admin-cli-scanner/portals.yml`.
-3. Streams live stage telemetry (`queued` -> `curated_boards` -> `scan_cli` -> `discover_ats` -> `ingesting` -> `warming_cache` -> `completed`) to Redis `careerops:scan:{scanId}` (`GET /api/admin/career-ops/scan-jobs/status`).
-4. Applies `evaluateIndiaJobEligibility`, `isCampusRelevantTechOrProductRole`, safe `Math.round()` integer bounds on `minYearsRequired`/`maxYearsRequired`, and `25`-row batched upserts into `scanned_jobs`.
-5. Pre-warms `catalog:snapshot:v{ver}` and `getScannedJobsStats()` in Redis and broadcasts `cache:catalog:evict` across all 4 Node cluster workers.
+## Student & Admin Workflows
+
+### Student Portal (`/career-ops` — [`career-ops.tsx`](file:///c:/Users/Admin/Documents/skillnox_ai/client/src/pages/career-ops.tsx))
+1. **Instant Cached India Job Feed (`GET /api/career-ops/scanned-jobs`):** Served from Redis SWR snapshot (`catalog:snapshot:v{ver}`) filtered by `evaluateIndiaJobEligibility`, experience band, role archetype, and deterministic resume skill pre-match.
+2. **A–F Job Evaluation & 1-Page Tailored PDF CV (`POST /api/career-ops/scanned-jobs/:jobId/match`):** Hydrates JD on demand, computes structured fit report & ATS keyword deltas, renders tailored PDF CV via headless Chrome (`MAX_BROWSER_CONCURRENCY=1` per worker), and tracks progress in Redis (`careerops:job:{jobId}`).
+
+### Admin Command Center (`/admin` & `/admin/career-ops` — [`AdminJobScanButton.tsx`](file:///c:/Users/Admin/Documents/skillnox_ai/client/src/components/AdminJobScanButton.tsx))
+- **`quick_refresh`:** 35-board fast API delta sync + `scan.mjs --since 3`.
+- **`discover_new`:** 67-board India enterprise + Wellfound delta sync (concurrency 5) + `scan.mjs` fast-board pass.
+- **`full_deep`:** Deepened enterprise pagination (`max_pages: 4–8`, `160` roles/board cap) + `scan.mjs --since 14 --verify` liveness validation.
+- Syncs and validates [`services/career-ops/portals.yml`](file:///c:/Users/Admin/Documents/skillnox_ai/services/career-ops/portals.yml) (`node services/career-ops/validate-portals.mjs` -> `0 errors, 0 warnings`) with strict `location_filter.allow` (India cities), `location_filter.block` (US/EU/UK/CA/SG/AU), and `workplace_policy` (`IN`).

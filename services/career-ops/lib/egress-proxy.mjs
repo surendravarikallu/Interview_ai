@@ -126,10 +126,11 @@ export async function vetDestination(hostname, { resolve = lookupAll, allowUnres
 function cachedVetter(resolve) {
   const cache = new Map();
   return async (host, allowUnresolved) => {
-    const key = `${normalizeHost(host)}\0${allowUnresolved ? 1 : 0}`;
+    const allowUnresolvedSafe = Boolean(allowUnresolved) && process.env.CAREER_OPS_ALLOW_UNRESOLVED === 'true';
+    const key = `${normalizeHost(host)}\0${allowUnresolvedSafe ? 1 : 0}`;
     const hit = cache.get(key);
     if (hit && Date.now() < hit.expiresAt) return hit.verdict;
-    const verdict = await vetDestination(host, { resolve, allowUnresolved });
+    const verdict = await vetDestination(host, { resolve, allowUnresolved: allowUnresolvedSafe });
     if (verdict.ok) cache.set(key, { verdict, expiresAt: Date.now() + DNS_TTL_MS });
     else cache.delete(key);
     return verdict;

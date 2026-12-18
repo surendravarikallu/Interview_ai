@@ -4,6 +4,7 @@ import crypto from "crypto";
 import { execFile } from "child_process";
 import { promisify } from "util";
 import net from "net";
+import dns from "dns";
 import { PDFParse } from "pdf-parse";
 import {
   storage,
@@ -23,6 +24,7 @@ import {
   cacheGetJson,
   cacheSetJson,
   cacheDel,
+  cacheIncr,
   getCachedSWR,
   publishCacheEvent,
   subscribeCacheEvent,
@@ -75,8 +77,21 @@ export function resolveSafeWorkspacePath(userId: string, ...subPaths: string[]):
   const safeUser = userId.replace(/[^a-zA-Z0-9_-]/g, "_");
   const root = path.resolve(WORKSPACES_BASE_DIR, safeUser);
   const target = path.resolve(root, ...subPaths);
-  if (target !== root && !target.startsWith(root + path.sep)) {
+  const rel = path.relative(root, target);
+  if (target !== root && (rel.startsWith("..") || path.isAbsolute(rel))) {
     throw new Error("Access denied: path escapes Career-Ops student workspace boundary.");
+  }
+  try {
+    if (fs.existsSync(root) && fs.existsSync(target)) {
+      const realRoot = fs.realpathSync(root);
+      const realTarget = fs.realpathSync(target);
+      const realRel = path.relative(realRoot, realTarget);
+      if (realTarget !== realRoot && (realRel.startsWith("..") || path.isAbsolute(realRel))) {
+        throw new Error("Access denied: symlink escapes Career-Ops student workspace boundary.");
+      }
+    }
+  } catch (err: any) {
+    if (err?.message?.includes("Access denied")) throw err;
   }
   return target;
 }
@@ -151,6 +166,12 @@ export function validatePublicJobUrl(rawUrl: string): URL {
   ) {
     throw new Error("Private/local network URLs are not permitted.");
   }
+  assertPublicIpAddress(host);
+  return parsed;
+}
+
+function assertPublicIpAddress(addr: string): void {
+  const host = addr.toLowerCase().replace(/^\[|\]$/g, "").split("%")[0];
   if (net.isIPv4(host)) {
     const parts = host.split(".").map(Number);
     if (
@@ -164,20 +185,33 @@ export function validatePublicJobUrl(rawUrl: string): URL {
     ) {
       throw new Error("Private IPv4 addresses are not permitted.");
     }
-  }
-  if (net.isIPv6(host)) {
-    const bare = host.split("%")[0];
+  } else if (net.isIPv6(host)) {
     if (
-      bare === "::1" ||
-      bare === "::" ||
-      bare.startsWith("fe80:") ||
-      bare.startsWith("fc") ||
-      bare.startsWith("fd") ||
-      bare.startsWith("2001:0:") ||
-      bare.includes("::ffff:") ||
-      bare.startsWith("0:0:0:0:0:ffff:")
+      host === "::1" ||
+      host === "::" ||
+      host.startsWith("fe80:") ||
+      host.startsWith("fc") ||
+      host.startsWith("fd") ||
+      host.startsWith("2001:0:") ||
+      host.includes("::ffff:") ||
+      host.startsWith("0:0:0:0:0:ffff:")
     ) {
       throw new Error("Private/reserved IPv6 addresses are not permitted.");
+    }
+  }
+}
+
+export async function validatePublicJobUrlWithDns(rawUrl: string): Promise<URL> {
+  const parsed = validatePublicJobUrl(rawUrl);
+  const host = parsed.hostname.replace(/^\[|\]$/g, "");
+  if (!net.isIP(host)) {
+    try {
+      const records = await dns.promises.lookup(host, { all: true });
+      for (const rec of records) {
+        assertPublicIpAddress(rec.address);
+      }
+    } catch (err: any) {
+      if (err?.message?.includes("Private")) throw err;
     }
   }
   return parsed;
@@ -719,8 +753,14 @@ async function withWorkspaceLock<T>(userId: string, fn: () => Promise<T>): Promi
   }
 
   if (redisToken) {
+    let lockHealthy = true;
     const keepAlive = setInterval(() => {
-      void extendDistributedLock(redisLockKey, redisToken!, 95_000);
+      void extendDistributedLock(redisLockKey, redisToken!, 95_000).then((ok) => {
+        if (!ok && lockHealthy) {
+          lockHealthy = false;
+          console.warn(`[CareerOps] Failed to extend workspace lock ${redisLockKey}`);
+        }
+      });
     }, 30_000);
     keepAlive.unref();
     try {
@@ -843,7 +883,13 @@ function buildCareerOpsEnv(workspaceDir: string): NodeJS.ProcessEnv {
     throw new Error("AI_SERVICE_API_KEY is missing from environment; cannot run Career-Ops AI bridge.");
   }
   return {
-    ...process.env,
+    PATH: process.env.PATH || "",
+    HOME: workspaceDir,
+    TEMP: process.env.TEMP || "/tmp",
+    TMP: process.env.TMP || "/tmp",
+    LANG: process.env.LANG || "C.UTF-8",
+    NODE_ENV: process.env.NODE_ENV || "production",
+    SystemRoot: process.env.SystemRoot,
     CAREER_OPS_ROOT: workspaceDir,
     CAREER_OPS_DATA_DIR: workspaceDir,
     OPENAI_BASE_URL: getPythonAiOpenAiBaseUrl(),
@@ -941,9 +987,14 @@ export async function fetchJobDescriptionFromUrl(
   url: string,
   userId: string
 ): Promise<{ text: string; title?: string; company?: string; closed?: boolean }> {
-  const parsed = validatePublicJobUrl(url);
+  const parsed = await validatePublicJobUrlWithDns(url);
+  const urlCacheKey = `careerops:url-jd:${crypto.createHash("sha256").update(parsed.toString()).digest("hex").slice(0, 20)}`;
+  const cachedJd = await cacheGetJson<{ text: string; title?: string; company?: string }>(urlCacheKey);
+  if (cachedJd?.text && cachedJd.text.length >= 80) {
+    return cachedJd;
+  }
   const workspaceDir = resolveSafeWorkspacePath(userId);
-  fs.mkdirSync(workspaceDir, { recursive: true });
+  await fs.promises.mkdir(workspaceDir, { recursive: true });
   const guessedCompany = inferCompanyFromUrl(parsed);
 
   let staticText = "";
@@ -966,7 +1017,9 @@ export async function fetchJobDescriptionFromUrl(
           throw new Error(`This job posting appears closed or removed (${nonContent.reason}).`);
         }
       } else {
-        return { text: staticText, title: extractTitleLine(staticText), company: guessedCompany || undefined };
+        const res = { text: staticText, title: extractTitleLine(staticText), company: guessedCompany || undefined };
+        void cacheSetJson(urlCacheKey, res, 3600);
+        return res;
       }
     }
   } catch (err: any) {
@@ -992,11 +1045,13 @@ export async function fetchJobDescriptionFromUrl(
       if (nonContent) {
         throw new Error(`Could not read job posting (${nonContent.category}: ${nonContent.reason}). Please paste the Job Description text directly.`);
       }
-      return {
+      const res = {
         text: cleanText,
         title: extracted.title?.trim() || undefined,
         company: guessedCompany || undefined,
       };
+      void cacheSetJson(urlCacheKey, res, 3600);
+      return res;
     }
   } catch (err: any) {
     // Check both stdout and stderr for structured JSON from browser-extract.mjs
@@ -2148,11 +2203,11 @@ export async function tailorCvAndRescore(params: {
     }
   }
 
-  // 4. Extract true text from the rendered PDF (what an ATS parser actually reads!)
+  // 4. Extract true text from the rendered PDF asynchronously without blocking event loop
   let tailoredPdfText = htmlPlainText;
   let parser: PDFParse | null = null;
   try {
-    const pdfBuf = fs.readFileSync(pdfAbsPath);
+    const pdfBuf = await fs.promises.readFile(pdfAbsPath);
     parser = new PDFParse({ data: pdfBuf });
     const parsedPdf = await parser.getText();
     if (parsedPdf?.text && parsedPdf.text.trim().length > 100) {
@@ -2298,7 +2353,16 @@ function getJobFilePath(jobId: string): string | null {
 
 function writeCareerOpsJobState(state: CareerOpsJobState) {
   localJobsCache.set(state.jobId, state);
-  void cacheSetJson(`careerops:job:${state.jobId}`, state, 3600);
+  // Omit bulky nested application payload in Redis to prevent MB-sized cache values; hydrated on read via applicationId
+  const compactForRedis: CareerOpsJobState =
+    state.application && state.applicationId
+      ? { ...state, application: undefined }
+      : state;
+  void cacheSetJson(`careerops:job:${state.jobId}`, compactForRedis, 3600);
+  // Also broadcast completion/creation so career-ops list/upskill caches stay fresh
+  if (state.stage === "completed") {
+    void cacheDel(`careerops:apps:${state.userId}`, `careerops:upskill:${state.userId}`);
+  }
   // Non-blocking async mirror to disk as fail-open backup (never blocks event loop with Atomics.wait)
   const fp = getJobFilePath(state.jobId);
   if (!fp) return;
@@ -2320,7 +2384,7 @@ function writeCareerOpsJobState(state: CareerOpsJobState) {
 
 const MAX_ACTIVE_JOBS_PER_USER = 2;
 
-function countActiveJobsForUser(userId: string): number {
+function countActiveJobsForUserLocal(userId: string): number {
   const activeCutoff = Date.now() - 10 * 60 * 1000;
   let active = 0;
   for (const data of Array.from(localJobsCache.values())) {
@@ -2335,6 +2399,24 @@ function countActiveJobsForUser(userId: string): number {
     }
   }
   return active;
+}
+
+async function trackActiveUserJobIds(userId: string, addJobId?: string, removeJobId?: string): Promise<string[] | null> {
+  if (!isRedisHealthy()) return null;
+  const key = `careerops:active-user:${userId}`;
+  const current = (await cacheGetJson<Record<string, number>>(key)) || {};
+  const cutoff = Date.now() - 10 * 60 * 1000;
+  const pruned: Record<string, number> = {};
+  for (const [jid, ts] of Object.entries(current)) {
+    if (typeof ts === "number" && ts >= cutoff && jid !== removeJobId) {
+      pruned[jid] = ts;
+    }
+  }
+  if (addJobId) {
+    pruned[addJobId] = Date.now();
+  }
+  await cacheSetJson(key, pruned, 900);
+  return Object.keys(pruned);
 }
 
 function pruneOldCareerOpsJobs() {
@@ -2377,12 +2459,16 @@ export async function getCareerOpsJobAsync(jobId: string, userId: string): Promi
   }
   const cached = await cacheGetJson<CareerOpsJobState>(`careerops:job:${jobId}`);
   if (cached) {
-    return cached.userId === userId ? cached : undefined;
+    if (cached.userId !== userId) return undefined;
+    if (cached.applicationId && !cached.application) {
+      cached.application = await storage.getCareerApplication(cached.applicationId).catch(() => undefined);
+    }
+    return cached;
   }
   return getCareerOpsJob(jobId, userId);
 }
 
-export function startCareerOpsPipelineJob(params: {
+export async function startCareerOpsPipelineJob(params: {
   user: User;
   resume: Resume;
   title?: string;
@@ -2391,12 +2477,15 @@ export function startCareerOpsPipelineJob(params: {
   jdText: string;
   autoTailor?: boolean;
   maxPages?: number;
-}): CareerOpsJobState {
+}): Promise<CareerOpsJobState> {
   pruneOldCareerOpsJobs();
-  if (countActiveJobsForUser(params.user.id) >= MAX_ACTIVE_JOBS_PER_USER) {
+  const activeIds = await trackActiveUserJobIds(params.user.id).catch(() => null);
+  const activeCount = activeIds ? activeIds.length : countActiveJobsForUserLocal(params.user.id);
+  if (activeCount >= MAX_ACTIVE_JOBS_PER_USER) {
     throw new Error("You already have 2 active Career-Ops evaluations running. Please wait for one to finish.");
   }
   const jobId = crypto.randomUUID();
+  await trackActiveUserJobIds(params.user.id, jobId).catch(() => null);
   const state: CareerOpsJobState = {
     jobId,
     userId: params.user.id,
@@ -2446,6 +2535,8 @@ export function startCareerOpsPipelineJob(params: {
       updateJob("error", 100, err?.message || "Career-Ops pipeline failed", {
         error: err?.message || "Career-Ops pipeline failed",
       });
+    } finally {
+      await trackActiveUserJobIds(params.user.id, undefined, jobId).catch(() => null);
     }
   })();
 
@@ -2475,9 +2566,9 @@ export async function checkPostingLivenessAndEmployer(params: {
   userId: string;
   deep?: boolean;
 }): Promise<PostingCheckResult> {
-  const parsed = validatePublicJobUrl(params.url);
+  const parsed = await validatePublicJobUrlWithDns(params.url);
   const workspaceDir = resolveSafeWorkspacePath(params.userId);
-  fs.mkdirSync(workspaceDir, { recursive: true });
+  await fs.promises.mkdir(workspaceDir, { recursive: true });
 
   const hostLower = parsed.hostname.toLowerCase();
   const isAggregator = /\b(linkedin|indeed|glassdoor|wellfound|angel|instahyre|cutshort|internshala|naukri|foundit|monster|shine|ziprecruiter|simplyhired)\b/.test(hostLower);
@@ -2823,7 +2914,338 @@ export interface EmployerBoardEntry {
   careers_url: string;
   api?: string;
   region?: string;
+  providerConfig?: Record<string, any>;
 }
+
+const CURATED_INDIA_ENTERPRISE_BOARDS: EmployerBoardEntry[] = [
+  // Indian IT Giants & Global Consulting Delivery Hubs in India
+  {
+    ats: "successfactors",
+    board: "southasiacareers.deloitte.com",
+    name: "Deloitte India",
+    careers_url: "https://southasiacareers.deloitte.com",
+    region: "IN",
+    providerConfig: { max_pages: 6, max_jobs: 250 },
+  },
+  {
+    ats: "successfactors",
+    board: "careers.capgemini.com",
+    name: "Capgemini",
+    careers_url: "https://careers.capgemini.com",
+    region: "IN",
+    providerConfig: { max_pages: 6, max_jobs: 250 },
+  },
+  {
+    ats: "smartrecruiters",
+    board: "CapgeminiFSSBU",
+    name: "Capgemini Financial Services",
+    careers_url: "https://careers.smartrecruiters.com/CapgeminiFSSBU",
+    region: "IN",
+  },
+  {
+    ats: "successfactors",
+    board: "careers.wipro.com",
+    name: "Wipro",
+    careers_url: "https://careers.wipro.com",
+    region: "IN",
+    providerConfig: { max_pages: 5, max_jobs: 200 },
+  },
+  {
+    ats: "successfactors",
+    board: "careers.hcltech.com",
+    name: "HCLTech",
+    careers_url: "https://careers.hcltech.com",
+    region: "IN",
+    providerConfig: { max_pages: 5, max_jobs: 200 },
+  },
+  {
+    ats: "workday",
+    board: "genpact",
+    name: "Genpact",
+    careers_url: "https://genpact.wd108.myworkdayjobs.com/External_Careers",
+    region: "IN",
+    providerConfig: { max_pages: 8 },
+  },
+  {
+    ats: "workday",
+    board: "accenture",
+    name: "Accenture",
+    careers_url: "https://accenture.wd103.myworkdayjobs.com/AccentureCareers",
+    region: "IN",
+    providerConfig: { max_pages: 8 },
+  },
+  {
+    ats: "smartrecruiters",
+    board: "Accenture1",
+    name: "Accenture India",
+    careers_url: "https://careers.smartrecruiters.com/Accenture1",
+    region: "IN",
+  },
+  {
+    ats: "smartrecruiters",
+    board: "CognizantTechnologies2",
+    name: "Cognizant",
+    careers_url: "https://careers.smartrecruiters.com/CognizantTechnologies2",
+    region: "IN",
+  },
+  {
+    ats: "smartrecruiters",
+    board: "TechMahindraLtd1",
+    name: "Tech Mahindra",
+    careers_url: "https://careers.smartrecruiters.com/TechMahindraLtd1",
+    region: "IN",
+  },
+  {
+    ats: "successfactors",
+    board: "careers.tataelectronics.com",
+    name: "Tata Electronics",
+    careers_url: "https://careers.tataelectronics.com",
+    region: "IN",
+    providerConfig: { max_pages: 4, max_jobs: 160 },
+  },
+  {
+    ats: "successfactors",
+    board: "careers.tatapower.com",
+    name: "Tata Power",
+    careers_url: "https://careers.tatapower.com",
+    region: "IN",
+    providerConfig: { max_pages: 4, max_jobs: 160 },
+  },
+  {
+    ats: "successfactors",
+    board: "careers.tataconsultingengineers.com",
+    name: "Tata Consulting Engineers",
+    careers_url: "https://careers.tataconsultingengineers.com",
+    region: "IN",
+    providerConfig: { max_pages: 4, max_jobs: 160 },
+  },
+
+  // Banking & Financial Services Sector
+  {
+    ats: "goldman",
+    board: "higher.gs.com",
+    name: "Goldman Sachs",
+    careers_url: "https://higher.gs.com/results",
+    region: "IN",
+    providerConfig: {
+      max_pages: 5,
+      goldman: { experiences: ["PROFESSIONAL", "EARLY_CAREER", "CAMPUS"] },
+    },
+  },
+  {
+    ats: "oraclecloud",
+    board: "jpmc",
+    name: "JPMorgan Chase",
+    careers_url: "https://jpmc.fa.oraclecloud.com/hcmUI/CandidateExperience/en/sites/CX_1002/jobs",
+    region: "IN",
+    providerConfig: { max_pages: 5 },
+  },
+  {
+    ats: "workday",
+    board: "dbs",
+    name: "DBS Bank",
+    careers_url: "https://dbs.wd3.myworkdayjobs.com/DBS_Careers",
+    region: "IN",
+    providerConfig: { max_pages: 8 },
+  },
+  {
+    ats: "workday",
+    board: "wf",
+    name: "Wells Fargo",
+    careers_url: "https://wf.wd1.myworkdayjobs.com/WellsFargoJobs",
+    region: "IN",
+    providerConfig: { max_pages: 8 },
+  },
+  {
+    ats: "workday",
+    board: "barclays",
+    name: "Barclays",
+    careers_url: "https://barclays.wd3.myworkdayjobs.com/External_Career_Site_Barclays",
+    region: "IN",
+    providerConfig: { max_pages: 8 },
+  },
+  {
+    ats: "workday",
+    board: "citi",
+    name: "Citi",
+    careers_url: "https://citi.wd5.myworkdayjobs.com/2",
+    region: "IN",
+    providerConfig: { max_pages: 8 },
+  },
+  {
+    ats: "successfactors",
+    board: "jobs.standardchartered.com",
+    name: "Standard Chartered",
+    careers_url: "https://jobs.standardchartered.com",
+    region: "IN",
+    providerConfig: { max_pages: 6, max_jobs: 250 },
+  },
+  {
+    ats: "workday",
+    board: "ms",
+    name: "Morgan Stanley",
+    careers_url: "https://ms.wd5.myworkdayjobs.com/External",
+    region: "IN",
+    providerConfig: { max_pages: 8 },
+  },
+  {
+    ats: "oraclecloud",
+    board: "bny",
+    name: "BNY Mellon",
+    careers_url: "https://eofe.fa.us2.oraclecloud.com/hcmUI/CandidateExperience/en/sites/BNY-Careers/jobs",
+    region: "IN",
+    providerConfig: { max_pages: 5 },
+  },
+  {
+    ats: "workday",
+    board: "visa",
+    name: "Visa",
+    careers_url: "https://visa.wd5.myworkdayjobs.com/Visa",
+    region: "IN",
+    providerConfig: { max_pages: 8 },
+  },
+  {
+    ats: "workday",
+    board: "mastercard",
+    name: "Mastercard",
+    careers_url: "https://mastercard.wd1.myworkdayjobs.com/CorporateCareers",
+    region: "IN",
+    providerConfig: { max_pages: 8 },
+  },
+  {
+    ats: "workday",
+    board: "paypal",
+    name: "PayPal",
+    careers_url: "https://paypal.wd1.myworkdayjobs.com/jobs",
+    region: "IN",
+    providerConfig: { max_pages: 8 },
+  },
+
+  // Top Global Tech MNCs (India Centers)
+  {
+    ats: "google",
+    board: "india",
+    name: "Google India",
+    careers_url: "https://www.google.com/about/careers/applications/jobs/results/?location=India",
+    region: "IN",
+    providerConfig: { google: { feed: true, location: "India" } },
+  },
+  {
+    ats: "greenhouse",
+    board: "microsoftcorporation",
+    name: "Microsoft AI",
+    careers_url: "https://job-boards.greenhouse.io/microsoftcorporation",
+    region: "IN",
+  },
+  {
+    ats: "workday",
+    board: "nvidia",
+    name: "NVIDIA",
+    careers_url: "https://nvidia.wd5.myworkdayjobs.com/NVIDIAExternalCareerSite",
+    region: "IN",
+    providerConfig: { max_pages: 4 },
+  },
+  {
+    ats: "amazon",
+    board: "india",
+    name: "Amazon India",
+    careers_url: "https://www.amazon.jobs/en/search?base_query=&loc_query=India",
+    region: "IN",
+    providerConfig: { amazon: { normalized_country_code: ["IND"] } },
+  },
+  {
+    ats: "ibm",
+    board: "india",
+    name: "IBM India",
+    careers_url: "https://www.ibm.com/careers/search",
+    region: "IN",
+    providerConfig: {
+      max_pages: 5,
+      ibm: { country: "India", categories: ["Software Engineering", "Data & Analytics", "Consulting"] },
+    },
+  },
+  {
+    ats: "oraclecloud",
+    board: "oracle",
+    name: "Oracle",
+    careers_url: "https://eeho.fa.us2.oraclecloud.com/hcmUI/CandidateExperience/en/sites/jobsearch/jobs",
+    region: "IN",
+    providerConfig: { max_pages: 5 },
+  },
+  {
+    ats: "workday",
+    board: "adobe",
+    name: "Adobe",
+    careers_url: "https://adobe.wd5.myworkdayjobs.com/external_experienced",
+    region: "IN",
+    providerConfig: { max_pages: 8 },
+  },
+  {
+    ats: "workday",
+    board: "cisco",
+    name: "Cisco",
+    careers_url: "https://cisco.wd5.myworkdayjobs.com/Cisco_Careers",
+    region: "IN",
+    providerConfig: { max_pages: 8 },
+  },
+  {
+    ats: "workday",
+    board: "salesforce",
+    name: "Salesforce",
+    careers_url: "https://salesforce.wd12.myworkdayjobs.com/External_Career_Site",
+    region: "IN",
+    providerConfig: { max_pages: 8 },
+  },
+  {
+    ats: "workday",
+    board: "intel",
+    name: "Intel",
+    careers_url: "https://intel.wd1.myworkdayjobs.com/External",
+    region: "IN",
+    providerConfig: { max_pages: 8 },
+  },
+  {
+    ats: "workday",
+    board: "broadcom",
+    name: "Broadcom",
+    careers_url: "https://broadcom.wd1.myworkdayjobs.com/External_Career",
+    region: "IN",
+    providerConfig: { max_pages: 8 },
+  },
+  {
+    ats: "smartrecruiters",
+    board: "ServiceNow",
+    name: "ServiceNow",
+    careers_url: "https://careers.smartrecruiters.com/ServiceNow",
+    region: "IN",
+  },
+  {
+    ats: "workday",
+    board: "browserstack",
+    name: "BrowserStack",
+    careers_url: "https://browserstack.wd3.myworkdayjobs.com/External",
+    region: "IN",
+    providerConfig: { max_pages: 8 },
+  },
+
+  // Wellfound India Startups Aggregator
+  {
+    ats: "wellfound",
+    board: "india-startups",
+    name: "Wellfound India Startups",
+    careers_url: "https://wellfound.com/jobs",
+    region: "IN",
+    providerConfig: {
+      max_pages: 1,
+      wellfound: {
+        roles: ["software-engineer", "full-stack-engineer", "backend-engineer", "data-scientist"],
+        locations: ["india", "bangalore", "hyderabad", "pune", "mumbai"],
+        remote: false,
+        max_companies: 12,
+      },
+    },
+  },
+];
 
 let cachedEmployerBoards: EmployerBoardEntry[] | null = null;
 let cachedBoardFamilies: Array<{ ats: string; count: number }> | null = null;
@@ -2841,6 +3263,16 @@ async function ensureEmployerBoardsLoaded(): Promise<{ boards: EmployerBoardEntr
     const boardsRoot = path.join(CAREER_OPS_CODE_ROOT, "employers", "boards");
     const boards: EmployerBoardEntry[] = [];
     const familyCounts = new Map<string, number>();
+    const seenCurated = new Set<string>();
+
+    // Seed curated India IT Giants, Banking, Top MNCs & Wellfound India Startups first so they take priority
+    for (const curated of CURATED_INDIA_ENTERPRISE_BOARDS) {
+      const slugKey = `${curated.ats.toLowerCase()}:${curated.board.toLowerCase()}`;
+      seenCurated.add(slugKey);
+      seenCurated.add(curated.careers_url.toLowerCase());
+      boards.push(curated);
+      familyCounts.set(curated.ats, (familyCounts.get(curated.ats) || 0) + 1);
+    }
 
     if (fs.existsSync(boardsRoot)) {
       const dirs = (await fs.promises.readdir(boardsRoot, { withFileTypes: true })).filter((d) => d.isDirectory());
@@ -2873,9 +3305,13 @@ async function ensureEmployerBoardsLoaded(): Promise<{ boards: EmployerBoardEntr
               const parsed = JSON.parse(line);
               if (parsed?.name && parsed?.careers_url) {
                 const ats = String(parsed.ats || shard.ats);
+                const boardSlug = String(parsed.board || "");
+                const slugKey = `${ats.toLowerCase()}:${boardSlug.toLowerCase()}`;
+                const urlKey = String(parsed.careers_url).toLowerCase();
+                if (seenCurated.has(slugKey) || seenCurated.has(urlKey)) continue;
                 boards.push({
                   ats,
-                  board: String(parsed.board || ""),
+                  board: boardSlug,
                   name: String(parsed.name),
                   careers_url: String(parsed.careers_url),
                   api: parsed.api ? String(parsed.api) : undefined,
@@ -4117,11 +4553,14 @@ export async function startScannedJobMatchPipelineJob(params: {
     }
   }
 
-  if (countActiveJobsForUser(params.user.id) >= MAX_ACTIVE_JOBS_PER_USER) {
+  const activeIds = await trackActiveUserJobIds(params.user.id).catch(() => null);
+  const activeCount = activeIds ? activeIds.length : countActiveJobsForUserLocal(params.user.id);
+  if (activeCount >= MAX_ACTIVE_JOBS_PER_USER) {
     throw new Error("You already have 2 active Career-Ops evaluations running. Please wait for one to finish.");
   }
 
   const jobId = crypto.randomUUID();
+  await trackActiveUserJobIds(params.user.id, jobId).catch(() => null);
   const state: CareerOpsJobState & { cacheHit?: boolean } = {
     jobId,
     userId: params.user.id,
@@ -4161,6 +4600,8 @@ export async function startScannedJobMatchPipelineJob(params: {
       updateJob("error", 100, err?.message || "Job matching failed", {
         error: err?.message || "Job matching failed",
       });
+    } finally {
+      await trackActiveUserJobIds(params.user.id, undefined, jobId).catch(() => null);
     }
   })();
 
@@ -4175,19 +4616,17 @@ interface CatalogSnapshot {
   fetchedAt: number;
   items: ScannedJobLightweight[];
   stats: ScannedJobsFullStats;
-  indiaStrictItems?: ScannedJobLightweight[];
+  indiaStrictIds?: string[];
   indiaStrictStats?: ScannedJobsFullStats;
-  indiaGlobalRemoteItems?: ScannedJobLightweight[];
+  indiaGlobalRemoteIds?: string[];
   indiaGlobalRemoteStats?: ScannedJobsFullStats;
 }
 
-let localCatalogSnapshot: CatalogSnapshot | null = null;
 let catalogVersionLastCheckedAt = 0;
 let catalogVersionCachedValue = "0";
 const catalogL1Map = new Map<string, { value: CatalogSnapshot; expiresAt: number }>();
 
 subscribeCacheEvent(CATALOG_EVICT_CHANNEL, (payload: { version?: string }) => {
-  localCatalogSnapshot = null;
   catalogL1Map.clear();
   if (payload?.version) {
     catalogVersionCachedValue = String(payload.version);
@@ -4199,7 +4638,6 @@ export async function invalidateClusterCatalogCache() {
   const newVer = String(Date.now());
   catalogVersionCachedValue = newVer;
   catalogVersionLastCheckedAt = Date.now();
-  localCatalogSnapshot = null;
   catalogL1Map.clear();
   await Promise.all([
     cacheSetJson(`catalog:version`, newVer, 3600),
@@ -4305,14 +4743,13 @@ async function getClusterCatalogSnapshot(): Promise<CatalogSnapshot> {
         fetchedAt: Date.now(),
         items,
         stats,
-        indiaStrictItems: strictView.items,
+        indiaStrictIds: strictView.items.map((r) => r.id),
         indiaStrictStats: strictView.stats,
-        indiaGlobalRemoteItems: globalRemoteView.items,
+        indiaGlobalRemoteIds: globalRemoteView.items.map((r) => r.id),
         indiaGlobalRemoteStats: globalRemoteView.stats,
       };
     },
   });
-  localCatalogSnapshot = snap;
   return snap;
 }
 
@@ -4550,11 +4987,13 @@ export async function getEnrichedScannedJobsFeedForStudent(
   if (!enforceIndiaOnly) {
     indiaEligibleItems = snapshot.items;
     scopedStats = snapshot.stats;
-  } else if (allowGlobalRemote && snapshot.indiaGlobalRemoteItems && snapshot.indiaGlobalRemoteStats) {
-    indiaEligibleItems = snapshot.indiaGlobalRemoteItems;
+  } else if (allowGlobalRemote && snapshot.indiaGlobalRemoteIds && snapshot.indiaGlobalRemoteStats) {
+    const idSet = new Set(snapshot.indiaGlobalRemoteIds);
+    indiaEligibleItems = snapshot.items.filter((row) => idSet.has(row.id));
     scopedStats = snapshot.indiaGlobalRemoteStats;
-  } else if (!allowGlobalRemote && snapshot.indiaStrictItems && snapshot.indiaStrictStats) {
-    indiaEligibleItems = snapshot.indiaStrictItems;
+  } else if (!allowGlobalRemote && snapshot.indiaStrictIds && snapshot.indiaStrictStats) {
+    const idSet = new Set(snapshot.indiaStrictIds);
+    indiaEligibleItems = snapshot.items.filter((row) => idSet.has(row.id));
     scopedStats = snapshot.indiaStrictStats;
   } else {
     const mods = await getCareerOpsModules();
@@ -4817,12 +5256,13 @@ async function fetchRawJobsFromProviderInProcess(
   const verifiedBoardUrl = validatePublicJobUrl(matchedBoard.careers_url).toString();
   const apiParsed = matchedBoard.api ? validatePublicJobUrl(matchedBoard.api).toString() : undefined;
 
-  const entry = {
+  const entry: Record<string, any> = {
     name: matchedBoard.name,
     ats: matchedBoard.ats,
     board: matchedBoard.board,
     careers_url: verifiedBoardUrl,
     ...(apiParsed ? { api: apiParsed } : {}),
+    ...(matchedBoard.providerConfig || {}),
   };
 
   const resolved =
@@ -4833,11 +5273,20 @@ async function fetchRawJobsFromProviderInProcess(
     throw new Error(`Unsupported ATS provider: ${matchedBoard.ats}`);
   }
 
-  // Only pass maxPages to paginated ATS families (e.g. SmartRecruiters 100/page) so single-shot JSON boards like Greenhouse don't treat it as a health probe
-  const isPaginated = PAGINATED_BOARD_FAMILIES.has(matchedBoard.ats.toLowerCase());
+  // Only pass ctx.maxPages to simple JSON list families (SmartRecruiters/Workable/etc.).
+  // Enterprise providers (Workday/OracleCloud/Goldman/IBM/Wellfound/SuccessFactors) treat ctx.maxPages
+  // as a 1-page health probe which disables location facet splitting — pass entry.max_pages instead.
+  const atsLower = matchedBoard.ats.toLowerCase();
+  const isPaginated = PAGINATED_BOARD_FAMILIES.has(atsLower);
+  const effectiveTimeoutMs = ["wellfound", "workday", "successfactors", "oraclecloud", "goldman", "ibm", "amazon"].includes(atsLower)
+    ? Math.max(timeoutMs, atsLower === "wellfound" || atsLower === "workday" ? 150_000 : 110_000)
+    : Math.max(timeoutMs, 55_000);
   const ctx = {
     ...mods.makeHttpCtx(),
-    ...(isPaginated ? { maxPages: 4 } : {}),
+    ...(isPaginated ? { maxPages: 6 } : {}),
+    locationHints: {
+      positive: ["India", "Bengaluru", "Bangalore", "Hyderabad", "Pune", "Chennai", "Mumbai", "Noida", "Gurugram", "Delhi"],
+    },
     limit: maxRawRows,
     includeUndated: true,
   };
@@ -4852,7 +5301,7 @@ async function fetchRawJobsFromProviderInProcess(
           new Promise<never>((_, reject) => {
             timer = setTimeout(
               () => reject(new Error(`Timed out scanning ${matchedBoard.name} (${matchedBoard.ats})`)),
-              timeoutMs,
+              effectiveTimeoutMs,
             );
           }),
         ]),
@@ -5026,38 +5475,80 @@ const SCAN_CONFIG_SETTING_KEY = "career_ops_scan_config";
 const BOARD_STATES_SETTING_KEY = "career_ops_board_states";
 
 const DEFAULT_CAMPUS_BOARD_SLUGS = [
-  // Dedicated / high-volume India hiring tech employers
-  "greenhouse:razorpaysoftwareprivatelimited",
-  "greenhouse:hackerrank",
-  "greenhouse:groww",
-  "greenhouse:druva",
-  "greenhouse:highradius",
-  "greenhouse:zenoti",
-  "greenhouse:commerceiq",
+  // 1. Indian IT Giants & Global Delivery Hubs in India
+  "successfactors:southasiacareers.deloitte.com",
+  "successfactors:careers.capgemini.com",
+  "smartrecruiters:capgeminifssbu",
+  "successfactors:careers.wipro.com",
+  "successfactors:careers.hcltech.com",
+  "workday:genpact",
+  "workday:accenture",
+  "smartrecruiters:accenture1",
+  "smartrecruiters:cognizanttechnologies2",
+  "smartrecruiters:techmahindraltd1",
+  "successfactors:careers.tataelectronics.com",
+  "successfactors:careers.tatapower.com",
+  "successfactors:careers.tataconsultingengineers.com",
+
+  // 2. Banking & Financial Services Sector
+  "goldman:higher.gs.com",
+  "oraclecloud:jpmc",
+  "workday:dbs",
+  "workday:wf",
+  "workday:barclays",
+  "workday:citi",
+  "successfactors:jobs.standardchartered.com",
+  "workday:ms",
+  "oraclecloud:bny",
+  "workday:visa",
+  "workday:mastercard",
+  "workday:paypal",
+
+  // 3. Top Global Tech MNCs (India Centers)
+  "google:india",
+  "greenhouse:microsoftcorporation",
+  "workday:nvidia",
+  "amazon:india",
+  "ibm:india",
+  "oraclecloud:oracle",
+  "workday:adobe",
+  "workday:cisco",
+  "workday:salesforce",
+  "workday:intel",
+  "workday:broadcom",
+  "smartrecruiters:servicenow",
   "greenhouse:zscaler",
-  "greenhouse:twilio",
-  "lever:meesho",
-  "lever:paytm",
-  "lever:paytmpayments",
-  "lever:cred",
-  "lever:sprinto",
-  "lever:mindtickle",
-  "smartrecruiters:freshworks",
-  "smartrecruiters:zomato1",
-  "smartrecruiters:cars24",
-  "smartrecruiters:shipsy",
-  "smartrecruiters:intuit2",
-  "smartrecruiters:boschgroup",
-  "ashby:atlan",
-  "workable:innovaccer-analytics",
-  // Global tech employers with active India engineering offices (filtered strictly to India roles)
+  "greenhouse:stripe",
+  "greenhouse:databricks",
+  "greenhouse:cloudflare",
   "greenhouse:mongodb",
   "greenhouse:gitlab",
   "greenhouse:elastic",
-  "greenhouse:anthropic",
-  "greenhouse:stripe",
-  "greenhouse:cloudflare",
-  "greenhouse:databricks",
+  "smartrecruiters:intuit2",
+  "smartrecruiters:boschgroup",
+  "greenhouse:twilio",
+
+  // 4. Wellfound India Startups Aggregator + Indian Startup/Growth Tech ATS Boards
+  "wellfound:india-startups",
+  "greenhouse:razorpaysoftwareprivatelimited",
+  "greenhouse:groww",
+  "lever:cred",
+  "lever:meesho",
+  "lever:paytm",
+  "lever:paytmpayments",
+  "smartrecruiters:zomato1",
+  "smartrecruiters:freshworks",
+  "workday:browserstack",
+  "ashby:atlan",
+  "greenhouse:druva",
+  "greenhouse:zenoti",
+  "greenhouse:highradius",
+  "greenhouse:hackerrank",
+  "lever:sprinto",
+  "lever:mindtickle",
+  "smartrecruiters:cars24",
+  "smartrecruiters:shipsy",
+  "workable:innovaccer-analytics",
 ];
 
 interface BoardCircuitState {
@@ -5197,7 +5688,7 @@ export async function runCampusJobScanCycle(options?: {
   }
 
   const reason = options?.reason || "scheduled";
-  const maxBoards = Math.min(Math.max(options?.maxBoards ?? 30, 1), 50);
+  const maxBoards = Math.min(Math.max(options?.maxBoards ?? 75, 1), 100);
 
   activeScanCyclePromise = (async (): Promise<CampusScanCycleSummary> => {
     const startedAt = new Date().toISOString();
@@ -5245,7 +5736,7 @@ export async function runCampusJobScanCycle(options?: {
         let jobsUpserted = 0;
         let jobsExpiredSweep = 0;
 
-        const CONCURRENCY = 3;
+        const CONCURRENCY = 5;
         let cursor = 0;
 
         const worker = async () => {
@@ -5297,7 +5788,7 @@ export async function runCampusJobScanCycle(options?: {
                   continue;
                 }
                 built.push(item);
-                if (built.length >= 90) break;
+                if (built.length >= 160) break;
               }
 
               const deduped = collapseNearDuplicatePostings(mods, built);
@@ -5670,8 +6161,39 @@ export async function getUnifiedAdminScanStatus(scanId?: string): Promise<{
   };
 }
 
+function serializeYamlScalar(val: unknown): string {
+  if (typeof val === "boolean" || typeof val === "number") return String(val);
+  return `"${String(val ?? "").replace(/"/g, "'")}"`;
+}
+
+function serializeProviderConfigYaml(cfg: Record<string, any> | undefined, indent = "    "): string {
+  if (!cfg || typeof cfg !== "object") return "";
+  const lines: string[] = [];
+  for (const [k, v] of Object.entries(cfg)) {
+    if (v === undefined || v === null) continue;
+    if (Array.isArray(v)) {
+      lines.push(`${indent}${k}:`);
+      for (const item of v) lines.push(`${indent}  - ${serializeYamlScalar(item)}`);
+    } else if (typeof v === "object") {
+      lines.push(`${indent}${k}:`);
+      for (const [subK, subV] of Object.entries(v)) {
+        if (subV === undefined || subV === null) continue;
+        if (Array.isArray(subV)) {
+          lines.push(`${indent}  ${subK}:`);
+          for (const item of subV) lines.push(`${indent}    - ${serializeYamlScalar(item)}`);
+        } else {
+          lines.push(`${indent}  ${subK}: ${serializeYamlScalar(subV)}`);
+        }
+      }
+    } else {
+      lines.push(`${indent}${k}: ${serializeYamlScalar(v)}`);
+    }
+  }
+  return lines.length > 0 ? "\n" + lines.join("\n") : "";
+}
+
 function buildAdminScannerPortalsYaml(params: {
-  boards: Array<{ name?: string; ats?: string; slug?: string; careers_url: string }>;
+  boards: Array<EmployerBoardEntry | { name?: string; ats?: string; slug?: string; board?: string; careers_url: string; providerConfig?: Record<string, any> }>;
   excludeSenior: boolean;
   includeGlobalRemote: boolean;
 }): string {
@@ -5683,14 +6205,46 @@ function buildAdminScannerPortalsYaml(params: {
     ? `    - "India"\n    - "Bengaluru"\n    - "Bangalore"\n    - "Hyderabad"\n    - "Pune"\n    - "Chennai"\n    - "Mumbai"\n    - "Noida"\n    - "Gurugram"\n    - "Remote"`
     : `    - "India"\n    - "Bengaluru"\n    - "Bangalore"\n    - "Hyderabad"\n    - "Pune"\n    - "Chennai"\n    - "Mumbai"\n    - "Noida"\n    - "Gurugram"\n    - "Delhi"`;
 
-  const companiesBlock = params.boards
-    .map((b) => {
-      const safeName = String(b.name || b.slug).replace(/"/g, "'");
-      return `  - name: "${safeName}"\n    careers_url: "${b.careers_url}"\n    enabled: true`;
+  const companyBoards = params.boards.filter((b) => String(b.ats || "").toLowerCase() !== "wellfound");
+  const wellfoundBoards = params.boards.filter((b) => String(b.ats || "").toLowerCase() === "wellfound");
+  const effectiveJobBoards =
+    wellfoundBoards.length > 0
+      ? wellfoundBoards
+      : [
+          {
+            name: "Wellfound India Startups",
+            ats: "wellfound",
+            careers_url: "https://wellfound.com/jobs",
+            providerConfig: {
+              max_pages: 1,
+              wellfound: {
+                roles: ["software-engineer", "full-stack-engineer", "backend-engineer", "data-scientist"],
+                locations: ["india", "bangalore", "hyderabad", "pune"],
+                remote: false,
+                max_companies: 8,
+              },
+            },
+          },
+        ];
+
+  const companiesBlock = companyBoards
+    .map((b: any) => {
+      const safeName = String(b.name || b.board || b.slug || "Employer").replace(/"/g, "'");
+      const providerLine = b.ats ? `\n    provider: "${String(b.ats).toLowerCase()}"` : "";
+      const extraCfg = serializeProviderConfigYaml(b.providerConfig, "    ");
+      return `  - name: "${safeName}"${providerLine}\n    careers_url: "${b.careers_url}"\n    enabled: true${extraCfg}`;
     })
     .join("\n");
 
-  return `# Auto-generated Skillnox Admin Scan Config
+  const jobBoardsBlock = effectiveJobBoards
+    .map((b: any) => {
+      const safeName = String(b.name || "Wellfound India Startups").replace(/"/g, "'");
+      const extraCfg = serializeProviderConfigYaml(b.providerConfig, "    ");
+      return `  - name: "${safeName}"\n    provider: "wellfound"\n    enabled: true${extraCfg}`;
+    })
+    .join("\n");
+
+  return `# Auto-generated Skillnox Admin Scan Config (India IT Giants, Banking, MNCs & Wellfound Startups)
 scan_history:
   recheck_after_days: 7
 
@@ -5716,32 +6270,77 @@ title_filter:
 ${negativeTitles}
 
 location_filter:
-  positive:
+  allow:
 ${locations}
-
-workplace_policy:
-  country: IN
+  block:
+    - "Remote (United States)"
+    - "United States"
+    - "USA"
+    - "Canada"
+    - "United Kingdom"
+    - "Germany"
+    - "Europe"
+    - "Australia"
+    - "Singapore"
+    - "San Francisco"
+    - "New York"
+  workplace_policy:
+    onsite_locations:
+${locations}
+    onsite_countries:
+      - "IN"
+    remote_countries:
+      - "IN"
 
 tracked_companies:
 ${companiesBlock}
+
+job_boards:
+${jobBoardsBlock}
 `;
 }
 
 function parsePipelineMarkdownEntries(mdContent: string): Array<{ title: string; company: string; url: string; location: string }> {
   const entries: Array<{ title: string; company: string; url: string; location: string }> = [];
-  for (const line of (mdContent || "").split(/\r?\n/)) {
+  const indiaLocRe = /\b(india|bengaluru|bangalore|hyderabad|pune|chennai|mumbai|noida|gurugram|gurgaon|delhi|ncr|remote)\b/i;
+
+  for (const rawLine of (mdContent || "").split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line) continue;
+
+    // Format 1: scan.mjs formatPipelineOffer checklist row -> `- [ ] https://... | Company | Title | Location | Comp`
+    const checklistMatch = line.match(/^- \[[ xX]\]\s+(.+)$/);
+    if (checklistMatch) {
+      const body = checklistMatch[1].replace(/^~~|~~$/g, "").trim();
+      const cells = body.split("|").map((c) => c.trim());
+      const firstUrlMatch = (cells[0] || body).match(/https?:\/\/[^\s|)]+/);
+      if (!firstUrlMatch) continue;
+      const url = firstUrlMatch[0];
+      const company = (cells[1] || "").replace(/\[([^\]]+)\]\([^)]+\)/g, "$1").trim() || "Employer";
+      const title = (cells[2] || "").replace(/\[([^\]]+)\]\([^)]+\)/g, "$1").trim() || "Software Engineer";
+      const locationCell = (cells[3] || "").trim();
+      const location = indiaLocRe.test(locationCell) ? locationCell : locationCell || "India";
+      entries.push({
+        title: title.slice(0, 180),
+        company: company.slice(0, 120),
+        url,
+        location: location.slice(0, 120),
+      });
+      continue;
+    }
+
+    // Format 2: legacy Markdown table row -> `| # | Date | Company | Role | ... |`
     if (!line.startsWith("|")) continue;
     const cols = line.split("|").map((c) => c.trim());
     if (cols.length < 5) continue;
     if (/^(#|---)/.test(cols[1]) || /^Company$/i.test(cols[2]) || /^-+$/.test(cols[1])) continue;
-    // Standard career-ops pipeline table row: | # | Date | Company | Role | Score | Status | [Link](url) | ...
     const urlMatch = line.match(/https?:\/\/[^\s|)]+/);
     if (!urlMatch) continue;
     const url = urlMatch[0];
     const company = cols[3] && !cols[3].startsWith("[") && !/^\d{4}-\d{2}-\d{2}$/.test(cols[3]) ? cols[3] : (cols[2] || "Employer");
     const roleCell = (cols[4] && !cols[4].startsWith("http") ? cols[4] : cols[3]) || "Software Engineer";
     const title = roleCell.replace(/\[([^\]]+)\]\([^)]+\)/g, "$1").trim();
-    const location = cols.find((c) => /\b(india|bengaluru|bangalore|hyderabad|pune|chennai|mumbai|noida|gurugram|remote)\b/i.test(c)) || "India";
+    const location = cols.find((c) => indiaLocRe.test(c)) || "India";
     if (title && url) {
       entries.push({ title: title.slice(0, 180), company: company.slice(0, 120), url, location });
     }
@@ -5761,7 +6360,7 @@ export async function startUnifiedAdminJobScan(options?: {
 
   const mode: UnifiedAdminScanMode =
     options?.mode === "quick_refresh" || options?.mode === "full_deep" ? options.mode : "discover_new";
-  const sinceDays = Math.min(Math.max(Number(options?.sinceDays ?? (mode === "full_deep" ? 7 : 3)), 1), 30);
+  const sinceDays = Math.min(Math.max(Number(options?.sinceDays ?? (mode === "full_deep" ? 14 : 3)), 1), 30);
   const verifyLiveness = Boolean(options?.verifyLiveness || mode === "full_deep");
 
   const lockToken = await acquireDistributedLock("lock:admin-job-scan", 300_000);
@@ -5769,6 +6368,9 @@ export async function startUnifiedAdminJobScan(options?: {
     const activeAfterLock = await cacheGetJson<UnifiedAdminScanState>(ADMIN_SCAN_ACTIVE_KEY);
     if (activeAfterLock) {
       return { scan: activeAfterLock, alreadyRunning: true };
+    }
+    if (isRedisHealthy()) {
+      throw new Error("Admin job scan lock is held by another worker; please retry in a moment.");
     }
   }
 
@@ -5793,23 +6395,28 @@ export async function startUnifiedAdminJobScan(options?: {
   void (async () => {
     const heartbeat = lockToken
       ? setInterval(() => {
-          void extendDistributedLock("lock:admin-job-scan", lockToken, 300_000);
+          void extendDistributedLock("lock:admin-job-scan", lockToken, 300_000).then((ok) => {
+            if (!ok) {
+              console.warn("[CareerOps] Admin job scan distributed lock heartbeat failed");
+            }
+          });
         }, 30_000)
       : null;
+    heartbeat?.unref();
 
     try {
       const scanConfig = await getCampusScanConfig();
-      const targetMeta = await resolveTargetCampusBoards(50);
+      const targetMeta = await resolveTargetCampusBoards(80);
 
-      // 1. Refresh curated ATS boards via API delta sync
+      // 1. Refresh curated India IT Giants, Banking, Top MNCs & Wellfound India boards via API delta sync
       state.stage = "curated_boards";
       state.pct = 20;
-      state.message = `Refreshing ${targetMeta.boards.length} curated ATS boards...`;
+      state.message = `Refreshing ${targetMeta.boards.length} India IT, Banking, MNC & Wellfound startup boards...`;
       await persistAdminScanState(state, true);
 
       const curatedSummary = await runCampusJobScanCycle({
         reason: `admin-ui-${mode}`,
-        maxBoards: mode === "quick_refresh" ? 30 : 50,
+        maxBoards: mode === "quick_refresh" ? 35 : 80,
         ignoreBackoff: true,
       });
       state.curatedSummary = curatedSummary;
@@ -5817,33 +6424,65 @@ export async function startUnifiedAdminJobScan(options?: {
       state.expiredSwept += curatedSummary.jobsExpiredSweep || 0;
       state.nonIndiaArchived += curatedSummary.jobsArchived || 0;
 
-      // 2. Run scan.mjs CLI inside isolated admin workspace for newly posted & verified offers
+      // 2. Run scan.mjs CLI inside isolated admin workspace strictly on curated India portals + Wellfound startups
       const adminCliDir = path.join(WORKSPACES_BASE_DIR, "_admin-cli-scanner");
       const portalsPath = path.join(adminCliDir, "portals.yml");
       const pipelinePath = path.join(adminCliDir, "pipeline.md");
+      const historyPath = path.join(adminCliDir, "data", "scan-history.tsv");
       fs.mkdirSync(path.join(adminCliDir, "data"), { recursive: true });
+      const fullPortalsYaml = buildAdminScannerPortalsYaml({
+        boards: targetMeta.boards,
+        excludeSenior: scanConfig.excludeSeniorOnScan,
+        includeGlobalRemote: scanConfig.includeGlobalRemote,
+      });
+      // Keep services/career-ops/portals.yml synced with the curated India IT/Banking/MNC & Wellfound config
+      try {
+        fs.writeFileSync(path.join(CAREER_OPS_CODE_ROOT, "portals.yml"), fullPortalsYaml, "utf-8");
+      } catch {}
+
+      // Phase 1 already scanned heavy Workday/SuccessFactors/OracleCloud tenants in-process.
+      // Scope Phase 2 CLI scan.mjs to Wellfound + feeds + fast ATS boards so scan.mjs completes cleanly (even with --verify in full_deep mode) without re-throttling Workday.
+      const cliBoards = targetMeta.boards.filter(
+        (b) => !["workday", "successfactors", "oraclecloud"].includes(b.ats.toLowerCase()),
+      );
       fs.writeFileSync(
         portalsPath,
         buildAdminScannerPortalsYaml({
-          boards: targetMeta.boards,
+          boards: cliBoards,
           excludeSenior: scanConfig.excludeSeniorOnScan,
           includeGlobalRemote: scanConfig.includeGlobalRemote,
         }),
         "utf-8",
       );
-      fs.writeFileSync(pipelinePath, "# Career-Ops Pipeline\n\n| # | Date | Company | Role | Score | Status | Link |\n|---|---|---|---|---|---|---|\n", "utf-8");
+      fs.writeFileSync(
+        pipelinePath,
+        "# Pipeline — Pending URLs\n\n## Pending\n\n## Processed\n",
+        "utf-8",
+      );
+      // Reset isolated scan-history on discover/full modes so scan.mjs reports fresh India + Wellfound roles
+      if (mode !== "quick_refresh") {
+        fs.rmSync(historyPath, { force: true });
+      }
 
       const cliEnv: NodeJS.ProcessEnv = {
-        ...process.env,
+        PATH: process.env.PATH || "",
+        HOME: adminCliDir,
+        TEMP: process.env.TEMP || "/tmp",
+        TMP: process.env.TMP || "/tmp",
+        LANG: process.env.LANG || "C.UTF-8",
+        NODE_ENV: process.env.NODE_ENV || "production",
+        SystemRoot: process.env.SystemRoot,
         CAREER_OPS_ROOT: adminCliDir,
         CAREER_OPS_DATA_DIR: adminCliDir,
         CAREER_OPS_PORTALS: portalsPath,
+        CAREER_OPS_PIPELINE: pipelinePath,
+        CAREER_OPS_SCAN_HISTORY: historyPath,
         PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: "1",
       };
 
       state.stage = "scan_cli";
       state.pct = 48;
-      state.message = `Running scan.mjs (--since ${sinceDays}d${verifyLiveness ? " --verify" : ""}) across tracked portals...`;
+      state.message = `Running scan.mjs (--since ${sinceDays}d${verifyLiveness ? " --verify" : ""}) across India IT, Banking, MNCs & Wellfound...`;
       await persistAdminScanState(state, true);
 
       const scanArgs = [
@@ -5860,7 +6499,7 @@ export async function startUnifiedAdminJobScan(options?: {
         const cliRes = await execFileAsync(process.execPath, scanArgs, {
           cwd: CAREER_OPS_CODE_ROOT,
           env: cliEnv,
-          timeout: 90_000,
+          timeout: mode === "full_deep" ? 300_000 : 180_000,
           maxBuffer: 8 * 1024 * 1024,
         });
         const lines = String(cliRes.stdout || "").trim().split(/\r?\n/);
@@ -5891,33 +6530,7 @@ export async function startUnifiedAdminJobScan(options?: {
         }
       }
 
-      // 3. Optionally run scan-ats-full.mjs to discover brand-new public ATS postings
-      if (mode === "discover_new" || mode === "full_deep") {
-        state.stage = "discover_ats";
-        state.pct = 68;
-        state.message = `Scanning public ATS directories (scan-ats-full.mjs --since ${sinceDays}d)...`;
-        await persistAdminScanState(state, true);
-
-        const fullArgs = [
-          path.join(CAREER_OPS_CODE_ROOT, "scan-ats-full.mjs"),
-          "--since",
-          String(sinceDays),
-          "--limit",
-          mode === "full_deep" ? "250" : "120",
-          "--ats",
-          mode === "full_deep" ? "greenhouse,lever,ashby,workable" : "greenhouse,lever,ashby",
-        ];
-        try {
-          await execFileAsync(process.execPath, fullArgs, {
-            cwd: CAREER_OPS_CODE_ROOT,
-            env: cliEnv,
-            timeout: mode === "full_deep" ? 150_000 : 75_000,
-            maxBuffer: 8 * 1024 * 1024,
-          });
-        } catch (fullErr: any) {
-          console.warn("[AdminUnifiedScan] scan-ats-full partial warning:", fullErr?.message || fullErr);
-        }
-      }
+      // 3. Global directory crawl (scan-ats-full.mjs) intentionally disabled: Skillnox scans strictly curated India IT/Banking/MNC & Wellfound startup boards only.
 
       // 4. Parse discovered CLI entries, enforce strict India/Senior accuracy gate, and batch-upsert
       state.stage = "ingesting";
@@ -5930,7 +6543,11 @@ export async function startUnifiedAdminJobScan(options?: {
       const urlSet = new Set(parsedFromMd.map((e) => e.url));
       for (const u of receiptUrls) {
         if (!urlSet.has(u)) {
-          parsedFromMd.push({ title: "Software Engineer", company: "Discovered Employer", url: u, location: "India" });
+          let inferredCompany = "Employer";
+          try {
+            inferredCompany = inferCompanyFromUrl(new URL(u)) || "Employer";
+          } catch {}
+          parsedFromMd.push({ title: "Software Engineer", company: inferredCompany, url: u, location: "India" });
         }
       }
 
@@ -5939,8 +6556,14 @@ export async function startUnifiedAdminJobScan(options?: {
         const inserts: InsertScannedJob[] = [];
         const findings: Array<{ company: string; title: string; location: string; url: string }> = [];
 
-        for (const cand of parsedFromMd.slice(0, 120)) {
-          if (scanConfig.excludeSeniorOnScan && !isCampusRelevantTechOrProductRole(cand.title)) continue;
+        // Prioritize Wellfound India startup rows alongside top enterprise rows so CLI cap never slices off Wellfound
+        const prioritized = [
+          ...parsedFromMd.filter((c) => /wellfound\.com/i.test(c.url)),
+          ...parsedFromMd.filter((c) => !/wellfound\.com/i.test(c.url)),
+        ];
+
+        for (const cand of prioritized.slice(0, 1000)) {
+          if (!isCampusRelevantTechOrProductRole(cand.title)) continue;
           if (scanConfig.excludeNonIndiaOnScan !== false) {
             const locGate = evaluateIndiaJobEligibility(
               mods,
@@ -5949,7 +6572,7 @@ export async function startUnifiedAdminJobScan(options?: {
             );
             if (!locGate.eligible) continue;
           }
-          const detectedAts = mods.atsVendorOf(cand.url) || "direct";
+          const detectedAts = /wellfound\.com/i.test(cand.url) ? "wellfound" : (mods.atsVendorOf(cand.url) || "direct");
           const built = await buildScannedJobInsert(
             mods,
             {
@@ -5965,6 +6588,7 @@ export async function startUnifiedAdminJobScan(options?: {
             },
           );
           if (!built) continue;
+          if (scanConfig.excludeSeniorOnScan && built.experienceBand === "senior") continue;
           inserts.push(built);
           if (findings.length < 10) {
             findings.push({ company: cand.company, title: cand.title, location: cand.location, url: cand.url });

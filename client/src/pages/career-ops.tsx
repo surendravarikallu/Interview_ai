@@ -1854,7 +1854,7 @@ export default function CareerOpsPage() {
                 Evaluate New Opportunity
               </CardTitle>
               <CardDescription className="text-xs">
-                Enter a job link (Greenhouse, Lever, Ashby, Workday, Instahyre) or paste the full Job Description.
+                Enter a job link (Greenhouse, Lever, Ashby, Workday, Wellfound) or paste the full Job Description.
               </CardDescription>
             </CardHeader>
             <CardContent className="p-6 pt-2 space-y-4">
@@ -2158,10 +2158,10 @@ export default function CareerOpsPage() {
                           {activePostingCheck ? `Live: ${activePostingCheck.live}` : "Check Live & ATS"}
                         </Button>
                       )}
-                      {(activePostingCheck?.employerUrl || (activeApp.sourceUrl && /^https?:\/\//i.test(activeApp.sourceUrl))) && (
+                      {((activePostingCheck?.employerUrl && /^https?:\/\//i.test(activePostingCheck.employerUrl)) || (activeApp.sourceUrl && /^https?:\/\//i.test(activeApp.sourceUrl))) && (
                         <Button size="sm" variant="default" asChild className="h-6 px-2.5 rounded-full text-[10px] font-bold gap-1">
                           <a
-                            href={activePostingCheck?.employerUrl || activeApp.sourceUrl!}
+                            href={(activePostingCheck?.employerUrl && /^https?:\/\//i.test(activePostingCheck.employerUrl)) ? activePostingCheck.employerUrl : activeApp.sourceUrl!}
                             target="_blank"
                             rel="noopener noreferrer"
                           >
