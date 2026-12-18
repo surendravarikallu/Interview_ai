@@ -20,6 +20,8 @@ import { and, eq } from "drizzle-orm";
 const app = express();
 app.set("trust proxy", 1);
 const httpServer = createServer(app);
+httpServer.keepAliveTimeout = 65_000;
+httpServer.headersTimeout = 66_000;
 
 declare module "http" {
   interface IncomingMessage {
@@ -51,11 +53,60 @@ app.use("/api", (_req, res, next) => {
   next();
 });
 
-// Essential security headers (defense-in-depth against clickjacking and MIME-type sniffing)
-app.use((_req, res, next) => {
+// Essential security headers + CSRF Origin / Fetch-Metadata guard for cookie mutations
+const ALLOWED_ORIGIN_HOSTS = new Set<string>([
+  "localhost",
+  "127.0.0.1",
+  "kitaghire.in",
+  "skillnoxai.kitaghire.in",
+  "www.kitaghire.in",
+  ...((process.env.CORS_ORIGINS || "")
+    .split(",")
+    .map((raw) => {
+      try {
+        return new URL(raw.trim()).hostname.toLowerCase();
+      } catch {
+        return raw.trim().toLowerCase();
+      }
+    })
+    .filter(Boolean)),
+]);
+
+function isTrustedOriginUrl(rawUrl: string | undefined): boolean {
+  if (!rawUrl) return false;
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return false;
+    return ALLOWED_ORIGIN_HOSTS.has(parsed.hostname.toLowerCase());
+  } catch {
+    return false;
+  }
+}
+
+app.use((req, res, next) => {
   res.setHeader("X-Content-Type-Options", "nosniff");
   res.setHeader("X-Frame-Options", "SAMEORIGIN");
   res.setHeader("Referrer-Policy", "strict-origin-when-cross-origin");
+
+  // Enforce Origin/Referer/Fetch-Metadata on state-changing cookie-authenticated requests
+  const method = req.method.toUpperCase();
+  if (method !== "GET" && method !== "HEAD" && method !== "OPTIONS" && req.path.startsWith("/api")) {
+    const usesBearer = typeof req.headers.authorization === "string" && req.headers.authorization.startsWith("Bearer ");
+    if (!usesBearer && req.cookies?.token) {
+      const fetchSite = String(req.headers["sec-fetch-site"] || "").toLowerCase();
+      if (fetchSite === "cross-site") {
+        return res.status(403).json({ message: "Cross-site state mutation blocked by Fetch Metadata policy" });
+      }
+      const origin = typeof req.headers.origin === "string" ? req.headers.origin : undefined;
+      const referer = typeof req.headers.referer === "string" ? req.headers.referer : undefined;
+      if (origin && !isTrustedOriginUrl(origin)) {
+        return res.status(403).json({ message: "Untrusted request Origin" });
+      }
+      if (!origin && referer && !isTrustedOriginUrl(referer)) {
+        return res.status(403).json({ message: "Untrusted request Referer" });
+      }
+    }
+  }
   next();
 });
 
@@ -148,6 +199,11 @@ app.use((req, res, next) => {
             log(`[CampaignScheduler] Targeting ${targetUsers.length} students for branch: ${claimedCampaign.branch || 'All'}`);
 
             for (const student of targetUsers) {
+              const idempKey = `campaign:${claimedCampaign.id}:${student.id}`;
+              const { cacheGetRaw, cacheSetJson } = await import("./redis");
+              if (await cacheGetRaw(idempKey)) {
+                continue; // Already enrolled by an earlier run
+              }
               log(`[CampaignScheduler] Automatically enrolling student ${student.firstName} ${student.lastName} (${student.id})`);
               await createFullInterviewWithQuestions({
                 userId: student.id,
@@ -159,13 +215,14 @@ app.use((req, res, next) => {
                 trendingEnabled: true,
                 status: 'pending',
               });
+              await cacheSetJson(idempKey, { enrolledAt: Date.now() }, 86400);
             }
 
             await storage.updateScheduledCampaign(claimedCampaign.id, { status: 'completed' });
             log(`[CampaignScheduler] Completed campaign: ${claimedCampaign.title}`);
           } catch (err: any) {
             console.error(`[CampaignScheduler] Failed executing campaign ${claimedCampaign.id}:`, err);
-            await storage.updateScheduledCampaign(claimedCampaign.id, { status: 'pending' });
+            await storage.updateScheduledCampaign(claimedCampaign.id, { status: 'failed' });
           }
         }
       } catch (err) {

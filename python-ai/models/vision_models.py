@@ -7,7 +7,8 @@ Replaces the previous untrained custom CNN.
 import torch
 import torch.nn.functional as F
 import torchvision.transforms as transforms
-from PIL import Image
+from PIL import Image, ImageOps
+Image.MAX_IMAGE_PIXELS = 25_000_000
 import numpy as np
 import os
 import threading
@@ -199,8 +200,8 @@ class EmotionAnalyzer:
             image = Image.fromarray(image)
         if image.mode != 'RGB':
             image = image.convert('RGB')
-        image = image.copy()
-        image.thumbnail((512, 512))
+        # Resize first to bound memory before copying/encoding
+        image = ImageOps.contain(image, (512, 512))
         buffer = io.BytesIO()
         image.save(buffer, format="JPEG", quality=80)
         return base64.b64encode(buffer.getvalue()).decode('utf-8')

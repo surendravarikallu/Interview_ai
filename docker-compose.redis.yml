@@ -3,14 +3,14 @@ services:
     image: redis:7-alpine
     container_name: skillnoxai-redis
     restart: unless-stopped
+    mem_limit: 768m
     ports:
       - "127.0.0.1:6382:6379"
     command: >
       redis-server
       --maxmemory 512mb
-      --maxmemory-policy allkeys-lru
-      --appendonly yes
-      --appendfsync everysec
+      --maxmemory-policy volatile-lru
+      --appendonly no
       --save ""
       --tcp-keepalive 60
       --timeout 0

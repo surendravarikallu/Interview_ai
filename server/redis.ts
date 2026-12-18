@@ -1,5 +1,12 @@
 import Redis from "ioredis";
 import { randomUUID, createHash } from "crypto";
+import { gzip, gunzip } from "zlib";
+import { promisify } from "util";
+
+const gzipAsync = promisify(gzip);
+const gunzipAsync = promisify(gunzip);
+const SWR_GZIP_PREFIX = "gz:";
+const SWR_GZIP_THRESHOLD_BYTES = 32_768;
 
 const REDIS_URL = process.env.REDIS_URL || "redis://127.0.0.1:6382";
 const KEY_PREFIX = process.env.REDIS_KEY_PREFIX || "skillnoxai:";
@@ -37,6 +44,10 @@ if current == 1 then
   redis.call("expire", KEYS[1], ARGV[1])
 end
 local ttl = redis.call("ttl", KEYS[1])
+if ttl == -1 then
+  redis.call("expire", KEYS[1], ARGV[1])
+  ttl = tonumber(ARGV[1])
+end
 return {current, ttl}
 `;
 
@@ -124,6 +135,11 @@ function ensureSubscriber(): void {
       retryStrategy: (times) => Math.min(times * 500, 5000),
     });
     subscriberClient.on("error", () => {});
+    subscriberClient.on("ready", () => {
+      for (const ch of Array.from(channelListeners.keys())) {
+        void subscriberClient?.subscribe(`${KEY_PREFIX}${ch}`).catch(() => {});
+      }
+    });
     subscriberClient.on("message", (fullChannel, rawMsg) => {
       const bareChannel = fullChannel.startsWith(KEY_PREFIX)
         ? fullChannel.slice(KEY_PREFIX.length)
@@ -151,15 +167,32 @@ function ensureSubscriber(): void {
 // Initialize lazily on module load in server runtime
 getClient();
 
-export async function cacheGetJson<T>(key: string): Promise<T | null> {
+export async function cacheGetRaw(key: string): Promise<string | null> {
   const client = getClient();
   if (!client || client.status !== "ready") return null;
   try {
-    const raw = await client.get(key);
-    if (!raw) return null;
-    return JSON.parse(raw) as T;
+    return await client.get(key);
   } catch (err) {
     tripCircuit(err);
+    return null;
+  }
+}
+
+export async function cacheGetJson<T>(key: string): Promise<T | null> {
+  const client = getClient();
+  if (!client || client.status !== "ready") return null;
+  let raw: string | null = null;
+  try {
+    raw = await client.get(key);
+  } catch (err) {
+    tripCircuit(err);
+    return null;
+  }
+  if (!raw) return null;
+  try {
+    return JSON.parse(raw) as T;
+  } catch {
+    // Corrupted or non-JSON value (e.g. legacy raw string) must not trip global transport circuit breaker
     return null;
   }
 }
@@ -225,6 +258,7 @@ export async function appendMetricListScore(
   try {
     const pipeline = client.pipeline();
     pipeline.rpush(key, String(score));
+    pipeline.ltrim(key, -500, -1);
     pipeline.expire(key, ttlSeconds);
     await pipeline.exec();
   } catch (err) {
@@ -312,11 +346,20 @@ export async function getCachedSWR<T>(options: {
   const readEnvelope = async (): Promise<{ data: T; storedAt: number } | null> => {
     const bClient = getBulkClient();
     if (!bClient || bClient.status !== "ready") return null;
+    let raw: string | null = null;
     try {
-      const raw = await bClient.get(key);
-      return raw ? (JSON.parse(raw) as { data: T; storedAt: number }) : null;
+      raw = await bClient.get(key);
     } catch (err) {
       tripBulkCircuit(err);
+      return null;
+    }
+    if (!raw) return null;
+    try {
+      const jsonStr = raw.startsWith(SWR_GZIP_PREFIX)
+        ? (await gunzipAsync(Buffer.from(raw.slice(SWR_GZIP_PREFIX.length), "base64"))).toString("utf-8")
+        : raw;
+      return JSON.parse(jsonStr) as { data: T; storedAt: number };
+    } catch {
       return null;
     }
   };
@@ -325,7 +368,12 @@ export async function getCachedSWR<T>(options: {
     const bClient = getBulkClient();
     if (!bClient || bClient.status !== "ready") return;
     try {
-      await bClient.set(key, JSON.stringify({ data, storedAt: Date.now() }), "EX", Math.max(1, Math.floor(ttlSeconds)));
+      const jsonStr = JSON.stringify({ data, storedAt: Date.now() });
+      const payload =
+        jsonStr.length > SWR_GZIP_THRESHOLD_BYTES
+          ? SWR_GZIP_PREFIX + (await gzipAsync(Buffer.from(jsonStr, "utf-8"))).toString("base64")
+          : jsonStr;
+      await bClient.set(key, payload, "EX", Math.max(1, Math.floor(ttlSeconds)));
     } catch (err) {
       tripBulkCircuit(err);
     }
@@ -362,8 +410,8 @@ export async function getCachedSWR<T>(options: {
       const coldLockKey = `swr-cold:${key}`;
       const coldLock = await acquireDistributedLock(coldLockKey, 15_000);
       if (!coldLock && isRedisHealthy()) {
-        for (let i = 0; i < 6; i++) {
-          await new Promise((r) => setTimeout(r, 120));
+        for (let i = 0; i < 20; i++) {
+          await new Promise((r) => setTimeout(r, 140 + Math.floor(Math.random() * 35)));
           const warmed = await readEnvelope();
           if (warmed?.data !== undefined) {
             if (l1Map) {
@@ -375,7 +423,10 @@ export async function getCachedSWR<T>(options: {
       }
       try {
         const fresh = await fetcher();
-        await writeEnvelope(fresh);
+        // Avoid overwriting another leader's fresher snapshot if this worker lost the cold-miss lock race
+        if (coldLock || !isRedisHealthy() || !(await readEnvelope())) {
+          await writeEnvelope(fresh);
+        }
         if (l1Map) {
           setBoundedL1(l1Map, key, { value: fresh, expiresAt: Date.now() + l1TtlMs });
         }
@@ -393,6 +444,10 @@ export async function getCachedSWR<T>(options: {
 
 function aiKeyFingerprint(rawKey: string): string {
   return createHash("sha256").update(rawKey).digest("hex").slice(0, 12);
+}
+
+export function hashIdentifier(raw: string): string {
+  return createHash("sha256").update(raw).digest("hex").slice(0, 24);
 }
 
 export async function markAiKeyCooldown(provider: string, rawKey: string, cooldownSeconds: number): Promise<void> {
@@ -451,6 +506,47 @@ export async function releaseDistributedLock(lockKey: string, token: string): Pr
   try {
     await client.eval(UNLOCK_LUA, 1, lockKey, token);
   } catch {}
+}
+
+const localTurnLocks = new Map<string, Promise<void>>();
+
+export async function withInterviewTurnLock<T>(
+  interviewId: string,
+  fn: () => Promise<T>,
+): Promise<{ ok: true; value: T } | { ok: false; reason: "busy" }> {
+  if (localTurnLocks.has(interviewId)) {
+    return { ok: false, reason: "busy" };
+  }
+
+  let releaseLocal!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    releaseLocal = resolve;
+  });
+  localTurnLocks.set(interviewId, gate);
+
+  const client = getClient();
+  const lockKey = `interview:turn:${interviewId}`;
+  let distToken: string | null = null;
+  const useRedisLock = Boolean(client && client.status === "ready");
+
+  try {
+    if (useRedisLock) {
+      distToken = await acquireDistributedLock(lockKey, 25000);
+      if (!distToken) {
+        return { ok: false, reason: "busy" };
+      }
+    }
+    const value = await fn();
+    return { ok: true, value };
+  } finally {
+    if (distToken) {
+      await releaseDistributedLock(lockKey, distToken);
+    }
+    if (localTurnLocks.get(interviewId) === gate) {
+      localTurnLocks.delete(interviewId);
+    }
+    releaseLocal();
+  }
 }
 
 export async function checkFixedWindowRateLimit(

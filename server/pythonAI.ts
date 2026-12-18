@@ -11,6 +11,37 @@ const AI_SERVICE_API_KEY = process.env.AI_SERVICE_API_KEY || '';
 
 const _unhealthyPythonUntil = new Map<string, number>();
 let _pythonRoundRobinIdx = 0;
+let _cachedHealth: { ok: boolean; expiresAt: number } | null = null;
+let _inflightHealthProbe: Promise<boolean> | null = null;
+
+export async function isPythonServiceHealthyCached(timeoutMs: number = 1200): Promise<boolean> {
+  const now = Date.now();
+  if (_cachedHealth && _cachedHealth.expiresAt > now) {
+    return _cachedHealth.ok;
+  }
+  if (_inflightHealthProbe) {
+    return _inflightHealthProbe;
+  }
+  _inflightHealthProbe = (async () => {
+    const candidates = getPythonServiceCandidates();
+    for (const base of candidates) {
+      try {
+        const res = await fetch(`${base.replace(/\/$/, '')}/health`, {
+          signal: AbortSignal.timeout(timeoutMs),
+        });
+        if (res.ok) {
+          _cachedHealth = { ok: true, expiresAt: Date.now() + 15_000 };
+          return true;
+        }
+      } catch {}
+    }
+    _cachedHealth = { ok: false, expiresAt: Date.now() + 5_000 };
+    return false;
+  })().finally(() => {
+    _inflightHealthProbe = null;
+  });
+  return _inflightHealthProbe;
+}
 
 function bufferToBlob(data: Buffer, type: string): Blob {
   return new Blob([new Uint8Array(data)], { type });
@@ -123,6 +154,7 @@ async function callPythonService(
         return null;
       }
 
+      _cachedHealth = { ok: true, expiresAt: Date.now() + 15_000 };
       return await response.json();
     } catch (error) {
       const isConnectOrTimeoutErr = error instanceof Error && (

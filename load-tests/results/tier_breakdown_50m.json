@@ -1,0 +1,62 @@
+[
+  {
+    "tier": "50 VUs",
+    "samples": 110,
+    "avg_node_cpu_pct": 6,
+    "max_node_cpu_pct": 21.7,
+    "avg_host_cpu_pct": 10.6,
+    "max_node_rss_mb": 670,
+    "max_queue_pending": 0,
+    "max_queue_active": 3,
+    "max_pool_waiting": 0,
+    "max_pg_total_conns": 21,
+    "answers_processed_in_tier": 551,
+    "retries_in_tier": 0,
+    "fallbacks_in_tier": 0
+  },
+  {
+    "tier": "300 VUs",
+    "samples": 160,
+    "avg_node_cpu_pct": 22.4,
+    "max_node_cpu_pct": 48.9,
+    "avg_host_cpu_pct": 12.1,
+    "max_node_rss_mb": 783,
+    "max_queue_pending": 0,
+    "max_queue_active": 7,
+    "max_pool_waiting": 0,
+    "max_pg_total_conns": 30,
+    "answers_processed_in_tier": 4765,
+    "retries_in_tier": 0,
+    "fallbacks_in_tier": 0
+  },
+  {
+    "tier": "700 VUs",
+    "samples": 159,
+    "avg_node_cpu_pct": 40.4,
+    "max_node_cpu_pct": 79.4,
+    "avg_host_cpu_pct": 14.1,
+    "max_node_rss_mb": 801,
+    "max_queue_pending": 0,
+    "max_queue_active": 16,
+    "max_pool_waiting": 0,
+    "max_pg_total_conns": 36,
+    "answers_processed_in_tier": 11060,
+    "retries_in_tier": 0,
+    "fallbacks_in_tier": 0
+  },
+  {
+    "tier": "1000 VUs",
+    "samples": 318,
+    "avg_node_cpu_pct": 54.2,
+    "max_node_cpu_pct": 101.8,
+    "avg_host_cpu_pct": 16.6,
+    "max_node_rss_mb": 818,
+    "max_queue_pending": 0,
+    "max_queue_active": 21,
+    "max_pool_waiting": 0,
+    "max_pg_total_conns": 40,
+    "answers_processed_in_tier": 31654,
+    "retries_in_tier": 0,
+    "fallbacks_in_tier": 0
+  }
+]

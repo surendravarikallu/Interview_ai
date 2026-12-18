@@ -1,0 +1,35 @@
+{
+  "samples": 503,
+  "avgNodeCpuPct": 22.1,
+  "maxNodeCpuPct": 99,
+  "avgHostCpuPct": 99.1,
+  "maxHostCpuPct": 100,
+  "maxHostUsedRamMb": 17213,
+  "maxNodeRssMb": 475,
+  "maxQueuePending": 2000,
+  "maxQueueActive": 32,
+  "maxPgActiveConns": 7,
+  "maxPgTotalConns": 55,
+  "maxNodePoolWaiting": 1027,
+  "finalQueueStats": {
+    "pending": 404,
+    "active": 32,
+    "concurrentLimit": 32,
+    "maxQueueSize": 2000,
+    "processedTotal": 10916,
+    "retriedTotal": 98,
+    "fallbackTotal": 435,
+    "loadShedTotal": 435,
+    "maxObservedDepth": 2000
+  },
+  "finalAiTelemetry": {
+    "requests_total": 32777,
+    "groq_calls": 0,
+    "nvidia_failovers": 0,
+    "rate_limit_429s": 0,
+    "errors_total": 0,
+    "mock_calls": 32777,
+    "mock_mode": true,
+    "concurrency_limit": 250
+  }
+}

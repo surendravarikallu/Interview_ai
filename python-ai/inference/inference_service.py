@@ -83,7 +83,7 @@ class InferenceService:
                     if placement_path.exists():
                         print("Loading placement predictor weights...")
                         model = PlacementPredictor(input_features=10).to(self.device)
-                        model.load_state_dict(torch.load(placement_path, map_location=self.device))
+                        model.load_state_dict(torch.load(placement_path, map_location=self.device, weights_only=True))
                         model.eval()
                         self._placement_predictor = model
                         self._placement_weights_loaded = True

@@ -1,25 +1,19 @@
 import { db } from "./db";
 import { globalSettings, dailyAnalytics, interviewSlots, interviews } from "@shared/schema";
 import { eq, and, gte, lte, sql } from "drizzle-orm";
+import { storage } from "./storage";
 
 /**
  * Admin Settings Helper Functions
+ * Routed through storage so Redis write-through + settings:evict Pub/Sub stay coherent across workers.
  */
 export async function getGlobalSetting(key: string): Promise<string | null> {
-    const result = await db.select().from(globalSettings).where(eq(globalSettings.key, key)).limit(1);
-    return result[0]?.value || null;
+    const setting = await storage.getGlobalSetting(key);
+    return setting?.value || null;
 }
 
 export async function setGlobalSetting(key: string, value: string, description?: string): Promise<void> {
-    const existing = await db.select().from(globalSettings).where(eq(globalSettings.key, key)).limit(1);
-
-    if (existing.length > 0) {
-        await db.update(globalSettings)
-            .set({ value, updatedAt: new Date() })
-            .where(eq(globalSettings.key, key));
-    } else {
-        await db.insert(globalSettings).values({ key, value, description });
-    }
+    await storage.setGlobalSetting(key, value, description);
 }
 
 export async function isInterviewsEnabled(): Promise<boolean> {

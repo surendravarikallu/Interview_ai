@@ -1,0 +1,33 @@
+{
+  "samples": 21,
+  "avgNodeCpuPct": 9.6,
+  "maxNodeCpuPct": 42.3,
+  "avgHostCpuPct": 92.7,
+  "maxHostCpuPct": 100,
+  "maxHostUsedRamMb": 15434,
+  "maxNodeRssMb": 720,
+  "maxQueuePending": 0,
+  "maxQueueActive": 1,
+  "maxPgActiveConns": 2,
+  "maxPgTotalConns": 18,
+  "maxNodePoolWaiting": 0,
+  "finalQueueStats": {
+    "pending": 0,
+    "active": 0,
+    "concurrentLimit": 64,
+    "maxQueueSize": 8000,
+    "processedTotal": 75,
+    "retriedTotal": 0,
+    "fallbackTotal": 0,
+    "loadShedTotal": 0,
+    "maxObservedDepth": 1
+  },
+  "finalAiTelemetry": {
+    "requests_total": 225,
+    "rate_limit_429s": 0,
+    "errors_total": 0,
+    "mock_calls": 225,
+    "mock_mode": true,
+    "concurrency_limit": 500
+  }
+}

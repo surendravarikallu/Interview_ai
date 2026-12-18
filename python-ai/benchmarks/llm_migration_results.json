@@ -1,0 +1,115 @@
+{
+  "generated_at": "2026-12-17T14:45:54Z",
+  "host_spec": {
+    "processor": "Intel64 Family 6 Model 158 Stepping 10, GenuineIntel",
+    "machine": "AMD64",
+    "os": "Windows 11 (10.0.26300)",
+    "logical_cpus": 12,
+    "cpu_model": "Intel(R) Core(TM) i7-8700 CPU @ 3.20GHz (6 Physical Cores / 12 Logical Threads, 31.8 GB RAM)"
+  },
+  "local_ollama_pre_migration_baseline": {
+    "4_core_thread_cap": {
+      "num_thread": 4,
+      "mean_tokens_per_sec": 3.17,
+      "runs_tokens_per_sec": [
+        3.22,
+        3.11
+      ],
+      "mean_wall_ms": 40454.6,
+      "last_run_raw_metrics": {
+        "eval_count_tokens": 100,
+        "eval_duration_s": 32.154,
+        "prompt_eval_count": 431,
+        "prompt_eval_duration_s": 5.965,
+        "tokens_per_sec": 3.11,
+        "wall_time_ms": 40767.0
+      }
+    },
+    "6_core_native_host": {
+      "num_thread": 6,
+      "mean_tokens_per_sec": 3.74,
+      "runs_tokens_per_sec": [
+        3.71,
+        3.78
+      ],
+      "mean_wall_ms": 47145.3,
+      "last_run_raw_metrics": {
+        "eval_count_tokens": 100,
+        "eval_duration_s": 26.465,
+        "prompt_eval_count": 431,
+        "prompt_eval_duration_s": 4.422,
+        "tokens_per_sec": 3.78,
+        "wall_time_ms": 32664.3
+      }
+    }
+  },
+  "cloud_llm_production_timings": {
+    "primary_cloud_pool_30_runs": {
+      "primary_model": "openai/gpt-oss-20b",
+      "failover_model": "nvidia/nemotron-3.5-bolt-e4b",
+      "runs": 30,
+      "min_ms": 383.0,
+      "mean_ms": 682.7,
+      "p50_ms": 669.4,
+      "p95_ms": 975.7,
+      "p99_ms": 1109.8,
+      "max_ms": 1143.2,
+      "raw_latencies_ms": [
+        911.8,
+        782.3,
+        718.3,
+        613.0,
+        738.6,
+        706.6,
+        1143.2,
+        424.0,
+        491.5,
+        583.8,
+        825.9,
+        746.8,
+        642.0,
+        626.4,
+        632.1,
+        571.9,
+        644.5,
+        679.1,
+        602.0,
+        383.0,
+        640.9,
+        767.1,
+        520.4,
+        1028.1,
+        576.6,
+        702.0,
+        701.8,
+        706.1,
+        659.7,
+        710.5
+      ],
+      "errors": 0,
+      "mean_score_awarded": 90
+    },
+    "nvidia_nim_direct_10_runs": {
+      "model": "nvidia/nemotron-3.5-bolt-e4b",
+      "runs": 10,
+      "min_ms": 1132.6,
+      "mean_ms": 1421.3,
+      "p50_ms": 1401.5,
+      "p95_ms": 1715.2,
+      "p99_ms": 1733.3,
+      "max_ms": 1737.8,
+      "raw_latencies_ms": [
+        1368.5,
+        1223.1,
+        1737.8,
+        1410.1,
+        1392.9,
+        1415.1,
+        1132.6,
+        1687.5,
+        1492.7,
+        1352.6
+      ]
+    }
+  }
+}

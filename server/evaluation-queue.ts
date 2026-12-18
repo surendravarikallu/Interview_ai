@@ -9,75 +9,131 @@ interface EvaluationTask {
   interviewId?: string;
   retryCount: number;
   priority: number; // Higher is more urgent
+  seq: number;
 }
 
 // ─── Constants ────────────────────────────────────────
 const MAX_QUEUE_SIZE = 2000;
 const MAX_RETRIES = 3;
-// Regulated to 8 concurrent tasks to prevent overloading NVIDIA NIM during 20-student bursts
-const CONCURRENT_LIMIT = 8;
+// Regulated to 8 concurrent tasks per Node worker (32 across 4-worker PM2 cluster); overrideable via EVAL_QUEUE_CONCURRENCY
+const CONCURRENT_LIMIT = Math.max(1, parseInt(process.env.EVAL_QUEUE_CONCURRENCY || "8", 10));
 const STATUS_LOG_INTERVAL_MS = 10000;
 const RETRY_BACKOFF_MS = 5000;
 
 class EvaluationQueue {
-  private queue: EvaluationTask[] = [];
-  private processing = false;
+  private heap: EvaluationTask[] = [];
+  private seqCounter = 0;
   private maxQueueSize = MAX_QUEUE_SIZE;
   private maxRetries = MAX_RETRIES;
   private concurrentLimit = CONCURRENT_LIMIT;
   private activeCount = 0;
+  private processedTotal = 0;
+  private retriedTotal = 0;
+  private fallbackTotal = 0;
+  private loadShedTotal = 0;
+  private maxObservedDepth = 0;
   private statusInterval: ReturnType<typeof setInterval>;
 
   constructor() {
     // Periodically log queue status
     this.statusInterval = setInterval(() => {
-      if (this.queue.length > 0 || this.activeCount > 0) {
-        console.log(`[EvaluationQueue] Pending: ${this.queue.length}, Active: ${this.activeCount}`);
+      if (this.heap.length > 0 || this.activeCount > 0) {
+        console.log(`[EvaluationQueue] Pending: ${this.heap.length}, Active: ${this.activeCount}`);
       }
     }, STATUS_LOG_INTERVAL_MS);
   }
 
+  private higherPriority(a: EvaluationTask, b: EvaluationTask): boolean {
+    if (a.priority !== b.priority) return a.priority > b.priority;
+    return a.seq < b.seq; // FIFO within equal priority
+  }
+
+  private heapPush(task: EvaluationTask): void {
+    const h = this.heap;
+    h.push(task);
+    let idx = h.length - 1;
+    while (idx > 0) {
+      const parent = (idx - 1) >> 1;
+      if (this.higherPriority(h[idx], h[parent])) {
+        const tmp = h[parent];
+        h[parent] = h[idx];
+        h[idx] = tmp;
+        idx = parent;
+      } else {
+        break;
+      }
+    }
+  }
+
+  private heapPop(): EvaluationTask | undefined {
+    const h = this.heap;
+    if (h.length === 0) return undefined;
+    const top = h[0];
+    const last = h.pop()!;
+    if (h.length > 0) {
+      h[0] = last;
+      let idx = 0;
+      const len = h.length;
+      while (true) {
+        const left = (idx << 1) + 1;
+        const right = left + 1;
+        let best = idx;
+        if (left < len && this.higherPriority(h[left], h[best])) best = left;
+        if (right < len && this.higherPriority(h[right], h[best])) best = right;
+        if (best === idx) break;
+        const tmp = h[idx];
+        h[idx] = h[best];
+        h[best] = tmp;
+        idx = best;
+      }
+    }
+    return top;
+  }
+
   /**
-   * Add a new evaluation task to the queue
+   * Add a new evaluation task to the queue in O(log N)
    */
   public async add(questionId: string, answer: string, questionText: string, interviewId?: string, priority = 1): Promise<boolean> {
-    if (this.queue.length >= this.maxQueueSize) {
+    if (this.heap.length >= this.maxQueueSize) {
+      this.loadShedTotal++;
       console.warn(`[EvaluationQueue] Load shedding: Queue full (${this.maxQueueSize}). Rejecting evaluation for ${questionId}`);
-      
-      // Fallback: update storage with a generic feedback immediately
-      await this.applyFallback(questionId, answer);
+
+      // Fallback: update storage asynchronously without blocking caller
+      void this.applyFallback(questionId, answer);
       return false;
     }
 
-    this.queue.push({
+    this.heapPush({
       questionId,
       answer,
       questionText,
       interviewId,
       retryCount: 0,
-      priority
+      priority,
+      seq: ++this.seqCounter,
     });
 
-    // Sort by priority (higher first)
-    this.queue.sort((a, b) => b.priority - a.priority);
+    if (this.heap.length > this.maxObservedDepth) {
+      this.maxObservedDepth = this.heap.length;
+    }
 
-    this.process();
+    this.drainQueue();
     return true;
   }
 
-  private async process() {
-    if (this.activeCount >= this.concurrentLimit || this.queue.length === 0) {
-      return;
+  private drainQueue(): void {
+    while (this.activeCount < this.concurrentLimit && this.heap.length > 0) {
+      const task = this.heapPop();
+      if (!task) break;
+      this.activeCount++;
+      void this.runTask(task);
     }
+  }
 
-    this.activeCount++;
-    const task = this.queue.shift()!;
-
+  private async runTask(task: EvaluationTask) {
     try {
-      console.log(`[EvaluationQueue] Processing evaluation for question ${task.questionId}`);
-      
       const evaluation = await evaluateAnswer(task.answer, task.questionText);
-      
+
       if (evaluation) {
         await storage.updateInterviewQuestion(task.questionId, {
           score: typeof evaluation.score === 'number' ? evaluation.score : 0,
@@ -89,21 +145,21 @@ class EvaluationQueue {
           recordCommunicationScore(task.interviewId, evaluation.communicationScore);
         }
 
-        console.log(`[EvaluationQueue] Evaluated question ${task.questionId}: score=${evaluation.score}, comm=${evaluation.communicationScore ?? 'N/A'}`);
+        this.processedTotal++;
       } else {
         throw new Error("Empty evaluation result");
       }
     } catch (error) {
       console.error(`[EvaluationQueue] Error evaluating question ${task.questionId}:`, error);
-      
+
       if (task.retryCount < this.maxRetries) {
         task.retryCount++;
-        console.log(`[EvaluationQueue] Retrying task ${task.questionId} (Attempt ${task.retryCount}/${this.maxRetries})`);
-        
-        // Add back to queue with exponential backoff delay
+        this.retriedTotal++;
+
+        // Re-enqueue with exponential backoff delay
         setTimeout(() => {
-          this.queue.push(task);
-          this.process();
+          this.heapPush(task);
+          this.drainQueue();
         }, RETRY_BACKOFF_MS * task.retryCount);
       } else {
         console.error(`[EvaluationQueue] Max retries reached for ${task.questionId}. Applying fallback.`);
@@ -111,12 +167,12 @@ class EvaluationQueue {
       }
     } finally {
       this.activeCount--;
-      // Trigger next task
-      this.process();
+      this.drainQueue();
     }
   }
 
   private async applyFallback(questionId: string, answer: string) {
+    this.fallbackTotal++;
     const trimmed = (answer || '').trim().toLowerCase();
     if (!trimmed || trimmed.includes("no answer recorded") || trimmed.includes("silence detected")) {
       try {
@@ -131,16 +187,10 @@ class EvaluationQueue {
     }
 
     const wordCount = trimmed.split(/\s+/).length;
-    let score = 50;
-    let feedback = "Try to elaborate more with examples.";
-
-    if (wordCount > 50) {
-      score = 70;
-      feedback = "Detailed response. (AI Evaluation busy, using heuristic)";
-    } else if (wordCount > 20) {
-      score = 60;
-      feedback = "Good answer. (AI Evaluation busy, using heuristic)";
-    }
+    const score = wordCount < 5 ? 0 : 25;
+    const feedback = wordCount < 5
+      ? "Answer is too brief to evaluate automatically."
+      : "AI Evaluation was temporarily unavailable; preliminary review status recorded.";
 
     try {
       await storage.updateInterviewQuestion(questionId, {
@@ -153,7 +203,21 @@ class EvaluationQueue {
   }
 
   public getQueueLength(): number {
-    return this.queue.length;
+    return this.heap.length;
+  }
+
+  public getStats() {
+    return {
+      pending: this.heap.length,
+      active: this.activeCount,
+      concurrentLimit: this.concurrentLimit,
+      maxQueueSize: this.maxQueueSize,
+      processedTotal: this.processedTotal,
+      retriedTotal: this.retriedTotal,
+      fallbackTotal: this.fallbackTotal,
+      loadShedTotal: this.loadShedTotal,
+      maxObservedDepth: this.maxObservedDepth,
+    };
   }
 
   /**
@@ -163,14 +227,14 @@ class EvaluationQueue {
     if (this.statusInterval) {
       clearInterval(this.statusInterval);
     }
-    if (this.queue.length > 0 || this.activeCount > 0) {
-      console.warn(`[EvaluationQueue] Shutting down with ${this.queue.length} queued and ${this.activeCount} active tasks`);
+    if (this.heap.length > 0 || this.activeCount > 0) {
+      console.warn(`[EvaluationQueue] Shutting down with ${this.heap.length} queued and ${this.activeCount} active tasks`);
     }
   }
 
   public async drain(timeoutMs = 8000): Promise<void> {
     const deadline = Date.now() + timeoutMs;
-    while ((this.activeCount > 0 || this.queue.length > 0) && Date.now() < deadline) {
+    while ((this.activeCount > 0 || this.heap.length > 0) && Date.now() < deadline) {
       await new Promise((r) => setTimeout(r, 150));
     }
     this.shutdown();

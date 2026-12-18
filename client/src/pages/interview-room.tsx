@@ -164,6 +164,16 @@ export default function InterviewRoom() {
   } = useVoiceToText();
 
   const { isSpeaking: isAISpeaking, speak: speakText, stop: stopSpeaking, primeAudio } = useTextToSpeech();
+  const isAISpeakingRef = useRef(isAISpeaking);
+  useEffect(() => { isAISpeakingRef.current = isAISpeaking; }, [isAISpeaking]);
+  const speakTextRef = useRef(speakText);
+  useEffect(() => { speakTextRef.current = speakText; }, [speakText]);
+  const pauseListeningRef = useRef(pauseListening);
+  useEffect(() => { pauseListeningRef.current = pauseListening; }, [pauseListening]);
+  const resumeListeningRef = useRef(resumeListening);
+  useEffect(() => { resumeListeningRef.current = resumeListening; }, [resumeListening]);
+  const clearTranscriptRef = useRef(clearTranscript);
+  useEffect(() => { clearTranscriptRef.current = clearTranscript; }, [clearTranscript]);
 
   const videoRef = useRef<HTMLVideoElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -344,6 +354,44 @@ export default function InterviewRoom() {
   }, []);
   useEffect(() => { showProctorAlertRef.current = showProctorAlert; }, [showProctorAlert]);
 
+  const lastSpokenQuestionRef = useRef<string>("");
+  const reportProctorIncident = useCallback(
+    (eventType: string, severity: string, metadata?: Record<string, any>, durationSeconds?: number) => {
+      const payload = {
+        type: "PROCTOR_INCIDENT",
+        eventType,
+        timestampSeconds: timeElapsedRef.current || 0,
+        severity,
+        ...(durationSeconds !== undefined ? { durationSeconds } : {}),
+        ...(metadata ? { metadata } : {}),
+      };
+      if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
+        try {
+          wsRef.current.send(JSON.stringify(payload));
+          return;
+        } catch {}
+      }
+      // Offline/reconnecting fallback so proctoring events never silently drop
+      if (id) {
+        void fetch(`/api/interviews/${id}/proctoring-event`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          credentials: 'include',
+          keepalive: true,
+          body: JSON.stringify(payload),
+        }).then(async (res) => {
+          if (res.ok) {
+            const data = await res.json().catch(() => null);
+            if (typeof data?.integrityScore === 'number') {
+              setIntegrityScore(data.integrityScore);
+            }
+          }
+        }).catch(() => {});
+      }
+    },
+    [id],
+  );
+
   // Enforce browser full screen
   const enterFullscreen = useCallback(async () => {
     try {
@@ -400,15 +448,7 @@ export default function InterviewRoom() {
         setScreenShareViolation(true);
         try { stopSpeaking(); } catch (_) { }
         try { pauseListening(); } catch (_) { }
-        if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
-          wsRef.current.send(JSON.stringify({
-            type: "PROCTOR_INCIDENT",
-            eventType: "SCREEN_SHARE_STOPPED",
-            timestampSeconds: timeElapsedRef.current || 0,
-            severity: "high",
-            metadata: { reason: "user_stopped_sharing" }
-          }));
-        }
+        reportProctorIncident("SCREEN_SHARE_STOPPED", "high", { reason: "user_stopped_sharing" });
         showProctorAlert("⚠️ Screen sharing stopped! Please re-share your entire screen.", "high");
       };
 
@@ -612,6 +652,7 @@ export default function InterviewRoom() {
     if (data.nextTopic) setCurrentTopic(data.nextTopic);
     setTurnCount(prev => prev + 1);
     setCurrentQuestionText(finalSpokenQuestion);
+    lastSpokenQuestionRef.current = finalSpokenQuestion;
 
     const now = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
     setDialogueHistory(prev => [
@@ -687,15 +728,16 @@ export default function InterviewRoom() {
     const turnId = `turn-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
     activeTurnIdRef.current = turnId;
 
-    // Safety watchdog: 25s for LLM reasoning to prevent UI soft-lock
+    // Safety watchdog: 25s for LLM reasoning to prevent UI soft-lock and re-sync turn cursor from server
     if (thinkingWatchdogRef.current) clearTimeout(thinkingWatchdogRef.current);
     thinkingWatchdogRef.current = setTimeout(() => {
       if (turnPendingRef.current && activeTurnIdRef.current === turnId) {
-        console.warn("[InterviewRoom] Watchdog timeout: AI response took >25s, auto-recovering mic...");
+        console.warn("[InterviewRoom] Watchdog timeout: AI response took >25s, syncing authoritative state & re-enabling mic...");
         activeTurnIdRef.current = null;
         turnPendingRef.current = false;
         setAgentState('listening');
         startListening();
+        void queryClient.invalidateQueries({ queryKey: ['/api/interviews', id, 'questions'] });
         toast({
           title: "Speech Processing Resumed",
           description: "Response delay detected. Microphone re-enabled for candidate.",
@@ -949,10 +991,28 @@ export default function InterviewRoom() {
               if (typeof payload.totalQuestions === 'number' && payload.totalQuestions > 0) {
                 setServerTotalQuestions(payload.totalQuestions);
               }
+              if (typeof payload.elapsedSeconds === 'number' && payload.elapsedSeconds > 0) {
+                setTimeElapsed(prev => {
+                  const synced = Math.max(prev, payload.elapsedSeconds);
+                  timeElapsedRef.current = synced;
+                  return synced;
+                });
+              }
               if (typeof payload.answeredCount === 'number' && payload.answeredCount > 0) {
                 setTurnCount(prev => Math.max(prev, payload.answeredCount));
               }
+              if (payload.isCompleted) {
+                setTimeout(() => {
+                  if (handleCompleteRef.current) handleCompleteRef.current();
+                }, 400);
+                break;
+              }
               if (payload.initialQuestion) {
+                const questionChangedSinceSpoken =
+                  initialTriggerRef.current &&
+                  lastSpokenQuestionRef.current !== payload.initialQuestion &&
+                  !isAISpeakingRef.current;
+
                 setCurrentQuestionText(payload.initialQuestion);
                 setDialogueHistory(prev => {
                   const now = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
@@ -988,6 +1048,21 @@ export default function InterviewRoom() {
                   }
                   return prev;
                 });
+
+                if (questionChangedSinceSpoken) {
+                  lastSpokenQuestionRef.current = payload.initialQuestion;
+                  setAgentState('speaking');
+                  pauseListeningRef.current();
+                  speakTextRef.current(payload.initialQuestion).then(() => {
+                    clearTranscriptRef.current();
+                    resumeListeningRef.current();
+                    setAgentState('listening');
+                  }).catch(() => {
+                    clearTranscriptRef.current();
+                    resumeListeningRef.current();
+                    setAgentState('listening');
+                  });
+                }
               }
               break;
             }
@@ -1149,6 +1224,7 @@ export default function InterviewRoom() {
     if (interview?.status === 'in_progress' && preflightCompleted && !initialTriggerRef.current) {
       initialTriggerRef.current = true;
       const questionToSpeak = currentQuestionText || firstQ;
+      lastSpokenQuestionRef.current = questionToSpeak;
       if (questionToSpeak !== currentQuestionText) {
         setCurrentQuestionText(questionToSpeak);
       }
@@ -1194,15 +1270,7 @@ export default function InterviewRoom() {
         try { stopSpeaking(); } catch (_) { }
         try { pauseListening(); } catch (_) { }
         setIntegrityScore(prev => Math.max(0, prev - 10));
-        if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
-          wsRef.current.send(JSON.stringify({
-            type: "PROCTOR_INCIDENT",
-            eventType: "FULLSCREEN_EXITED",
-            timestampSeconds: timeElapsedRef.current || 0,
-            severity: "medium",
-            metadata: { reason: "fullscreen_exit" }
-          }));
-        }
+        reportProctorIncident("FULLSCREEN_EXITED", "medium", { reason: "fullscreen_exit" });
         showProctorAlert("⚠️ Fullscreen violation! Exiting fullscreen is strictly monitored.", "medium");
       } else {
         setIsFullscreen(true);
@@ -1221,15 +1289,7 @@ export default function InterviewRoom() {
       if (document.hidden) {
         setTabSwitchCount(prev => prev + 1);
         setIntegrityScore(prev => Math.max(0, prev - 15));
-        if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
-          wsRef.current.send(JSON.stringify({
-            type: "PROCTOR_INCIDENT",
-            eventType: "TAB_SWITCH",
-            timestampSeconds: timeElapsedRef.current || 0,
-            severity: "high",
-            metadata: { reason: "window_hidden" }
-          }));
-        }
+        reportProctorIncident("TAB_SWITCH", "high", { reason: "window_hidden" });
         showProctorAlert("⚠️ Tab switch detected! Navigating away is strictly prohibited.", "high");
       }
     };
@@ -1239,15 +1299,7 @@ export default function InterviewRoom() {
       if (isTerminatingRef.current || document.hidden) return; // Handled by visibilitychange
       setWindowBlurCount(prev => prev + 1);
       setIntegrityScore(prev => Math.max(0, prev - 10));
-      if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
-        wsRef.current.send(JSON.stringify({
-          type: "PROCTOR_INCIDENT",
-          eventType: "WINDOW_BLUR",
-          timestampSeconds: timeElapsedRef.current || 0,
-          severity: "medium",
-          metadata: { reason: "background_app_focused" }
-        }));
-      }
+      reportProctorIncident("WINDOW_BLUR", "medium", { reason: "background_app_focused" });
       showProctorAlert("⚠️ Focus lost: Background application active. Please stay in interview window.", "medium");
     };
 
@@ -1269,15 +1321,7 @@ export default function InterviewRoom() {
           reportedExtensionsRef.current.add(sel);
           setAiExtensionDetected(sel);
           setIntegrityScore(prev => Math.max(0, prev - 20));
-          if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
-            wsRef.current.send(JSON.stringify({
-              type: "PROCTOR_INCIDENT",
-              eventType: "AI_EXTENSION_DETECTED",
-              timestampSeconds: timeElapsedRef.current || 0,
-              severity: "high",
-              metadata: { selector: sel }
-            }));
-          }
+          reportProctorIncident("AI_EXTENSION_DETECTED", "high", { selector: sel });
           showProctorAlert("⚠️ Prohibited AI Copilot extension detected in browser!", "high");
           break;
         }
@@ -1288,15 +1332,7 @@ export default function InterviewRoom() {
     const handlePaste = (e: ClipboardEvent) => {
       e.preventDefault();
       setIntegrityScore(prev => Math.max(0, prev - 5));
-      if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
-        wsRef.current.send(JSON.stringify({
-          type: "PROCTOR_INCIDENT",
-          eventType: "CLIPBOARD_PASTE_ATTEMPT",
-          timestampSeconds: timeElapsedRef.current || 0,
-          severity: "low",
-          metadata: { action: "paste" }
-        }));
-      }
+      reportProctorIncident("CLIPBOARD_PASTE_ATTEMPT", "low", { action: "paste" });
       showProctorAlert("⚠️ Pasting text is blocked. Spoken verbal answers are required.", "low");
     };
 
@@ -1356,15 +1392,7 @@ export default function InterviewRoom() {
 
             // Brightness < 5 indicates camera is covered, blocked, or pitch black
             if (avgBrightness < 5) {
-              if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
-                wsRef.current.send(JSON.stringify({
-                  type: "PROCTOR_INCIDENT",
-                  eventType: "CAMERA_OCCLUDED",
-                  timestampSeconds: timeElapsedRef.current || 0,
-                  durationSeconds: 4,
-                  severity: "medium",
-                }));
-              }
+              reportProctorIncident("CAMERA_OCCLUDED", "medium", undefined, 4);
               showProctorAlert("⚠️ Camera blocked or too dark. Please ensure your face is well-lit.", "medium");
             }
           }
@@ -1375,9 +1403,17 @@ export default function InterviewRoom() {
     return () => clearInterval(proctorInterval);
   }, [cameraEnabled, interview?.status, showProctorAlert]);
 
-  // Session Duration Timer (20 min cap)
+  // Session Duration Timer (20 min cap, hydrated from authoritative server startedAt)
   useEffect(() => {
     if (interview?.status !== 'in_progress') return;
+    if ((interview as any)?.startedAt) {
+      const serverElapsed = Math.max(0, Math.floor((Date.now() - new Date((interview as any).startedAt).getTime()) / 1000));
+      setTimeElapsed(prev => {
+        const synced = Math.max(prev, serverElapsed);
+        timeElapsedRef.current = synced;
+        return synced;
+      });
+    }
 
     timerRef.current = setInterval(() => {
       setTimeElapsed(prev => {
@@ -1457,8 +1493,16 @@ export default function InterviewRoom() {
   }, [initCamera]);
 
   const toggleCamera = useCallback(() => {
-    setCameraEnabled(prev => !prev);
-  }, []);
+    setCameraEnabled(prev => {
+      const next = !prev;
+      if (!next && interview?.status === 'in_progress' && !isTerminatingRef.current) {
+        setIntegrityScore(s => Math.max(0, s - 15));
+        reportProctorIncident("CAMERA_DISABLED", "high", { reason: "user_disabled_camera" });
+        showProctorAlert("⚠️ Camera disabled! Turning off your webcam during an interview is flagged.", "high");
+      }
+      return next;
+    });
+  }, [interview?.status, reportProctorIncident, showProctorAlert]);
 
   const toggleMic = useCallback(() => {
     const nextState = !micEnabled;
@@ -2004,12 +2048,12 @@ export default function InterviewRoom() {
             {/* Top Status inside Webcam (Gaze Tracking & Audio Equalizer) */}
             <div className="relative z-10 p-4 flex items-center justify-between pointer-events-none">
               <div className="flex items-center gap-2 px-2.5 py-1 rounded-full bg-slate-950/80 backdrop-blur-md border border-cyan-500/30 text-[10px] font-mono font-bold text-cyan-400">
-                <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
-                <span>GAZE TRACKING: ACTIVE</span>
+                <span className={cn("w-2 h-2 rounded-full", cameraEnabled ? "bg-emerald-400 animate-pulse" : "bg-red-500")} />
+                <span>{cameraEnabled ? "WEBCAM PROCTORING: ACTIVE" : "CAMERA OFF · FLAGGED"}</span>
                 <span className="text-slate-500">|</span>
-                <span className="text-emerald-300">FACE: CENTERED ✓</span>
-                <span className="text-slate-500">|</span>
-                <span>STREAM: HD 30FPS</span>
+                <span className={screenShared ? "text-emerald-300" : "text-amber-300"}>
+                  {screenShared ? "SCREEN MONITORED ✓" : "SCREEN SHARE PAUSED"}
+                </span>
               </div>
 
               {/* Mic Volume Level Waveform Icon */}

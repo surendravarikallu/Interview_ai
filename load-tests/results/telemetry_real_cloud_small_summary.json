@@ -1,0 +1,26 @@
+{
+  "samples": 60,
+  "avgNodeCpuPct": 1.6,
+  "maxNodeCpuPct": 8.9,
+  "avgHostCpuPct": 99,
+  "maxHostCpuPct": 100,
+  "maxHostUsedRamMb": 15766,
+  "maxNodeRssMb": 174,
+  "maxQueuePending": 0,
+  "maxQueueActive": 2,
+  "maxPgActiveConns": 1,
+  "maxPgTotalConns": 10,
+  "maxNodePoolWaiting": 0,
+  "finalQueueStats": {
+    "pending": 0,
+    "active": 0,
+    "concurrentLimit": 8,
+    "maxQueueSize": 2000,
+    "processedTotal": 44,
+    "retriedTotal": 0,
+    "fallbackTotal": 0,
+    "loadShedTotal": 0,
+    "maxObservedDepth": 1
+  },
+  "finalAiTelemetry": {}
+}

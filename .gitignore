@@ -5,9 +5,12 @@ node_modules/
 
 # Testing
 coverage/
+.coverage
+.pytest_cache/
 
 # Production
 dist/
+dist_staging/
 build/
 
 # Environment variables

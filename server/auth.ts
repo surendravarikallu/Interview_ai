@@ -11,6 +11,11 @@ import {
   publishCacheEvent,
   subscribeCacheEvent,
 } from "./redis";
+import { createHash, scrypt, timingSafeEqual } from "crypto";
+import { promisify } from "util";
+import * as argon2 from "argon2";
+import { Worker } from "worker_threads";
+import path from "path";
 
 // JWT secret - should be in environment variable
 // JWT secret - must be in environment variable
@@ -46,23 +51,33 @@ export const loginSchema = z.object({
   password: z.string().min(1),
 });
 
-// Generate JWT token (include role)
-export function generateToken(userId: string, email: string, role?: string): string {
+export function passwordFingerprint(passwordHash?: string | null): string {
+  if (!passwordHash) return "none";
+  return createHash("sha256").update(passwordHash).digest("hex").slice(0, 12);
+}
+
+// Generate JWT token (include role + password version fingerprint)
+export function generateToken(userId: string, email: string, role?: string, passwordHash?: string | null): string {
   return jwt.sign(
-    { userId, email, role },
+    { userId, email, role, pwv: passwordFingerprint(passwordHash) },
     JWT_SECRET,
     { expiresIn: JWT_EXPIRES_IN }
   );
 }
 
 // Verify JWT token
-export function verifyToken(token: string): { userId: string; email: string; role?: string } | null {
+export function verifyToken(token: string): { userId: string; email: string; role?: string; pwv?: string; iat?: number } | null {
   try {
-    const decoded = jwt.verify(token, JWT_SECRET) as { userId: string; email: string; role?: string };
+    const decoded = jwt.verify(token, JWT_SECRET) as { userId: string; email: string; role?: string; pwv?: string; iat?: number };
     return decoded;
   } catch (error) {
     return null;
   }
+}
+
+export async function revokeUserTokens(userId: string): Promise<void> {
+  invalidateUserAuthCache(userId);
+  await cacheSetJson(`auth:pw-revoked:${userId}`, { revokedAtSec: Math.floor(Date.now() / 1000) }, 7 * 24 * 3600);
 }
 
 // Hash password
@@ -70,17 +85,110 @@ export async function hashPassword(password: string): Promise<string> {
   return bcrypt.hash(password, 10);
 }
 
-import * as argon2 from "argon2";
-import { scrypt, timingSafeEqual } from "crypto";
-import { promisify } from "util";
-
 const scryptAsync = promisify(scrypt);
 
-// Compare password (supports Argon2, Bcrypt, and Scrypt for kitaghire shared credentials)
+// Offload pure-JS bcryptjs comparisons from the Node.js event loop so concurrent logins never stall HTTP/DB I/O
+const AUTH_BCRYPT_WORKERS = Math.min(4, Math.max(1, parseInt(process.env.AUTH_BCRYPT_WORKERS || "2", 10)));
+const BCRYPT_WORKER_SCRIPT = `
+const { parentPort, workerData } = require("worker_threads");
+const path = require("path");
+const { createRequire } = require("module");
+const req = createRequire(path.resolve(workerData.cwd, "package.json"));
+const bcrypt = req("bcryptjs");
+
+parentPort.on("message", (msg) => {
+  if (!msg || typeof msg.id !== "number") return;
+  try {
+    const ok = bcrypt.compareSync(String(msg.password || ""), String(msg.hash || ""));
+    parentPort.postMessage({ id: msg.id, ok: Boolean(ok) });
+  } catch (err) {
+    parentPort.postMessage({ id: msg.id, ok: false });
+  }
+});
+`;
+
+interface BcryptPendingJob {
+  resolve: (ok: boolean) => void;
+  timer: ReturnType<typeof setTimeout>;
+}
+
+class BcryptWorkerPool {
+  private workers: Worker[] = [];
+  private nextWorker = 0;
+  private jobSeq = 0;
+  private pending = new Map<number, BcryptPendingJob>();
+
+  private getWorker(): Worker | null {
+    if (this.workers.length < AUTH_BCRYPT_WORKERS) {
+      try {
+        const w = new Worker(BCRYPT_WORKER_SCRIPT, {
+          eval: true,
+          workerData: { cwd: process.cwd() },
+        });
+        w.unref();
+        w.on("message", (msg: { id?: number; ok?: boolean }) => {
+          if (typeof msg?.id !== "number") return;
+          const job = this.pending.get(msg.id);
+          if (job) {
+            this.pending.delete(msg.id);
+            clearTimeout(job.timer);
+            job.resolve(Boolean(msg.ok));
+          }
+        });
+        w.on("error", () => {
+          this.workers = this.workers.filter((item) => item !== w);
+        });
+        w.on("exit", () => {
+          this.workers = this.workers.filter((item) => item !== w);
+        });
+        this.workers.push(w);
+        return w;
+      } catch {
+        return null;
+      }
+    }
+    if (this.workers.length === 0) return null;
+    const picked = this.workers[this.nextWorker % this.workers.length];
+    this.nextWorker = (this.nextWorker + 1) % this.workers.length;
+    return picked;
+  }
+
+  public async compare(password: string, hash: string): Promise<boolean> {
+    const worker = this.getWorker();
+    if (!worker) {
+      return bcrypt.compare(password, hash);
+    }
+    const id = ++this.jobSeq;
+    return new Promise<boolean>((resolve) => {
+      const timer = setTimeout(() => {
+        this.pending.delete(id);
+        resolve(false);
+      }, 10_000);
+      this.pending.set(id, { resolve, timer });
+      try {
+        worker.postMessage({ id, password, hash });
+      } catch {
+        this.pending.delete(id);
+        clearTimeout(timer);
+        bcrypt.compare(password, hash).then(resolve).catch(() => resolve(false));
+      }
+    });
+  }
+}
+
+const bcryptWorkerPool = new BcryptWorkerPool();
+// Pre-warm worker threads at boot so initial logins avoid cold worker spawn latency
+setTimeout(() => {
+  for (let i = 0; i < AUTH_BCRYPT_WORKERS; i++) {
+    void bcryptWorkerPool.compare("warmup", "$2a$04$invalidinvalidinvalidinvali").catch(() => {});
+  }
+}, 200).unref();
+
+// Compare password (supports Argon2, Bcrypt off-thread, and Scrypt for kitaghire shared credentials)
 export async function comparePassword(password: string, hash: string): Promise<boolean> {
   if (!password || !hash) return false;
 
-  // 1. Argon2id compare (Kitaghire unified standard)
+  // 1. Argon2id compare (Kitaghire unified standard — uses native libuv threadpool)
   if (hash.startsWith("$argon2")) {
     try {
       return await argon2.verify(hash, password);
@@ -89,10 +197,10 @@ export async function comparePassword(password: string, hash: string): Promise<b
     }
   }
 
-  // 2. Standard bcrypt compare
+  // 2. Standard bcrypt compare (executed in dedicated worker_threads pool off main event loop)
   if (hash.startsWith("$2a$") || hash.startsWith("$2b$") || hash.startsWith("$2y$")) {
     try {
-      return await bcrypt.compare(password, hash);
+      return await bcryptWorkerPool.compare(password, hash);
     } catch {
       return false;
     }
@@ -124,23 +232,28 @@ const USER_AUTH_REDIS_TTL_SEC = 90;
 const USER_AUTH_CACHE_MAX = 2000;
 const USER_EVICT_CHANNEL = "cache:user:evict";
 const userAuthCache = new Map<string, { user: User; expiresAt: number }>();
+const pwRevokedCache = new Map<string, { revokedAtSec: number | null; expiresAt: number }>();
 const inflightUserFetches = new Map<string, Promise<User | undefined>>();
 
 subscribeCacheEvent(USER_EVICT_CHANNEL, (payload: { userId?: string }) => {
   if (!payload?.userId) {
     userAuthCache.clear();
+    pwRevokedCache.clear();
   } else {
     userAuthCache.delete(payload.userId);
+    pwRevokedCache.delete(payload.userId);
   }
 });
 
 export function invalidateUserAuthCache(userId?: string): void {
   if (!userId) {
     userAuthCache.clear();
+    pwRevokedCache.clear();
     void publishCacheEvent(USER_EVICT_CHANNEL, {});
     return;
   }
   userAuthCache.delete(userId);
+  pwRevokedCache.delete(userId);
   void cacheDel(`auth:user:${userId}`);
   void publishCacheEvent(USER_EVICT_CHANNEL, { userId });
 }
@@ -227,6 +340,28 @@ export const isAuthenticated: RequestHandler = async (req, res, next) => {
       return res.status(401).json({ message: "Unauthorized - User not found" });
     }
 
+    // Revoke JWTs issued prior to password change/reset
+    if (decoded.pwv && decoded.pwv !== passwordFingerprint((user as any).passwordHash)) {
+      return res.status(401).json({ message: "Unauthorized - Session invalidated after password update" });
+    }
+    let revokedAtSec: number | null = null;
+    const nowMs = Date.now();
+    const cachedRevoked = pwRevokedCache.get(decoded.userId);
+    if (cachedRevoked && cachedRevoked.expiresAt > nowMs) {
+      revokedAtSec = cachedRevoked.revokedAtSec;
+    } else {
+      const revokedInfo = await cacheGetJson<{ revokedAtSec?: number }>(`auth:pw-revoked:${decoded.userId}`);
+      revokedAtSec = typeof revokedInfo?.revokedAtSec === "number" ? revokedInfo.revokedAtSec : null;
+      if (pwRevokedCache.size >= USER_AUTH_CACHE_MAX) {
+        const oldestKey = pwRevokedCache.keys().next().value;
+        if (oldestKey) pwRevokedCache.delete(oldestKey);
+      }
+      pwRevokedCache.set(decoded.userId, { revokedAtSec, expiresAt: nowMs + USER_AUTH_L1_TTL_MS });
+    }
+    if (revokedAtSec && (!decoded.iat || decoded.iat < revokedAtSec)) {
+      return res.status(401).json({ message: "Unauthorized - Session invalidated after password update" });
+    }
+
     // Attach user to request
     req.userId = decoded.userId;
     req.user = user;
@@ -267,8 +402,8 @@ export async function registerHandler(req: any, res: any) {
       passwordHash: hashedPassword,
     } as any);
 
-    // Generate token (include role)
-    const token = generateToken(user.id, user.email!, user.role || 'student');
+    // Generate token (include role + password fingerprint)
+    const token = generateToken(user.id, user.email!, user.role || 'student', hashedPassword);
 
     // Set cookie
     res.cookie("token", token, {
@@ -351,15 +486,15 @@ export async function loginHandler(req: any, res: any) {
     }
 
     if (!user) {
-      // Mitigate user enumeration timing attack by performing dummy hash comparison
-      await bcrypt.compare(body.password, "$2a$10$e8w6I3o5qU9f5hZ2sV8Q9e8w6I3o5qU9f5hZ2sV8Q9e8w6I3o5qU9");
+      // Mitigate user enumeration timing attack off the event loop
+      await bcryptWorkerPool.compare(body.password, "$2a$10$e8w6I3o5qU9f5hZ2sV8Q9e8w6I3o5qU9f5hZ2sV8Q9e8w6I3o5qU9");
       return res.status(401).json({ message: "Invalid email or password" });
     }
 
     // Check password
     const userWithPassword = user as any;
     if (!userWithPassword.passwordHash) {
-      await bcrypt.compare(body.password, "$2a$10$e8w6I3o5qU9f5hZ2sV8Q9e8w6I3o5qU9f5hZ2sV8Q9e8w6I3o5qU9");
+      await bcryptWorkerPool.compare(body.password, "$2a$10$e8w6I3o5qU9f5hZ2sV8Q9e8w6I3o5qU9f5hZ2sV8Q9e8w6I3o5qU9");
       return res.status(401).json({ message: "Invalid email or password" });
     }
 
@@ -368,8 +503,8 @@ export async function loginHandler(req: any, res: any) {
       return res.status(401).json({ message: "Invalid email or password" });
     }
 
-    // Generate token (include role)
-    const token = generateToken(user.id, user.email!, user.role || 'student');
+    // Generate token (include role + password fingerprint)
+    const token = generateToken(user.id, user.email!, user.role || 'student', userWithPassword.passwordHash);
 
     // Set cookie
     res.cookie("token", token, {

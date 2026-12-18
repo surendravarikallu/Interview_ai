@@ -79,13 +79,9 @@ export function isQuestionEcho(answer: string, question?: string): boolean {
   const echoRatio = matchingTokensInAnswer.length / aTokens.length;
   const nonQuestionTokens = aTokens.filter(t => !qTokenSet.has(t));
 
-  // If >= 70% of candidate's tokens are directly from the question text
-  // AND they added fewer than 5 non-question technical tokens
-  if (echoRatio >= 0.65 && nonQuestionTokens.length < 5) {
-    return true;
-  }
-  
-  if (echoRatio >= 0.85) {
+  // Flag echo only if answer is short/uninformative OR >=90% identical tokens with <3 original tokens
+  if ((aTokens.length < 8 && echoRatio >= 0.72 && nonQuestionTokens.length < 3) ||
+      (echoRatio >= 0.90 && nonQuestionTokens.length < 3)) {
     return true;
   }
 
@@ -122,7 +118,7 @@ export function isEvasionOnly(answer: string): boolean {
   }
 
   const tokens = extractKeywords(answer);
-  if (tokens.length < 10) {
+  if (tokens.length < 4) {
     for (const phrase of EVASION_PHRASES) {
       if (lower.includes(phrase)) {
         return true;
@@ -223,23 +219,17 @@ export async function evaluateAnswer(answer: string, question?: string): Promise
     console.error("Error calling Python AI evaluateAnswer/Communication:", e);
   }
 
-  // Only apply heuristic scoring if AI service failed
+  // Only mark low/unverified score if AI service failed — avoid generous length heuristics
   if (!aiSucceeded) {
     if (!trimmed) {
       score = 0;
       feedback = "No answer detected. Please respond to the question.";
     } else if (wordCount < 5) {
-      score = 15;
+      score = 10;
       feedback = "Answer is too short. Please provide more detail with concrete points and examples.";
-    } else if (wordCount < 15) {
-      score = 30;
-      feedback = "Answer is brief. Try to elaborate with specific reasons and examples.";
-    } else if (wordCount > 50) {
-      score = 70;
-      feedback = "Detailed response. Good work!";
-    } else if (wordCount > 20) {
-      score = 60;
-      feedback = "Good answer. Could add more detail.";
+    } else {
+      score = 25;
+      feedback = "AI evaluation was temporarily unavailable; preliminary credit recorded pending review.";
     }
 
     // Add strict relevance check in fallback only
@@ -249,7 +239,7 @@ export async function evaluateAnswer(answer: string, question?: string): Promise
       const aSet = new Set(trimmed.toLowerCase().replace(/[^a-z0-9\s]/g, " ").split(/\s+/).filter(Boolean));
       const relevance = qTokens.reduce((acc, t) => acc + (aSet.has(t) ? 1 : 0), 0);
       if (relevance === 0) {
-        score = 15;
+        score = 0;
         feedback = "Response does not address the technical subject matter of the question.";
       }
     }
