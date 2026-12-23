@@ -8,7 +8,7 @@
     "build": "tsx script/build.ts",
     "start": "cross-env NODE_ENV=production node dist/index.cjs",
     "check": "tsc",
-    "test": "tsx --test server/security.test.ts shared/utils/inputSanitizer.test.ts shared/utils/transcriptExporter.test.ts shared/utils/speechText.test.ts",
+    "test": "tsx --test server/security.test.ts server/upload-validation.test.ts shared/utils/inputSanitizer.test.ts shared/utils/transcriptExporter.test.ts shared/utils/speechText.test.ts",
     "db:push": "drizzle-kit push",
     "seed": "tsx server/seed.ts"
   },

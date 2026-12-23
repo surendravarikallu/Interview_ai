@@ -16,6 +16,7 @@ import { buildScheduledEmail, buildResultsEmail, buildAccountCreatedEmail } from
 import { isAuthenticated, isAdmin, isStudent, hasRole, registerHandler, loginHandler, logoutHandler, comparePassword, hashPassword, invalidateUserAuthCache, revokeUserTokens } from "./auth";
 import { eq, and, isNull, isNotNull, desc, sql, or, ne, gt, lt } from "drizzle-orm";
 import multer from "multer";
+import { resolveResumeFileName, UploadRejectedError } from "./upload-validation";
 import { z } from "zod";
 import { db, pool } from "./db";
 import { getActiveWsSessionCount } from "./websocket";
@@ -130,17 +131,13 @@ const upload = multer({
   storage: multer.memoryStorage(),
   limits: { fileSize: 5 * 1024 * 1024 },
   fileFilter: (_req, file, cb) => {
-    const allowedMimeToExt: Record<string, string[]> = {
-      "application/pdf": [".pdf"],
-      "application/vnd.openxmlformats-officedocument.wordprocessingml.document": [".docx"],
-      "application/msword": [".doc"]
-    };
-    const ext = path.extname(file.originalname).toLowerCase();
-    const validExts = allowedMimeToExt[file.mimetype];
-    if (validExts && validExts.includes(ext)) {
+    const fileName = resolveResumeFileName(file.originalname, file.mimetype);
+    if (fileName) {
+      file.originalname = fileName;
       cb(null, true);
     } else {
-      cb(new Error("INVALID_FILE_TYPE: Only valid PDF and Word documents (.pdf, .docx, .doc) matching their MIME types are allowed."));
+      console.warn(`[Resume Upload] Rejected file type: ext="${path.extname(file.originalname)}" mime="${file.mimetype}"`);
+      cb(new UploadRejectedError("Unsupported file type. Please upload your resume as a PDF or Word document (.pdf, .docx, .doc)."));
     }
   }
 });
@@ -160,7 +157,7 @@ const csvUpload = multer({
     if ((validExts && validExts.includes(ext)) || (!file.mimetype && (ext === ".csv" || ext === ".txt"))) {
       cb(null, true);
     } else {
-      cb(new Error("INVALID_FILE_TYPE: Only CSV or plain text student lists (.csv, .txt) are allowed."));
+      cb(new UploadRejectedError("Only CSV or plain text student lists (.csv, .txt) are allowed."));
     }
   }
 });
@@ -179,7 +176,7 @@ const imageUpload = multer({
     if (validExts && validExts.includes(ext)) {
       cb(null, true);
     } else {
-      cb(new Error("INVALID_FILE_TYPE: Only JPEG, PNG, or WebP images are allowed."));
+      cb(new UploadRejectedError("Only JPEG, PNG, or WebP images are allowed."));
     }
   }
 });

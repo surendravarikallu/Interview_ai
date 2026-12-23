@@ -15,6 +15,7 @@ import { startBackgroundCampusJobScanner, stopBackgroundCampusJobScanner } from 
 import { db, pool } from "./db";
 import { closeRedisConnections } from "./redis";
 import { isTrustedOriginUrl } from "./security";
+import { httpStatusForError } from "./upload-validation";
 import { scheduledCampaigns } from "@shared/schema";
 import { and, eq } from "drizzle-orm";
 
@@ -105,7 +106,7 @@ app.use((req, res, next) => {
   const wss = setupInterviewWebSocket(httpServer);
 
   app.use((err: any, _req: Request, res: Response, _next: NextFunction) => {
-    const status = err.status || err.statusCode || 500;
+    const status = httpStatusForError(err);
     console.error(`[ErrorHandler] ${status}: ${err.message}`, err.stack || err);
     if (res.headersSent) return _next(err);
     // Internal failures can carry SQL, paths or upstream payloads; only client errors describe themselves

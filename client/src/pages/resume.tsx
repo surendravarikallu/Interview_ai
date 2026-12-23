@@ -124,23 +124,12 @@ export default function ResumePage() {
     },
   });
 
-  const handleFileChange = useCallback((e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (file) {
-      if (file.size > 5 * 1024 * 1024) {
-        toast({ title: "Payload Overflow", description: "Limit file size to 5MB for analysis.", variant: "destructive" });
-        return;
-      }
-      uploadResumeMutation.mutate(file);
-    }
-  }, [uploadResumeMutation, toast]);
-
-  const handleDrop = useCallback((e: React.DragEvent) => {
-    e.preventDefault();
-    const file = e.dataTransfer.files?.[0];
+  const submitResumeFile = useCallback((file: File | undefined) => {
     if (!file) return;
-    const isPdfOrDocx = file.type === 'application/pdf' || file.name.toLowerCase().endsWith('.pdf') || file.name.toLowerCase().endsWith('.docx');
-    if (!isPdfOrDocx) {
+    const isResumeDocument = /\.(pdf|docx)$/i.test(file.name)
+      || file.type === 'application/pdf'
+      || file.type === 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+    if (!isResumeDocument) {
       toast({ title: "Unsupported File", description: "Please upload a PDF or DOCX resume.", variant: "destructive" });
       return;
     }
@@ -150,6 +139,18 @@ export default function ResumePage() {
     }
     uploadResumeMutation.mutate(file);
   }, [uploadResumeMutation, toast]);
+
+  const handleFileChange = useCallback((e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    // Clear the input so choosing the same file again after a failure still fires onChange
+    e.target.value = '';
+    submitResumeFile(file);
+  }, [submitResumeFile]);
+
+  const handleDrop = useCallback((e: React.DragEvent) => {
+    e.preventDefault();
+    submitResumeFile(e.dataTransfer.files?.[0]);
+  }, [submitResumeFile]);
 
   const hasResume = !!resume && !!resume.id;
   const parsedData = hasResume ? (resume.parsedData as any) : null;
