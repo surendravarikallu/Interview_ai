@@ -45,14 +45,14 @@ export function FloatingAIPanel({
                                     initial={{ opacity: 0, scale: 0.8 }}
                                     animate={{ opacity: 1, scale: 1 }}
                                     exit={{ opacity: 0, scale: 0.8 }}
-                                    className="flex items-center gap-2 text-indigo-400"
+                                    className="flex items-center gap-2 text-blue-400"
                                 >
                                     <Volume2 className="w-4 h-4" />
                                     <span className="text-sm">AI Speaking</span>
                                     <motion.div
                                         animate={{ scale: [1, 1.2, 1] }}
                                         transition={{ repeat: Infinity, duration: 1.5 }}
-                                        className="w-2 h-2 rounded-full bg-indigo-400"
+                                        className="w-2 h-2 rounded-full bg-blue-400"
                                     />
                                 </motion.div>
                             ) : isListening ? (

@@ -26,13 +26,13 @@ export function CodingInstructionsModal({
 }: CodingInstructionsModalProps) {
   return (
     <Dialog open={open} onOpenChange={(isOpen) => !isOpen && onCancel()}>
-      <DialogContent className="max-w-2xl bg-slate-950 border-2 border-indigo-500/40 text-slate-100 rounded-3xl p-6 sm:p-8 shadow-2xl backdrop-blur-2xl">
+      <DialogContent className="max-w-2xl bg-slate-950 border-2 border-blue-500/40 text-slate-100 rounded-3xl p-6 sm:p-8 shadow-2xl backdrop-blur-2xl">
         <DialogHeader className="space-y-3">
           <div className="flex items-center justify-between">
-            <div className="w-12 h-12 rounded-2xl bg-indigo-500/15 border border-indigo-500/30 flex items-center justify-center text-indigo-400 shadow-inner">
+            <div className="w-12 h-12 rounded-2xl bg-blue-500/15 border border-blue-500/30 flex items-center justify-center text-blue-400 shadow-inner">
               <Code2 className="w-6 h-6" />
             </div>
-            <Badge variant="outline" className="border-indigo-500/40 bg-indigo-500/10 text-cyan-400 font-mono text-xs px-3 py-1 font-bold uppercase tracking-wider">
+            <Badge variant="outline" className="border-blue-500/40 bg-blue-500/10 text-cyan-400 font-mono text-xs px-3 py-1 font-bold uppercase tracking-wider">
               Technical Assessment Stage
             </Badge>
           </div>
@@ -46,8 +46,8 @@ export function CodingInstructionsModal({
 
         <div className="space-y-4 my-2">
           {/* Time Limit Notice */}
-          <div className="flex items-center gap-3 p-3.5 rounded-2xl bg-indigo-950/40 border border-indigo-500/30 text-indigo-200">
-            <Clock className="w-5 h-5 text-indigo-400 shrink-0" />
+          <div className="flex items-center gap-3 p-3.5 rounded-2xl bg-blue-950/40 border border-blue-500/30 text-blue-200">
+            <Clock className="w-5 h-5 text-blue-400 shrink-0" />
             <div className="text-xs">
               <span className="font-bold text-white">Allocated Time: {timeLimitMinutes} Minutes.</span> Your solution must be submitted before the countdown expires.
             </div>

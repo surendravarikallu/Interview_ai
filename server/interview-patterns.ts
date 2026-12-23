@@ -622,7 +622,19 @@ export const INTERVIEW_PATTERNS: Record<string, CompanyInterviewPattern> = {
 
 /** Get interview pattern for a company */
 export function getInterviewPattern(company: string): CompanyInterviewPattern | undefined {
-  return INTERVIEW_PATTERNS[company];
+  if (!company) return undefined;
+  // Own keys only: company is user input, and "constructor" would otherwise resolve to Object.prototype
+  if (Object.prototype.hasOwnProperty.call(INTERVIEW_PATTERNS, company)) return INTERVIEW_PATTERNS[company];
+  const trimmed = company.trim();
+  const base = trimmed.replace(/\s*\([^)]*\)\s*/g, " ").trim();
+  const keys = Object.keys(INTERVIEW_PATTERNS);
+  const lower = trimmed.toLowerCase();
+  const baseLower = base.toLowerCase();
+  const matchKey =
+    keys.find((k) => k.toLowerCase() === lower) ||
+    keys.find((k) => k.toLowerCase() === baseLower) ||
+    keys.find((k) => baseLower.startsWith(k.toLowerCase() + " ") || baseLower.startsWith(k.toLowerCase() + "-"));
+  return matchKey ? INTERVIEW_PATTERNS[matchKey] : undefined;
 }
 
 /** Get all available companies with patterns */

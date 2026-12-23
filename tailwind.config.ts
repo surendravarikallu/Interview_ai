@@ -5,6 +5,29 @@ export default {
   content: ["./client/index.html", "./client/src/**/*.{js,jsx,ts,tsx}"],
   theme: {
     extend: {
+      // components/ui uses Tailwind v4's shorthand variants (data-horizontal:, data-checked:, ...). v3 drops
+      // unknown variants silently, so map the layout and state ones to the attributes Radix and cmdk emit.
+      data: {
+        horizontal: 'orientation="horizontal"',
+        vertical: 'orientation="vertical"',
+        open: 'state="open"',
+        closed: 'state="closed"',
+        active: 'state="active"',
+        checked: 'state="checked"',
+        unchecked: 'state="unchecked"',
+        selected: 'selected="true"',
+        disabled: 'disabled',
+      },
+      textColor: {
+        primary: {
+          DEFAULT: "hsl(var(--primary-text) / <alpha-value>)",
+          foreground: "hsl(var(--primary-foreground) / <alpha-value>)",
+        },
+        destructive: {
+          DEFAULT: "hsl(var(--destructive-text) / <alpha-value>)",
+          foreground: "hsl(var(--destructive-foreground) / <alpha-value>)",
+        },
+      },
       borderRadius: {
         lg: ".5625rem", /* 9px */
         md: ".375rem", /* 6px */

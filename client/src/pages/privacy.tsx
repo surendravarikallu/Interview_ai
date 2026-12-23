@@ -5,12 +5,12 @@ export default function PrivacyPage() {
   return (
     <div className="min-h-screen bg-[#070B12] text-slate-100 px-6 py-16">
       <div className="max-w-3xl mx-auto space-y-10">
-        <div className="flex items-center justify-between border-b border-slate-800 pb-6">
-          <div className="flex items-center gap-3">
-            <div className="w-9 h-9 rounded-lg bg-blue-600 flex items-center justify-center">
+        <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-800 pb-6">
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="w-9 h-9 rounded-lg bg-blue-600 flex items-center justify-center shrink-0">
               <Shield className="w-5 h-5 text-white" />
             </div>
-            <div>
+            <div className="min-w-0">
               <h1 className="font-heading text-2xl font-bold tracking-tight text-white">
                 Skillnox AI Privacy & Proctoring Policy
               </h1>
@@ -22,7 +22,7 @@ export default function PrivacyPage() {
 
           <Link
             href="/"
-            className="inline-flex items-center gap-2 text-xs font-medium text-slate-300 hover:text-white border border-slate-800 rounded-md px-3 py-2 bg-slate-900/60 transition-colors"
+            className="inline-flex items-center gap-2 text-xs font-medium text-slate-300 hover:text-white border border-slate-800 rounded-md px-3 py-2 bg-slate-900/60 transition-colors whitespace-nowrap shrink-0"
           >
             <ArrowLeft className="w-3.5 h-3.5" />
             Back to Portal

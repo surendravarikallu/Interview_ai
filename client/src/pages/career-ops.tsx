@@ -54,14 +54,32 @@ import { cn } from "@/lib/utils";
 function decisionStyles(decision: string) {
   switch (decision) {
     case "Apply":
-      return "bg-emerald-500/15 text-emerald-400 border-emerald-500/40";
+      return "bg-emerald-500/15 text-emerald-700 dark:text-emerald-400 border-emerald-500/40";
     case "Consider":
-      return "bg-amber-500/15 text-amber-400 border-amber-500/40";
+      return "bg-amber-500/15 text-amber-700 dark:text-amber-400 border-amber-500/40";
     case "Research first":
-      return "bg-orange-500/15 text-orange-400 border-orange-500/40";
+      return "bg-orange-500/15 text-orange-700 dark:text-orange-400 border-orange-500/40";
     default:
-      return "bg-rose-500/15 text-rose-400 border-rose-500/40";
+      return "bg-rose-500/15 text-rose-700 dark:text-rose-400 border-rose-500/40";
   }
+}
+
+function formatReadableJdText(raw: string): string {
+  if (!raw) return "";
+  return raw
+    .split(/\r?\n/)
+    .map((line) => {
+      // Collapse raw Amazon JSON location blobs into readable city/state/country labels
+      if (/^Locations:\s*\{/i.test(line)) {
+        const matches = Array.from(line.matchAll(/"normalizedLocation"\s*:\s*"([^"]+)"/g)).map((m) => m[1]);
+        if (matches.length > 0) {
+          return `Locations: ${Array.from(new Set(matches)).join(" · ")}`;
+        }
+      }
+      return line.replace(/^#{1,3}\s+/, "");
+    })
+    .join("\n")
+    .trim();
 }
 
 function decisionIcon(decision: string) {
@@ -664,9 +682,12 @@ export default function CareerOpsPage() {
       sessionStorage.setItem(
         "skillnox_prefill_interview",
         JSON.stringify({
+          careerApplicationId: app.id,
           company: app.company,
           role: app.jobTitle,
-          jdSnippet: app.jdText?.slice(0, 1200) || "",
+          jdSnippet: app.jdText?.slice(0, 2400) || "",
+          matchedKeywords: Array.isArray(app.matchedKeywords) ? app.matchedKeywords.slice(0, 20) : [],
+          missingKeywords: Array.isArray(app.missingKeywords) ? app.missingKeywords.slice(0, 15) : [],
           archetype: app.archetype || "",
         })
       );
@@ -674,7 +695,7 @@ export default function CareerOpsPage() {
       // Ignore storage failures in restricted contexts
     }
     setLocation(
-      `/interview/start?type=company&company=${encodeURIComponent(app.company)}&role=${encodeURIComponent(app.jobTitle)}`
+      `/interview/start?type=company&company=${encodeURIComponent(app.company)}&role=${encodeURIComponent(app.jobTitle)}&appId=${encodeURIComponent(app.id)}`
     );
   };
 
@@ -730,7 +751,7 @@ export default function CareerOpsPage() {
                   icon: Zap,
                 },
                 { id: "studio", label: "CV Studio", icon: Target },
-                { id: "boards", label: `ATS Boards (${engineInfo?.employerBoardCount ? engineInfo.employerBoardCount.toLocaleString() : "50k+"})`, icon: Building2 },
+                { id: "boards", label: `ATS Boards (${engineInfo?.employerBoardCount ? engineInfo.employerBoardCount.toLocaleString() : "67"})`, icon: Building2 },
                 { id: "upskill", label: "Upskill Map", icon: GraduationCap },
               ] as const
             ).map((sec) => {
@@ -755,9 +776,9 @@ export default function CareerOpsPage() {
           </div>
 
           <Link href="/resume">
-            <Button variant="outline" className="rounded-xl gap-2 text-xs font-bold">
-              <FileText className="w-4 h-4 text-primary" />
-              {hasBaseResume ? `Base Resume: ${resume?.fileName}` : "Upload Base Resume"}
+            <Button variant="outline" className="rounded-xl gap-2 text-xs font-bold max-w-[260px]">
+              <FileText className="w-4 h-4 text-primary shrink-0" />
+              <span className="truncate">{hasBaseResume ? `Base Resume: ${resume?.fileName}` : "Upload Base Resume"}</span>
             </Button>
           </Link>
         </div>
@@ -766,7 +787,7 @@ export default function CareerOpsPage() {
       {!loadingResume && !hasBaseResume && (
         <Card className="rounded-3xl border-amber-500/30 bg-amber-500/5 p-6 flex flex-col sm:flex-row items-center justify-between gap-4">
           <div className="flex items-center gap-3">
-            <AlertTriangle className="w-6 h-6 text-amber-400 shrink-0" />
+            <AlertTriangle className="w-6 h-6 text-amber-700 dark:text-amber-400 shrink-0" />
             <div>
               <p className="font-bold text-sm">Base Resume Required</p>
               <p className="text-xs text-muted-foreground">
@@ -807,7 +828,7 @@ export default function CareerOpsPage() {
                   <Zap className="w-5 h-5 text-primary" />
                   Pre-Scanned Campus &amp; Engineering Jobs
                 </h2>
-                <Badge variant="outline" className="text-[11px] font-bold border-sky-500/40 text-sky-500 bg-sky-500/10">
+                <Badge variant="outline" className="text-[11px] font-bold border-sky-500/40 text-sky-700 dark:text-sky-400 bg-sky-500/10">
                   India Only
                 </Badge>
                 <Badge variant="secondary" className="text-[11px] font-bold tabular-nums">
@@ -817,7 +838,7 @@ export default function CareerOpsPage() {
                     : " Live Roles"}
                 </Badge>
                 {scannedJobsData?.hasResume && (
-                  <Badge variant="outline" className="text-[11px] font-bold border-emerald-500/40 text-emerald-500 bg-emerald-500/10">
+                  <Badge variant="outline" className="text-[11px] font-bold border-emerald-500/40 text-emerald-700 dark:text-emerald-400 bg-emerald-500/10">
                     Instant Pre-Match ({scannedJobsData.studentSkillsCount} Skills)
                   </Badge>
                 )}
@@ -895,7 +916,7 @@ export default function CareerOpsPage() {
             <div className="flex flex-col lg:flex-row gap-2.5">
               <div className="relative flex-1">
                 <Search className="w-4 h-4 text-muted-foreground absolute left-3.5 top-1/2 -translate-y-1/2" />
-                <Input
+                <Input aria-label="Search role, company, location, or skill"
                   value={scannedQuery}
                   onChange={(e) => setScannedQuery(e.target.value)}
                   placeholder="Search role, company, location, or skill (e.g. Python, React, PostgreSQL, Razorpay)..."
@@ -911,7 +932,7 @@ export default function CareerOpsPage() {
                     setScannedPage(1);
                   }}
                 >
-                  <SelectTrigger className="w-[205px] rounded-xl text-xs font-bold">
+                  <SelectTrigger aria-label="Experience Band" className="w-[205px] rounded-xl text-xs font-bold">
                     <SelectValue placeholder="Experience Band" />
                   </SelectTrigger>
                   <SelectContent>
@@ -940,7 +961,7 @@ export default function CareerOpsPage() {
                     setScannedPage(1);
                   }}
                 >
-                  <SelectTrigger className="w-[185px] rounded-xl text-xs font-bold">
+                  <SelectTrigger aria-label="Filter by domain" className="w-[185px] rounded-xl text-xs font-bold">
                     <SelectValue placeholder="All Domains" />
                   </SelectTrigger>
                   <SelectContent>
@@ -960,7 +981,7 @@ export default function CareerOpsPage() {
                     setScannedPage(1);
                   }}
                 >
-                  <SelectTrigger className="w-[165px] rounded-xl text-xs font-bold">
+                  <SelectTrigger aria-label="Sort by" className="w-[165px] rounded-xl text-xs font-bold">
                     <SelectValue placeholder="Sort by" />
                   </SelectTrigger>
                   <SelectContent>
@@ -1095,7 +1116,7 @@ export default function CareerOpsPage() {
                   </Button>
                 )}
                 <Button variant="secondary" size="sm" onClick={() => setActiveSection("boards")} className="rounded-xl text-xs font-bold">
-                  Browse 50k+ Employer Boards
+                  Browse Curated Employer Boards
                 </Button>
               </div>
             </div>
@@ -1108,16 +1129,16 @@ export default function CareerOpsPage() {
                   matchingScannedJobId === job.id && (matchScannedJobMutation.isPending || isPipelineActive);
                 const fitColor =
                   pm.preMatchScore >= 72
-                    ? "bg-emerald-500/15 text-emerald-500 border-emerald-500/40"
+                    ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-400 border-emerald-500/40"
                     : pm.preMatchScore >= 54
                       ? "bg-primary/15 text-primary border-primary/35"
-                      : "bg-amber-500/15 text-amber-500 border-amber-500/35";
+                      : "bg-amber-500/15 text-amber-700 dark:text-amber-400 border-amber-500/35";
                 const yoeColor =
                   pm.yoeEligibility === "eligible"
-                    ? "text-emerald-600 dark:text-emerald-400"
+                    ? "text-emerald-700 dark:text-emerald-400"
                     : pm.yoeEligibility === "stretch"
-                      ? "text-amber-500"
-                      : "text-rose-500";
+                      ? "text-amber-700 dark:text-amber-400"
+                      : "text-rose-700 dark:text-rose-400";
 
                 return (
                   <div
@@ -1156,12 +1177,12 @@ export default function CareerOpsPage() {
                           {pm.yearsLabel}
                         </span>
                         {typeof job.clarityScore === "number" && (
-                          <span className="text-muted-foreground/80">Clarity {job.clarityScore}/6</span>
+                          <span className="text-muted-foreground">Clarity {job.clarityScore}/6</span>
                         )}
                         {pm.matchedMustHaves.slice(0, 3).map((sk) => (
                           <span
                             key={`lm-${sk}`}
-                            className="px-1.5 py-0 rounded text-[10px] font-semibold bg-emerald-500/10 text-emerald-600 dark:text-emerald-300"
+                            className="px-1.5 py-0 rounded text-[10px] font-semibold bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
                           >
                             ✓ {sk}
                           </span>
@@ -1293,16 +1314,16 @@ export default function CareerOpsPage() {
                   matchingScannedJobId === job.id && (matchScannedJobMutation.isPending || isPipelineActive);
                 const fitColor =
                   pm.preMatchScore >= 72
-                    ? "bg-emerald-500/15 text-emerald-500 border-emerald-500/40"
+                    ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-400 border-emerald-500/40"
                     : pm.preMatchScore >= 54
                       ? "bg-primary/15 text-primary border-primary/35"
-                      : "bg-amber-500/15 text-amber-500 border-amber-500/35";
+                      : "bg-amber-500/15 text-amber-700 dark:text-amber-400 border-amber-500/35";
                 const yoeColor =
                   pm.yoeEligibility === "eligible"
-                    ? "border-emerald-500/30 text-emerald-600 dark:text-emerald-400 bg-emerald-500/5"
+                    ? "border-emerald-500/30 text-emerald-700 dark:text-emerald-400 bg-emerald-500/5"
                     : pm.yoeEligibility === "stretch"
-                      ? "border-amber-500/30 text-amber-500 bg-amber-500/5"
-                      : "border-rose-500/30 text-rose-500 bg-rose-500/5";
+                      ? "border-amber-500/30 text-amber-700 dark:text-amber-400 bg-amber-500/5"
+                      : "border-rose-500/30 text-rose-700 dark:text-rose-400 bg-rose-500/5";
 
                 return (
                   <div
@@ -1368,7 +1389,7 @@ export default function CareerOpsPage() {
                           {pm.matchedMustHaves.slice(0, 5).map((sk) => (
                             <span
                               key={`m-${sk}`}
-                              className="px-2 py-0.5 rounded-md text-[10px] font-semibold bg-emerald-500/10 text-emerald-600 dark:text-emerald-300 border border-emerald-500/25"
+                              className="px-2 py-0.5 rounded-md text-[10px] font-semibold bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border border-emerald-500/25"
                             >
                               ✓ {sk}
                             </span>
@@ -1573,7 +1594,7 @@ export default function CareerOpsPage() {
                   Prioritized Skill Gaps to Close ({upskillData.gaps.length})
                 </h3>
                 {upskillData.gaps.length === 0 ? (
-                  <div className="p-6 rounded-2xl bg-emerald-500/10 border border-emerald-500/30 text-xs text-emerald-600 dark:text-emerald-400">
+                  <div className="p-6 rounded-2xl bg-emerald-500/10 border border-emerald-500/30 text-xs text-emerald-700 dark:text-emerald-400">
                     No recurring skill gaps missing from your base resume across your evaluated applications.
                   </div>
                 ) : (
@@ -1587,9 +1608,9 @@ export default function CareerOpsPage() {
                             className={cn(
                               "text-[10px] font-black uppercase",
                               gap.tier === "Critical"
-                                ? "border-rose-500/40 bg-rose-500/10 text-rose-500"
+                                ? "border-rose-500/40 bg-rose-500/10 text-rose-700 dark:text-rose-400"
                                 : gap.tier === "High"
-                                  ? "border-amber-500/40 bg-amber-500/10 text-amber-500"
+                                  ? "border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-400"
                                   : "border-primary/30 text-primary"
                             )}
                           >
@@ -1607,7 +1628,7 @@ export default function CareerOpsPage() {
               </div>
 
               <div className="lg:col-span-4 space-y-3">
-                <h3 className="text-xs font-bold uppercase tracking-widest text-emerald-600 dark:text-emerald-400">
+                <h3 className="text-xs font-bold uppercase tracking-widest text-emerald-700 dark:text-emerald-400">
                   Verified Strengths Across Roles
                 </h3>
                 <div className="p-4 rounded-2xl bg-muted/25 border border-border/50 flex flex-wrap gap-1.5">
@@ -1636,19 +1657,19 @@ export default function CareerOpsPage() {
                 Direct Employer ATS Directory
               </h2>
               <p className="text-xs text-muted-foreground mt-1">
-                Search {boardsData?.totalBoards?.toLocaleString() || engineInfo?.employerBoardCount?.toLocaleString() || "50,132"} verified company careers boards across 25 ATS platforms to bypass stale aggregators.
+                Search {boardsData?.totalBoards?.toLocaleString() || engineInfo?.employerBoardCount?.toLocaleString() || "67"} verified company careers boards across curated India enterprise &amp; startup ATS platforms to bypass stale aggregators.
               </p>
             </div>
 
             <div className="flex gap-2">
-              <Input
+              <Input aria-label="Search company"
                 value={boardQuery}
                 onChange={(e) => setBoardQuery(e.target.value)}
                 placeholder="Search company (e.g. Stripe, Databricks, Razorpay)..."
                 className="rounded-xl bg-muted/30"
               />
               <Select value={boardAts} onValueChange={setBoardAts}>
-                <SelectTrigger className="w-[140px] rounded-xl text-xs font-bold">
+                <SelectTrigger aria-label="Filter by applicant tracking system" className="w-[140px] rounded-xl text-xs font-bold">
                   <SelectValue placeholder="All ATS" />
                 </SelectTrigger>
                 <SelectContent>
@@ -1744,7 +1765,7 @@ export default function CareerOpsPage() {
               <div className="py-16 text-center text-xs text-muted-foreground">
                 {selectedBoard
                   ? "No live roles loaded from this board feed (try opening the board URL directly or choosing a Greenhouse/Lever/Ashby board)."
-                  : "Browse 50k+ employer boards on the left to inspect real openings directly from company ATS feeds."}
+                  : "Browse the curated employer boards on the left to inspect real openings directly from company ATS feeds."}
               </div>
             ) : (
               <div className="space-y-2.5 max-h-[540px] overflow-y-auto pr-1">
@@ -1859,11 +1880,11 @@ export default function CareerOpsPage() {
             </CardHeader>
             <CardContent className="p-6 pt-2 space-y-4">
               <div className="space-y-1.5">
-                <Label className="text-[11px] font-bold uppercase tracking-wider text-muted-foreground">
+                <Label htmlFor="career-ops-job-posting-url-optional" className="text-[11px] font-bold uppercase tracking-wider text-muted-foreground">
                   Job Posting URL (Optional)
                 </Label>
                 <div className="flex gap-2">
-                  <Input
+                  <Input id="career-ops-job-posting-url-optional"
                     value={sourceUrl}
                     onChange={(e) => {
                       setSourceUrl(e.target.value);
@@ -1888,9 +1909,9 @@ export default function CareerOpsPage() {
                     className={cn(
                       "mt-2 p-2.5 rounded-xl border text-[11px] flex flex-col gap-1.5",
                       postingCheckPreview.live === "expired" || postingCheckPreview.live === "closed"
-                        ? "bg-rose-500/10 border-rose-500/30 text-rose-500"
+                        ? "bg-rose-500/10 border-rose-500/30 text-rose-700 dark:text-rose-400"
                         : postingCheckPreview.employerUrl
-                          ? "bg-emerald-500/10 border-emerald-500/30 text-emerald-600 dark:text-emerald-400"
+                          ? "bg-emerald-500/10 border-emerald-500/30 text-emerald-700 dark:text-emerald-400"
                           : "bg-muted/40 border-border text-muted-foreground"
                     )}
                   >
@@ -1924,8 +1945,8 @@ export default function CareerOpsPage() {
 
               <div className="grid grid-cols-2 gap-3">
                 <div className="space-y-1.5">
-                  <Label className="text-[11px] font-bold uppercase tracking-wider text-muted-foreground">Company</Label>
-                  <Input
+                  <Label htmlFor="career-ops-company" className="text-[11px] font-bold uppercase tracking-wider text-muted-foreground">Company</Label>
+                  <Input id="career-ops-company"
                     value={company}
                     onChange={(e) => setCompany(e.target.value)}
                     placeholder="e.g. Razorpay"
@@ -1933,8 +1954,8 @@ export default function CareerOpsPage() {
                   />
                 </div>
                 <div className="space-y-1.5">
-                  <Label className="text-[11px] font-bold uppercase tracking-wider text-muted-foreground">Role Title</Label>
-                  <Input
+                  <Label htmlFor="career-ops-role-title" className="text-[11px] font-bold uppercase tracking-wider text-muted-foreground">Role Title</Label>
+                  <Input id="career-ops-role-title"
                     value={title}
                     onChange={(e) => setTitle(e.target.value)}
                     placeholder="e.g. SDE-1 Backend"
@@ -1944,10 +1965,10 @@ export default function CareerOpsPage() {
               </div>
 
               <div className="space-y-1.5">
-                <Label className="text-[11px] font-bold uppercase tracking-wider text-muted-foreground">
+                <Label htmlFor="career-ops-job-description-or-application-link" className="text-[11px] font-bold uppercase tracking-wider text-muted-foreground">
                   Job Description or Application Link *
                 </Label>
-                <Textarea
+                <Textarea id="career-ops-job-description-or-application-link"
                   value={description}
                   onChange={(e) => setDescription(e.target.value)}
                   placeholder="Paste the full Job Description OR paste a job application URL (https://...)..."
@@ -2058,7 +2079,13 @@ export default function CareerOpsPage() {
                     >
                       <div className="flex items-start justify-between gap-2">
                         <div className="min-w-0">
-                          <p className="font-bold text-sm truncate">{app.jobTitle}</p>
+                          <button
+                            type="button"
+                            aria-pressed={isSelected}
+                            className="block max-w-full font-bold text-sm truncate text-left"
+                          >
+                            {app.jobTitle}
+                          </button>
                           <p className="text-[11px] text-muted-foreground truncate">{app.company}</p>
                         </div>
                         <Badge variant="outline" className={cn("text-[10px] font-black uppercase shrink-0", decisionStyles(app.decision))}>
@@ -2072,7 +2099,7 @@ export default function CareerOpsPage() {
                             Base: <strong className="text-foreground">{Math.round(app.baselineMatchScore || 0)}%</strong>
                           </span>
                           {hasTailored && (
-                            <span className="text-emerald-600 dark:text-emerald-400 font-bold">
+                            <span className="text-emerald-700 dark:text-emerald-400 font-bold">
                               → Tailored: {Math.round(app.tailoredMatchScore!)}%
                             </span>
                           )}
@@ -2134,8 +2161,14 @@ export default function CareerOpsPage() {
                         Legitimacy: {activeApp.legitimacyTier || "High Confidence"}
                       </Badge>
                       {activeReportMeta?.postingGuard?.flagged && (
-                        <Badge variant="outline" className="text-[10px] border-amber-500/40 bg-amber-500/10 text-amber-400">
+                        <Badge variant="outline" className="text-[10px] border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-400">
                           Posting Guard: Filtered ({activeReportMeta.postingGuard.signalCount || 1})
+                        </Badge>
+                      )}
+                      {activeReportMeta?.eligibilityCheck?.status === "mismatch" && (
+                        <Badge variant="outline" className="text-[10px] border-amber-500/50 bg-amber-500/15 text-amber-800 dark:text-amber-300 gap-1">
+                          <AlertTriangle className="w-3 h-3" />
+                          Grad Year Mismatch (JD: {activeReportMeta.eligibilityCheck.jdYears?.join("/")} · CV: {activeReportMeta.eligibilityCheck.cvYear})
                         </Badge>
                       )}
                       {activeApp.sourceUrl && (
@@ -2179,7 +2212,7 @@ export default function CareerOpsPage() {
                       value={activeApp.status}
                       onValueChange={(val) => statusMutation.mutate({ id: activeApp.id, status: val })}
                     >
-                      <SelectTrigger className="w-[130px] h-9 rounded-xl text-xs font-bold">
+                      <SelectTrigger aria-label="Application status" className="w-[130px] h-9 rounded-xl text-xs font-bold">
                         <SelectValue />
                       </SelectTrigger>
                       <SelectContent>
@@ -2200,6 +2233,7 @@ export default function CareerOpsPage() {
                       }}
                       className="rounded-xl text-muted-foreground hover:text-rose-400"
                       title="Delete Evaluation"
+                      aria-label={`Delete evaluation for ${activeApp.jobTitle} at ${activeApp.company}`}
                     >
                       <Trash2 className="w-4 h-4" />
                     </Button>
@@ -2243,16 +2277,16 @@ export default function CareerOpsPage() {
                         : "bg-primary/5 border-primary/20"
                     )}
                   >
-                    <p className="text-[10px] font-bold uppercase tracking-widest text-emerald-600 dark:text-emerald-400">
+                    <p className="text-[10px] font-bold uppercase tracking-widest text-emerald-700 dark:text-emerald-400">
                       New Tailored CV Score
                     </p>
                     {activeApp.tailoredMatchScore !== null ? (
                       <>
                         <div className="flex items-baseline gap-2">
-                          <p className="text-3xl font-bold text-emerald-600 dark:text-emerald-400">
+                          <p className="text-3xl font-bold text-emerald-700 dark:text-emerald-400">
                             {Math.round(activeApp.tailoredMatchScore)}%
                           </p>
-                          <span className="text-xs font-bold text-emerald-600 dark:text-emerald-400">
+                          <span className="text-xs font-bold text-emerald-700 dark:text-emerald-400">
                             (+{Math.max(0, Math.round(activeApp.tailoredMatchScore - (activeApp.baselineMatchScore || 0)))}%)
                           </span>
                         </div>
@@ -2324,7 +2358,7 @@ export default function CareerOpsPage() {
                         </div>
                         <div className="flex items-center gap-2 shrink-0">
                           <Select value={String(maxPages)} onValueChange={(v) => setMaxPages(v === "2" ? 2 : 1)}>
-                            <SelectTrigger className="w-[108px] h-9 rounded-xl text-xs font-bold">
+                            <SelectTrigger aria-label="CV page limit" className="w-[108px] h-9 rounded-xl text-xs font-bold">
                               <SelectValue />
                             </SelectTrigger>
                             <SelectContent>
@@ -2391,7 +2425,7 @@ export default function CareerOpsPage() {
                               variant="outline"
                               size="sm"
                               onClick={() => copyNewScoreReport(activeApp)}
-                              className="rounded-xl gap-1.5 text-xs font-bold border-emerald-500/30 text-emerald-600 dark:text-emerald-400 hover:bg-emerald-500/10"
+                              className="rounded-xl gap-1.5 text-xs font-bold border-emerald-500/30 text-emerald-700 dark:text-emerald-400 hover:bg-emerald-500/10"
                             >
                               <Copy className="w-3.5 h-3.5" />
                               Copy New Score Summary
@@ -2436,8 +2470,8 @@ export default function CareerOpsPage() {
                                 className={cn(
                                   "text-[10px] font-bold gap-1",
                                   activeFactGate.passed
-                                    ? "border-emerald-500/30 text-emerald-600 dark:text-emerald-400"
-                                    : "border-amber-500/30 text-amber-600 dark:text-amber-400"
+                                    ? "border-emerald-500/30 text-emerald-700 dark:text-emerald-400"
+                                    : "border-amber-500/30 text-amber-700 dark:text-amber-400"
                                 )}
                               >
                                 <ShieldCheck className="w-3 h-3" />
@@ -2450,8 +2484,8 @@ export default function CareerOpsPage() {
                                 className={cn(
                                   "text-[10px] font-bold gap-1",
                                   activeAtsAudit.pass
-                                    ? "border-emerald-500/30 text-emerald-600 dark:text-emerald-400"
-                                    : "border-amber-500/30 text-amber-600 dark:text-amber-400"
+                                    ? "border-emerald-500/30 text-emerald-700 dark:text-emerald-400"
+                                    : "border-amber-500/30 text-amber-700 dark:text-amber-400"
                                 )}
                               >
                                 <CheckCircle className="w-3 h-3" />
@@ -2461,7 +2495,7 @@ export default function CareerOpsPage() {
                             {(activeFactGate?.titleCheck || activeReportMeta?.titleCheck) && (
                               <Badge
                                 variant="outline"
-                                className="text-[10px] font-bold gap-1 border-emerald-500/30 text-emerald-600 dark:text-emerald-400"
+                                className="text-[10px] font-bold gap-1 border-emerald-500/30 text-emerald-700 dark:text-emerald-400"
                               >
                                 <ShieldCheck className="w-3 h-3" />
                                 {(activeFactGate?.titleCheck?.autoRestoredCount ?? activeReportMeta?.titleCheck?.autoRestoredCount ?? 0) > 0
@@ -2477,7 +2511,7 @@ export default function CareerOpsPage() {
                     {/* Keywords & Skill Gaps */}
                     <div className="grid md:grid-cols-2 gap-4">
                       <div className="p-4 rounded-2xl bg-muted/25 border border-border/50 space-y-2.5">
-                        <h4 className="text-[11px] font-bold uppercase tracking-widest text-emerald-600 dark:text-emerald-400">
+                        <h4 className="text-[11px] font-bold uppercase tracking-widest text-emerald-700 dark:text-emerald-400">
                           Matched JD Keywords ({activeApp.matchedKeywords?.length || 0})
                         </h4>
                         <div className="flex flex-wrap gap-1.5">
@@ -2494,7 +2528,7 @@ export default function CareerOpsPage() {
                       </div>
 
                       <div className="p-4 rounded-2xl bg-muted/25 border border-border/50 space-y-2.5">
-                        <h4 className="text-[11px] font-bold uppercase tracking-widest text-amber-600 dark:text-amber-400">
+                        <h4 className="text-[11px] font-bold uppercase tracking-widest text-amber-700 dark:text-amber-400">
                           Remaining Gaps ({activeApp.missingKeywords?.length || 0})
                         </h4>
                         <div className="flex flex-wrap gap-1.5">
@@ -2505,7 +2539,7 @@ export default function CareerOpsPage() {
                               </Badge>
                             ))
                           ) : (
-                            <span className="text-xs text-emerald-600 dark:text-emerald-400">All tracked JD technical requirements covered!</span>
+                            <span className="text-xs text-emerald-700 dark:text-emerald-400">All tracked JD technical requirements covered!</span>
                           )}
                         </div>
                       </div>
@@ -2538,7 +2572,7 @@ export default function CareerOpsPage() {
                           </h4>
                           <div className="flex items-center gap-1.5">
                             {activeReportMeta.roleClarity.softVerbs?.heavy && (
-                              <Badge variant="outline" className="text-[10px] border-amber-500/35 text-amber-500">
+                              <Badge variant="outline" className="text-[10px] border-amber-500/35 text-amber-700 dark:text-amber-400">
                                 Soft-Verb Heavy ({activeReportMeta.roleClarity.softVerbs.count} hedged duties)
                               </Badge>
                             )}
@@ -2579,10 +2613,10 @@ export default function CareerOpsPage() {
                                 className={cn(
                                   "text-[10px] font-bold uppercase shrink-0",
                                   pt.status === "present"
-                                    ? "text-emerald-500"
-                                    : pt.status === "partial"
-                                      ? "text-amber-500"
-                                      : "text-rose-400",
+                                  ? "text-emerald-700 dark:text-emerald-400"
+                                  : pt.status === "partial"
+                                    ? "text-amber-700 dark:text-amber-400"
+                                    : "text-rose-700 dark:text-rose-400",
                                 )}
                               >
                                 {pt.status}
@@ -2673,13 +2707,13 @@ export default function CareerOpsPage() {
               <>
                 <div className="grid sm:grid-cols-2 gap-3">
                   <div className="p-3.5 rounded-2xl bg-muted/30 border border-border/50 space-y-2">
-                    <p className="text-[11px] font-bold uppercase tracking-wider text-emerald-500">
+                    <p className="text-[11px] font-bold uppercase tracking-wider text-emerald-700 dark:text-emerald-400">
                       Matched Skills ({previewJobData.preMatch.matchedMustHaves.length})
                     </p>
                     <div className="flex flex-wrap gap-1">
                       {previewJobData.preMatch.matchedMustHaves.length > 0 ? (
                         previewJobData.preMatch.matchedMustHaves.map((s) => (
-                          <Badge key={s} variant="secondary" className="text-[10px] bg-emerald-500/10 text-emerald-500 border-0">
+                          <Badge key={s} variant="secondary" className="text-[10px] bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 border-0">
                             ✓ {s}
                           </Badge>
                         ))
@@ -2689,7 +2723,7 @@ export default function CareerOpsPage() {
                     </div>
                   </div>
                   <div className="p-3.5 rounded-2xl bg-muted/30 border border-border/50 space-y-2">
-                    <p className="text-[11px] font-bold uppercase tracking-wider text-amber-500">
+                    <p className="text-[11px] font-bold uppercase tracking-wider text-amber-700 dark:text-amber-400">
                       Missing Must-Haves ({previewJobData.preMatch.missingMustHaves.length})
                     </p>
                     <div className="flex flex-wrap gap-1">
@@ -2700,7 +2734,7 @@ export default function CareerOpsPage() {
                           </Badge>
                         ))
                       ) : (
-                        <span className="text-xs text-emerald-500">Full must-have coverage!</span>
+                        <span className="text-xs text-emerald-700 dark:text-emerald-400">Full must-have coverage!</span>
                       )}
                     </div>
                   </div>
@@ -2735,7 +2769,11 @@ export default function CareerOpsPage() {
                           <span
                             className={cn(
                               "font-bold uppercase text-[10px]",
-                              pt.status === "present" ? "text-emerald-500" : pt.status === "partial" ? "text-amber-500" : "text-rose-400",
+                              pt.status === "present"
+                                ? "text-emerald-700 dark:text-emerald-400"
+                                : pt.status === "partial"
+                                  ? "text-amber-700 dark:text-amber-400"
+                                  : "text-rose-700 dark:text-rose-400",
                             )}
                           >
                             {pt.status}
@@ -2751,7 +2789,7 @@ export default function CareerOpsPage() {
                     Sanitized Job Description
                   </p>
                   <pre className="whitespace-pre-wrap font-sans text-xs text-foreground/90 leading-relaxed max-h-[300px] overflow-y-auto">
-                    {previewJobData.cleanJdText || "No description text available."}
+                    {formatReadableJdText(previewJobData.cleanJdText) || "No description text available."}
                   </pre>
                 </div>
               </>

@@ -36,7 +36,7 @@ import type { Interview, InterviewQuestion } from "@shared/schema";
 import { cn } from "@/lib/utils";
 
 function ScoreRing({ score, label, color, sublabel }: { score: number | null; label: string; color: string; sublabel?: string }) {
-  const displayScore = score !== null ? Math.round(score) : 0;
+  const displayScore = score != null ? Math.round(score) : 0;
   const circumference = 2 * Math.PI * 42;
   const strokeDashoffset = circumference - (displayScore / 100) * circumference;
 
@@ -68,11 +68,15 @@ function ScoreRing({ score, label, color, sublabel }: { score: number | null; la
           />
         </svg>
         <div className="absolute inset-0 flex flex-col items-center justify-center">
-          <span className="font-heading text-xl font-black text-foreground">{displayScore}%</span>
+          {score != null ? (
+            <span className="font-heading text-xl font-black text-white">{displayScore}%</span>
+          ) : (
+            <span className="text-[11px] font-semibold leading-tight text-center text-slate-400">Not<br />measured</span>
+          )}
         </div>
       </div>
-      <span className="text-xs font-mono font-bold uppercase tracking-wider text-muted-foreground mt-2">{label}</span>
-      {sublabel && <span className="text-[10px] text-muted-foreground/60">{sublabel}</span>}
+      <span className="text-xs font-mono font-bold uppercase tracking-wider text-slate-400 mt-2">{label}</span>
+      {sublabel && <span className="text-[10px] text-slate-400">{sublabel}</span>}
     </div>
   );
 }
@@ -95,6 +99,7 @@ export default function InterviewResults() {
     },
   });
 
+  const [isDownloadingPdf, setIsDownloadingPdf] = useState(false);
   const repairTriggeredRef = useRef(false);
 
   const { data: interview, isLoading: loadingInterview } = useQuery<Interview>({
@@ -109,9 +114,12 @@ export default function InterviewResults() {
     },
   });
 
+  // Bumped after a failed attempt so the effect re-runs; the ref alone does not trigger a render
+  const [repairAttempt, setRepairAttempt] = useState(0);
   useEffect(() => {
     if (
       id &&
+      repairAttempt < 15 &&
       !repairTriggeredRef.current &&
       (interview?.status === 'in_progress' ||
         (interview?.status === 'completed' && (interview.overallScore === null || interview.overallScore === undefined)))
@@ -122,10 +130,11 @@ export default function InterviewResults() {
         .catch(() => {
           setTimeout(() => {
             repairTriggeredRef.current = false;
+            setRepairAttempt((attempt) => attempt + 1);
           }, 4000);
         });
     }
-  }, [id, interview?.status, interview?.overallScore]);
+  }, [id, interview?.status, interview?.overallScore, repairAttempt]);
 
   const { data: questions, isLoading: loadingQuestions } = useQuery<InterviewQuestion[]>({
     queryKey: ['/api/interviews', id, 'questions'],
@@ -159,6 +168,7 @@ export default function InterviewResults() {
     );
   }
 
+  const gradingDelayed = repairAttempt >= 5;
   // Graceful loading gate while background scoring engine compiles composite scores
   if (interview.status === 'in_progress' || interview.overallScore === null) {
     return (
@@ -167,15 +177,24 @@ export default function InterviewResults() {
           <Brain className="w-8 h-8 animate-pulse text-primary" />
         </div>
         <div className="space-y-2">
-          <h2 className="text-2xl font-black text-foreground">Synthesizing Socratic Performance</h2>
+          <h2 className="text-2xl font-black text-foreground">
+            {gradingDelayed ? "Your answers are saved" : "Synthesizing Socratic Performance"}
+          </h2>
           <p className="text-sm text-muted-foreground max-w-md mx-auto">
-            Our multi-dimensional scoring engine is compiling your technical depth, communication clarity, and acoustic cadence into your final placement report card...
+            {gradingDelayed
+              ? "AI grading is taking longer than usual. Your report will be finished automatically, so you can leave this page and check back later."
+              : "Our multi-dimensional scoring engine is compiling your technical depth, communication clarity, and acoustic cadence into your final placement report card..."}
           </p>
         </div>
         <div className="flex items-center justify-center gap-2 text-xs font-mono text-muted-foreground">
           <Loader2 className="w-4 h-4 animate-spin text-primary" />
-          <span>Finalizing evaluation scores...</span>
+          <span>{gradingDelayed ? "Waiting for AI grading..." : "Finalizing evaluation scores..."}</span>
         </div>
+        {gradingDelayed && (
+          <Link href="/">
+            <Button variant="outline" className="rounded-xl font-bold">Back to Dashboard</Button>
+          </Link>
+        )}
       </div>
     );
   }
@@ -203,7 +222,7 @@ export default function InterviewResults() {
     if ((interview.communicationScore || 0) < 75) {
       displayImprovements.push("Structure answers using the STAR method (Situation, Task, Action, Result) with clear bullet points.");
     }
-    if ((interview.voiceScore || 0) < 75) {
+    if (interview.voiceScore != null && interview.voiceScore < 75) {
       displayImprovements.push("Maintain steady vocal pacing and articulate key domain terms clearly with confidence.");
     }
     if (displayImprovements.length === 0) {
@@ -211,8 +230,6 @@ export default function InterviewResults() {
       displayImprovements.push("Provide concrete numerical metrics (e.g., performance impact, accuracy gains) when summarizing achievements.");
     }
   }
-
-  const [isDownloadingPdf, setIsDownloadingPdf] = useState(false);
 
   const handleDownloadPDF = async () => {
     setIsDownloadingPdf(true);
@@ -338,9 +355,9 @@ export default function InterviewResults() {
                 <Badge
                   className={cn(
                     "text-xs font-mono uppercase tracking-wider px-3 py-1",
-                    overall >= 80 ? "bg-emerald-600 text-white" :
+                    overall >= 80 ? "bg-emerald-700 text-white" :
                     overall >= 70 ? "bg-blue-600 text-white" :
-                    overall >= 50 ? "bg-amber-600 text-white" : "bg-destructive text-white"
+                    overall >= 50 ? "bg-amber-700 text-white" : "bg-destructive text-white"
                   )}
                 >
                   {overall >= 80 ? 'Drive Ready ★★★' : 
@@ -369,9 +386,9 @@ export default function InterviewResults() {
         <div className="grid md:grid-cols-2 gap-6">
           <Card className="rounded-[2rem] border border-border/80 bg-card/80 backdrop-blur-xl p-6 shadow-xl space-y-4">
             <CardHeader className="p-0">
-              <CardTitle className="font-heading text-base font-bold flex items-center gap-2 text-emerald-400">
+              <CardTitle className="font-heading text-base font-bold flex items-center gap-2 text-emerald-700 dark:text-emerald-400">
                 <TrendingUp className="w-4 h-4" />
-                Verified Candidate Strengths
+                Strengths
               </CardTitle>
             </CardHeader>
             <CardContent className="p-0 space-y-3">
@@ -393,10 +410,10 @@ export default function InterviewResults() {
                   <span>Steady vocal tone and confident speech pacing under technical questioning.</span>
                 </div>
               )}
-              {(interview.integrityScore ?? 100) >= 95 ? (
+              {(interview.integrityScore ?? 100) >= 100 ? (
                 <div className="flex items-start gap-2.5 text-xs">
                   <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
-                  <span>Zero tab-switching or proxy anomalies detected during session.</span>
+                  <span>No proctoring incidents were recorded during this session.</span>
                 </div>
               ) : (
                 <div className="flex items-start gap-2.5 text-xs">
@@ -409,9 +426,9 @@ export default function InterviewResults() {
 
           <Card className="rounded-[2rem] border border-border/80 bg-card/80 backdrop-blur-xl p-6 shadow-xl space-y-4">
             <CardHeader className="p-0">
-              <CardTitle className="font-heading text-base font-bold flex items-center gap-2 text-amber-400">
+              <CardTitle className="font-heading text-base font-bold flex items-center gap-2 text-amber-700 dark:text-amber-400">
                 <Lightbulb className="w-4 h-4" />
-                Faculty Actionable Recommendations
+                Recommendations
               </CardTitle>
             </CardHeader>
             <CardContent className="p-0 space-y-3">
@@ -458,7 +475,7 @@ export default function InterviewResults() {
                       <Badge 
                         className={cn(
                           "text-xs font-mono font-bold shrink-0",
-                          question.score >= 70 ? "bg-emerald-600 text-white" : "bg-amber-600 text-white"
+                          question.score >= 70 ? "bg-emerald-700 text-white" : "bg-amber-700 text-white"
                         )}
                       >
                         {Math.round(question.score)}%

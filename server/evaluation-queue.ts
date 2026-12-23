@@ -12,6 +12,10 @@ interface EvaluationTask {
   seq: number;
 }
 
+/** Feedback stored on an answer that could not be graded yet; its score stays null until a retry succeeds. */
+export const EVALUATION_DELAYED_FEEDBACK =
+  "AI evaluation is temporarily unavailable. This answer has not been graded yet and will be evaluated automatically.";
+
 // ─── Constants ────────────────────────────────────────
 const MAX_QUEUE_SIZE = 2000;
 const MAX_RETRIES = 3;
@@ -22,6 +26,8 @@ const RETRY_BACKOFF_MS = 5000;
 
 class EvaluationQueue {
   private heap: EvaluationTask[] = [];
+  // Question ids queued, running or waiting on a retry timer in this worker
+  private tracked = new Set<string>();
   private seqCounter = 0;
   private maxQueueSize = MAX_QUEUE_SIZE;
   private maxRetries = MAX_RETRIES;
@@ -94,6 +100,7 @@ class EvaluationQueue {
    * Add a new evaluation task to the queue in O(log N)
    */
   public async add(questionId: string, answer: string, questionText: string, interviewId?: string, priority = 1): Promise<boolean> {
+    if (this.tracked.has(questionId)) return true;
     if (this.heap.length >= this.maxQueueSize) {
       this.loadShedTotal++;
       console.warn(`[EvaluationQueue] Load shedding: Queue full (${this.maxQueueSize}). Rejecting evaluation for ${questionId}`);
@@ -103,6 +110,7 @@ class EvaluationQueue {
       return false;
     }
 
+    this.tracked.add(questionId);
     this.heapPush({
       questionId,
       answer,
@@ -136,7 +144,7 @@ class EvaluationQueue {
 
       if (evaluation) {
         await storage.updateInterviewQuestion(task.questionId, {
-          score: typeof evaluation.score === 'number' ? evaluation.score : 0,
+          score: evaluation.score,
           feedback: evaluation.feedback || "Good attempt.",
         });
 
@@ -145,6 +153,7 @@ class EvaluationQueue {
           recordCommunicationScore(task.interviewId, evaluation.communicationScore);
         }
 
+        this.tracked.delete(task.questionId);
         this.processedTotal++;
       } else {
         throw new Error("Empty evaluation result");
@@ -163,6 +172,7 @@ class EvaluationQueue {
         }, RETRY_BACKOFF_MS * task.retryCount);
       } else {
         console.error(`[EvaluationQueue] Max retries reached for ${task.questionId}. Applying fallback.`);
+        this.tracked.delete(task.questionId);
         await this.applyFallback(task.questionId, task.answer);
       }
     } finally {
@@ -186,16 +196,11 @@ class EvaluationQueue {
       return;
     }
 
-    const wordCount = trimmed.split(/\s+/).length;
-    const score = wordCount < 5 ? 0 : 25;
-    const feedback = wordCount < 5
-      ? "Answer is too brief to evaluate automatically."
-      : "AI Evaluation was temporarily unavailable; preliminary review status recorded.";
-
+    // Never guess a grade: mark it delayed so completion checks and the orphan sweeper re-queue it
     try {
       await storage.updateInterviewQuestion(questionId, {
-        score,
-        feedback,
+        score: null,
+        feedback: EVALUATION_DELAYED_FEEDBACK,
       });
     } catch (err) {
       console.error(`[EvaluationQueue] Failed to apply fallback for ${questionId}:`, err);

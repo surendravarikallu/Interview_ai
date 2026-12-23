@@ -10,7 +10,10 @@ module.exports = {
         PORT: 5070,
         DB_POOL_MAX: '12',
         REDIS_URL: 'redis://127.0.0.1:6382',
-        REDIS_KEY_PREFIX: 'skillnoxai:'
+        REDIS_KEY_PREFIX: 'skillnoxai:',
+        LOGIN_RATE_LIMIT_PER_IP: '800',
+        CAREER_OPS_MAX_BROWSER_CONCURRENCY: '2',
+        PYTHON_AI_STANDBY_URL: 'http://127.0.0.1:8061'
       },
       autorestart: true,
       restart_delay: 2000,

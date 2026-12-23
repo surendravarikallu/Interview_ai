@@ -2,7 +2,7 @@
 
 ## Overview
 
-Skillnox AI embeds and extends the open-source Career-Ops engine ([`services/career-ops/`](file:///c:/Users/Admin/Documents/skillnox_ai/services/career-ops), synced to upstream [`career-ops-hq/career-ops`](https://github.com/career-ops-hq/career-ops) commit `9480835ca`) inside a multi-tenant campus placement & India job discovery service ([`server/careerOpsService.ts`](file:///c:/Users/Admin/Documents/skillnox_ai/server/careerOpsService.ts) & [`server/careerOpsModules.ts`](file:///c:/Users/Admin/Documents/skillnox_ai/server/careerOpsModules.ts)).
+Skillnox AI embeds and extends the open-source Career-Ops engine ([`services/career-ops/`](file:///c:/Users/Admin/Documents/skillnox_ai/services/career-ops), synced to upstream [`career-ops-hq/career-ops`](https://github.com/career-ops-hq/career-ops) commit `9ad70a476`) inside a multi-tenant campus placement & India job discovery service ([`server/careerOpsService.ts`](file:///c:/Users/Admin/Documents/skillnox_ai/server/careerOpsService.ts) & [`server/careerOpsModules.ts`](file:///c:/Users/Admin/Documents/skillnox_ai/server/careerOpsModules.ts)).
 
 ---
 

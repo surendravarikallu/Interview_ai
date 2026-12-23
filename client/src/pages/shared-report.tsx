@@ -40,7 +40,7 @@ interface SharedReportData {
 }
 
 function ScoreCircle({ score, label, color }: { score: number | null; label: string; color: string }) {
-  const displayScore = score !== null ? Math.round(score) : 0;
+  const displayScore = score != null ? Math.round(score) : 0;
   const circumference = 2 * Math.PI * 40;
   const strokeDashoffset = circumference - (displayScore / 100) * circumference;
 
@@ -72,7 +72,11 @@ function ScoreCircle({ score, label, color }: { score: number | null; label: str
           />
         </svg>
         <div className="absolute inset-0 flex items-center justify-center">
-          <span className="text-xl font-bold">{displayScore}%</span>
+          {score != null ? (
+            <span className="text-xl font-bold">{displayScore}%</span>
+          ) : (
+            <span className="text-[11px] font-semibold leading-tight text-center text-muted-foreground">Not<br />measured</span>
+          )}
         </div>
       </div>
       <span className="text-xs text-muted-foreground mt-2 font-medium">{label}</span>
@@ -129,8 +133,8 @@ export default function SharedReport() {
         
         {/* Recruiter Verified Header */}
         <div className="flex items-center justify-between border border-emerald-500/20 bg-emerald-500/5 px-6 py-3 rounded-2xl">
-          <div className="flex items-center gap-2.5 text-emerald-600 dark:text-emerald-400 font-bold text-xs uppercase tracking-wider">
-            <CheckCircle className="w-5 h-5 text-emerald-500" />
+          <div className="flex items-center gap-2.5 text-emerald-700 dark:text-emerald-400 font-bold text-xs uppercase tracking-wider">
+            <CheckCircle className="w-5 h-5 text-emerald-700 dark:text-emerald-400" />
             Verified Skillnox AI Candidate Report
           </div>
           <span className="text-[10px] text-muted-foreground font-medium">
@@ -174,10 +178,10 @@ export default function SharedReport() {
             </div>
 
             <div className="border-t pt-6 grid sm:grid-cols-4 gap-6">
-              <ScoreCircle score={interview.technicalScore} label="Technical" color="text-blue-600 dark:text-blue-400" />
-              <ScoreCircle score={interview.communicationScore} label="Communication" color="text-emerald-600 dark:text-emerald-400" />
-              <ScoreCircle score={interview.emotionScore} label="Cognitive / Tone" color="text-sky-600 dark:text-sky-400" />
-              <ScoreCircle score={interview.voiceScore} label="Voice Modulation" color="text-amber-600 dark:text-amber-400" />
+              <ScoreCircle score={interview.technicalScore} label="Technical" color="text-blue-700 dark:text-blue-400" />
+              <ScoreCircle score={interview.communicationScore} label="Communication" color="text-emerald-700 dark:text-emerald-400" />
+              <ScoreCircle score={interview.emotionScore} label="Cognitive / Tone" color="text-sky-700 dark:text-sky-400" />
+              <ScoreCircle score={interview.voiceScore} label="Voice Modulation" color="text-amber-700 dark:text-amber-400" />
             </div>
           </CardContent>
         </Card>
@@ -187,7 +191,7 @@ export default function SharedReport() {
           <CardContent className="p-6">
             <h3 className="font-bold text-sm mb-2">Evaluation Summary</h3>
             <p className="text-sm text-muted-foreground leading-relaxed">
-              {interview.feedback || "The candidate displayed strong potential across critical metrics, satisfying core placement criteria."}
+              {interview.feedback || "No written summary is available for this interview."}
             </p>
           </CardContent>
         </Card>

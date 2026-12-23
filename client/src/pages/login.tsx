@@ -72,7 +72,7 @@ export default function Login() {
               </div>
             </div>
             <div className="space-y-1.5">
-              <CardTitle className="text-2xl font-bold tracking-tight">Sign in to Skillnox AI</CardTitle>
+              <h1 className="font-heading text-2xl font-bold tracking-tight">Sign in to Skillnox AI</h1>
               <CardDescription className="text-sm">Campus Placement &amp; Career Operations Portal</CardDescription>
             </div>
           </CardHeader>
@@ -85,7 +85,7 @@ export default function Login() {
                   <Input
                     id="identifier"
                     type="text"
-                    placeholder="Email or Roll No. (e.g. 23JK1A0535)"
+                    placeholder="Email or Roll No."
                     required
                     className="h-12 bg-muted/30 border-border rounded-xl focus:ring-primary focus:border-primary px-4 font-medium"
                     value={formData.identifier}

@@ -88,13 +88,13 @@ export function CodingWorkspace({
       {/* Top Coding HUD */}
       <div className="flex flex-col sm:flex-row items-center justify-between gap-3 px-3 py-2 bg-slate-900/80 border border-border/60 rounded-2xl backdrop-blur-md">
         <div className="flex items-center gap-2.5">
-          <div className="w-8 h-8 rounded-xl bg-indigo-500/20 border border-indigo-500/40 flex items-center justify-center text-cyan-400">
+          <div className="w-8 h-8 rounded-xl bg-blue-500/20 border border-blue-500/40 flex items-center justify-center text-cyan-400">
             <Code2 className="w-4 h-4" />
           </div>
           <div>
             <div className="flex items-center gap-2">
               <span className="font-bold text-sm text-white">Live Technical Coding Assessment</span>
-              <Badge variant="outline" className="border-indigo-500/40 bg-indigo-500/10 text-cyan-400 text-[10px] font-mono">
+              <Badge variant="outline" className="border-blue-500/40 bg-blue-500/10 text-cyan-400 text-[10px] font-mono">
                 {language.toUpperCase()}
               </Badge>
             </div>
@@ -135,15 +135,15 @@ export function CodingWorkspace({
             <Tabs value={activeTab} onValueChange={(v) => setActiveTab(v as any)} className="w-full flex-1 flex flex-col">
               <div className="flex items-center justify-between border-b border-border/40 pb-2 mb-3">
                 <TabsList className="bg-slate-950/80 p-0.5 rounded-xl border border-border/40">
-                  <TabsTrigger value="problem" className="rounded-lg text-xs py-1 px-2.5 data-[state=active]:bg-indigo-600 data-[state=active]:text-white font-mono">
+                  <TabsTrigger value="problem" className="rounded-lg text-xs py-1 px-2.5 data-[state=active]:bg-blue-600 data-[state=active]:text-white font-mono">
                     <FileCode className="w-3 h-3 mr-1" />
                     Problem
                   </TabsTrigger>
-                  <TabsTrigger value="schema" className="rounded-lg text-xs py-1 px-2.5 data-[state=active]:bg-indigo-600 data-[state=active]:text-white font-mono">
+                  <TabsTrigger value="schema" className="rounded-lg text-xs py-1 px-2.5 data-[state=active]:bg-blue-600 data-[state=active]:text-white font-mono">
                     <Database className="w-3 h-3 mr-1" />
                     Schema
                   </TabsTrigger>
-                  <TabsTrigger value="sample" className="rounded-lg text-xs py-1 px-2.5 data-[state=active]:bg-indigo-600 data-[state=active]:text-white font-mono">
+                  <TabsTrigger value="sample" className="rounded-lg text-xs py-1 px-2.5 data-[state=active]:bg-blue-600 data-[state=active]:text-white font-mono">
                     <TableIcon className="w-3 h-3 mr-1" />
                     Sample Data
                   </TabsTrigger>
@@ -173,8 +173,8 @@ export function CodingWorkspace({
                   </ul>
                 </div>
 
-                <div className="rounded-xl bg-indigo-950/20 border border-indigo-500/20 p-2.5 flex items-center gap-2 text-[11px] text-indigo-300">
-                  <Lightbulb className="w-4 h-4 text-indigo-400 shrink-0" />
+                <div className="rounded-xl bg-blue-950/20 border border-blue-500/20 p-2.5 flex items-center gap-2 text-[11px] text-blue-300">
+                  <Lightbulb className="w-4 h-4 text-blue-400 shrink-0" />
                   <span>Tip: You can use the "Review Code" button at any time to receive AI guidance on performance.</span>
                 </div>
               </TabsContent>
@@ -182,7 +182,7 @@ export function CodingWorkspace({
               {/* Tab 2: Database Schema */}
               <TabsContent value="schema" className="space-y-2 overflow-y-auto flex-1 max-h-[460px] pr-1">
                 <div className="rounded-xl bg-slate-950 border border-border/60 p-3 space-y-2 font-mono text-[11px]">
-                  <div className="flex items-center justify-between text-indigo-400 font-bold border-b border-border/40 pb-1.5">
+                  <div className="flex items-center justify-between text-blue-400 font-bold border-b border-border/40 pb-1.5">
                     <span>TABLE: test_runs</span>
                     <span className="text-[10px] text-muted-foreground">PostgreSQL 15</span>
                   </div>
@@ -256,9 +256,10 @@ export function CodingWorkspace({
             <div className="flex items-center justify-between pb-2.5 border-b border-border/40 mb-2">
               <div className="flex items-center gap-2">
                 <select
+                  aria-label="Programming language"
                   value={language}
                   onChange={(e) => onChangeLanguage(e.target.value as any)}
-                  className="bg-slate-900 border border-border/60 text-cyan-400 text-xs font-mono font-bold rounded-lg px-2.5 py-1 focus:outline-none focus:ring-1 focus:ring-indigo-500 cursor-pointer"
+                  className="bg-slate-900 border border-border/60 text-cyan-400 text-xs font-mono font-bold rounded-lg px-2.5 py-1 focus:outline-none focus:ring-1 focus:ring-blue-500 cursor-pointer"
                 >
                   <option value="sql">SQL (PostgreSQL)</option>
                   <option value="python">Python 3.10</option>
@@ -293,11 +294,12 @@ export function CodingWorkspace({
 
               {/* Textarea */}
               <textarea
+                aria-label="Code editor"
                 value={code}
                 onChange={(e) => onChangeCode(e.target.value)}
                 placeholder="-- Write your solution query or algorithm here..."
                 spellCheck={false}
-                className="w-full h-full bg-transparent p-3 text-emerald-400 font-mono text-xs leading-5 focus:outline-none resize-none selection:bg-indigo-600 selection:text-white"
+                className="w-full h-full bg-transparent p-3 text-emerald-400 font-mono text-xs leading-5 focus:outline-none resize-none selection:bg-blue-600 selection:text-white"
               />
             </div>
 
@@ -309,7 +311,7 @@ export function CodingWorkspace({
                   size="sm"
                   onClick={onReviewCode}
                   disabled={isReviewing || !code.trim()}
-                  className="rounded-xl border-indigo-500/40 text-cyan-400 hover:bg-indigo-500/10 text-xs font-mono h-8 px-3"
+                  className="rounded-xl border-blue-500/40 text-cyan-400 hover:bg-blue-500/10 text-xs font-mono h-8 px-3"
                 >
                   {isReviewing ? (
                     <><Loader2 className="w-3.5 h-3.5 mr-1.5 animate-spin" /> Reviewing...</>
@@ -337,7 +339,7 @@ export function CodingWorkspace({
                 size="sm"
                 onClick={onSubmitSolution}
                 disabled={!code.trim()}
-                className="rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-bold text-xs h-8 px-4 shadow-md shadow-indigo-600/30"
+                className="rounded-xl bg-blue-600 hover:bg-blue-500 text-white font-bold text-xs h-8 px-4 shadow-md shadow-blue-600/30"
               >
                 <CheckCircle2 className="w-3.5 h-3.5 mr-1.5" />
                 Submit Solution
@@ -351,12 +353,12 @@ export function CodingWorkspace({
                   <Terminal className="w-3 h-3 text-cyan-400" />
                   <span>Execution Output &amp; AI Critique</span>
                 </div>
-                {reviewResult && (
+                {reviewResult && typeof reviewResult.score === "number" && (
                   <Badge className={cn(
                     "text-[9px] font-mono uppercase",
                     reviewResult.syntax_valid ? "bg-emerald-500/10 text-emerald-400" : "bg-rose-500/10 text-rose-400"
                   )}>
-                    AI Score: {reviewResult.score ?? 80}%
+                    AI Score: {reviewResult.score}%
                   </Badge>
                 )}
               </div>

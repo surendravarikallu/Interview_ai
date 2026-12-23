@@ -56,7 +56,7 @@ function ProbabilityCard({
           </svg>
           <div className="absolute inset-0 flex flex-col items-center justify-center">
             <span className="text-4xl font-black tracking-tighter" data-testid={`text-prob-${days}`}>{displayValue}%</span>
-            <span className="text-[10px] font-black uppercase tracking-widest text-muted-foreground opacity-60">Chance</span>
+            <span className="text-[10px] font-black uppercase tracking-widest text-muted-foreground">Chance</span>
           </div>
         </div>
         <div>
@@ -139,7 +139,7 @@ export default function PlacementPage() {
                   <Zap className="w-6 h-6 text-primary" />
                   Readiness Factors
                 </CardTitle>
-                <p className="text-[10px] font-black uppercase tracking-widest text-muted-foreground mt-1 opacity-60">Variable Impact Analysis</p>
+                <p className="text-[10px] font-black uppercase tracking-widest text-muted-foreground mt-1">Variable Impact Analysis</p>
               </div>
               <Badge className="bg-primary/10 text-primary border-primary/20 font-black px-4 py-1.5 rounded-full">{Math.round(placement.confidence || 0)}% Confidence</Badge>
             </div>
@@ -198,15 +198,15 @@ export default function PlacementPage() {
             <div className="grid grid-cols-2 gap-6 text-center">
               <div className="space-y-1">
                 <p className="text-2xl font-black tracking-tighter">{completedInterviews.length}</p>
-                <p className="text-[10px] font-black uppercase tracking-widest opacity-60">Sessions Logged</p>
+                <p className="text-[10px] font-black uppercase tracking-widest">Sessions Logged</p>
               </div>
               <div className="space-y-1 border-l border-border">
-                <p className="text-2xl font-black tracking-tighter text-emerald-500">
+                <p className="text-2xl font-black tracking-tighter text-emerald-700 dark:text-emerald-400">
                   {completedInterviews.length > 0
                     ? Math.round(completedInterviews.reduce((acc, i) => acc + (i.overallScore || 0), 0) / completedInterviews.length)
                     : 0}%
                 </p>
-                <p className="text-[10px] font-black uppercase tracking-widest opacity-60">Mean Rating</p>
+                <p className="text-[10px] font-black uppercase tracking-widest">Mean Rating</p>
               </div>
             </div>
           </Card>

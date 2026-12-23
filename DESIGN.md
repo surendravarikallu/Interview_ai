@@ -96,7 +96,7 @@ Skillnox AI pairs crisp architectural slate neutrals with **Electric Cobalt** (`
 
 ## Colors
 
-- **Primary Action — Electric Cobalt:** Light `#2563EB` (`221 83% 53%`), Dark `#3B82F6` (`217 91% 60%`). Reserved for primary CTAs, active navigation indicators, progress fills, and interactive focus rings.
+- **Primary Action — Electric Cobalt:** `#2563EB` (`221 83% 53%`) for fills in both themes, so white labels stay above 4.5:1. Cobalt *text* uses `--primary-text`: Light `224 76% 45%`, Dark `213 94% 72%`. Reserved for primary CTAs, active navigation indicators, progress fills, and interactive focus rings.
 - **Positive Verification — Emerald:** Light `#059669`, Dark `#10B981`. Used strictly for verified ATS uplift, `Apply` verdicts, passing Fact Gate checks, and active audio/system health.
 - **Warning / Caution — Amber:** `#D97706` / `#F59E0B` for `Consider` decisions and advisory warnings.
 - **Alert / Skip — Crimson:** `#DC2626` / `#EF4444` for `Skip` verdicts, destructive actions, and proctoring prohibitions.

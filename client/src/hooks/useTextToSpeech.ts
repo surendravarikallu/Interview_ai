@@ -1,381 +1,241 @@
 import { useState, useRef, useCallback, useEffect } from "react";
+import { maxSpeechMs, splitForSpeech } from "@/lib/speech-text";
 
 interface UseTextToSpeechReturn {
   isSpeaking: boolean;
-  speak: (text: string, onStart?: () => void) => Promise<void>;
+  /** Resolves when the text has been spoken, stopped, or replaced by newer speech. */
+  speak: (text: string) => Promise<void>;
   stop: () => void;
-  pause: () => void;
-  resume: () => void;
+  /** Must be called from a click or touch handler, so the browser allows sound later. */
   primeAudio: () => void;
 }
 
+/** Slightly longer than the server's own limit, so its "use the browser voice" answer still arrives. */
+const TTS_REQUEST_TIMEOUT_MS = 12000;
+const MAX_CACHED_CLIPS = 4;
+const SILENT_WAV = "data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEARKwAAIhYAQACABAAZGF0YQAAAAA=";
+
 /**
- * Server-side TTS hook.
- * Calls POST /api/tts with question text → receives audio blob → plays via HTMLAudioElement.
- * 100% reliable across all browsers (Chrome, Firefox, Edge, Safari, mobile).
- * Falls back to browser speechSynthesis only if server is unreachable.
+ * Speaks interview questions with the server voice (POST /api/tts), or the browser voice when that fails.
+ * Every request gets an AbortSignal; stopping or replacing speech aborts it, and nothing belonging to an
+ * aborted request may make a sound afterwards.
  */
 export function useTextToSpeech(): UseTextToSpeechReturn {
   const [isSpeaking, setIsSpeaking] = useState(false);
-  const audioRef = useRef<HTMLAudioElement | null>(null);
-  const masterAudioRef = useRef<HTMLAudioElement | null>(null);
+  const currentRef = useRef<AbortController | null>(null);
   const audioContextRef = useRef<AudioContext | null>(null);
-  const activeSourceNodeRef = useRef<AudioBufferSourceNode | null>(null);
-  const resolveRef = useRef<(() => void) | null>(null);
-  const generationRef = useRef(0);
-  const browserTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const audioContextUnlocked = useRef(false);
+  const audioElementRef = useRef<HTMLAudioElement | null>(null);
+  const clipCacheRef = useRef<Map<string, Blob>>(new Map());
 
-  /**
-   * Prime audio on user gesture to unlock autoplay restrictions.
-   * Keeps AudioContext and masterAudio element alive indefinitely.
-   * Must be called from a click/touch handler.
-   */
   const primeAudio = useCallback(() => {
     try {
-      // Method 1: Create and unlock persistent HTMLAudioElement
-      if (!masterAudioRef.current) {
-        const audio = new Audio();
-        audio.src = "data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEARKwAAIhYAQACABAAZGF0YQAAAAA=";
-        audio.volume = 0.01;
-        audio.play().then(() => {
-          audio.pause();
-        }).catch(() => {});
-        masterAudioRef.current = audio;
+      const AudioContextClass = window.AudioContext || (window as any).webkitAudioContext;
+      if (!audioContextRef.current || audioContextRef.current.state === "closed") {
+        audioContextRef.current = new AudioContextClass();
       }
-
-      // Method 2: Create and permanently keep alive an unlocked Web Audio AudioContext
-      try {
-        const AudioContextClass = window.AudioContext || (window as any).webkitAudioContext;
-        if (!audioContextRef.current || audioContextRef.current.state === 'closed') {
-          audioContextRef.current = new AudioContextClass();
-        }
-        if (audioContextRef.current.state === 'suspended') {
-          audioContextRef.current.resume();
-        }
-        // Play an instantaneous silent buffer to bless this AudioContext permanently
-        const buffer = audioContextRef.current.createBuffer(1, 1, 22050);
-        const source = audioContextRef.current.createBufferSource();
-        source.buffer = buffer;
-        source.connect(audioContextRef.current.destination);
-        source.start(0);
-      } catch (e) {
-        console.warn("[TTS] AudioContext unlock warning:", e);
-      }
-
-      // Method 3: Prime speechSynthesis as emergency fallback
-      if ('speechSynthesis' in window) {
-        try {
-          window.speechSynthesis.cancel();
-          const dummy = new SpeechSynthesisUtterance(" ");
-          dummy.volume = 0.01;
-          dummy.rate = 10;
-          window.speechSynthesis.speak(dummy);
-        } catch (e) {}
-      }
-
-      audioContextUnlocked.current = true;
-      console.log("[TTS] AudioContext and MasterAudio successfully primed & unlocked for session");
-    } catch (e) {
-      console.warn("[TTS] Could not prime audio:", e);
+      void audioContextRef.current.resume().catch(() => {});
+    } catch (error) {
+      console.warn("[TTS] Web Audio is unavailable:", error);
+    }
+    if (!audioElementRef.current) {
+      const audio = new Audio(SILENT_WAV);
+      audioElementRef.current = audio;
+      audio.play().catch(() => {});
+    }
+    if ("speechSynthesis" in window) {
+      window.speechSynthesis.getVoices(); // starts loading the voice list, which is empty on first use
+      const silent = new SpeechSynthesisUtterance(" ");
+      silent.volume = 0;
+      window.speechSynthesis.speak(silent);
     }
   }, []);
 
-  /**
-   * Emergency fallback / primary instant speech: use browser speechSynthesis.
-   */
-  const speakWithBrowserTTS = useCallback((text: string, gen: number, cleanup: (g: number) => void, onStart?: () => void) => {
-    if (!('speechSynthesis' in window)) {
-      cleanup(gen);
-      return;
-    }
+  const fetchClip = useCallback(async (text: string, signal: AbortSignal): Promise<Blob | null> => {
+    const cache = clipCacheRef.current;
+    const cached = cache.get(text);
+    if (cached) return cached;
 
+    const request = new AbortController();
+    const abort = () => request.abort();
+    signal.addEventListener("abort", abort, { once: true });
+    const timer = setTimeout(abort, TTS_REQUEST_TIMEOUT_MS);
     try {
-      window.speechSynthesis.cancel();
-      const utterance = new SpeechSynthesisUtterance(text);
-      utterance.rate = 0.98;
-      utterance.lang = 'en-US';
-
-      // Select highest quality natural voice available in Chrome/Edge
-      const voices = window.speechSynthesis.getVoices();
-      const naturalVoice = voices.find(v => 
-        v.lang.startsWith('en') && (v.name.includes('Natural') || v.name.includes('Online') || v.name.includes('Google') || v.name.includes('Neural') || v.name.includes('Neerja') || v.name.includes('Jenny') || v.name.includes('Guy'))
-      ) || voices.find(v => v.lang.startsWith('en'));
-
-      if (naturalVoice) {
-        utterance.voice = naturalVoice;
-      }
-
-      utterance.onstart = () => {
-        if (gen !== generationRef.current) return;
-        setIsSpeaking(true);
-        if (onStart) onStart();
-      };
-
-      utterance.onend = () => cleanup(gen);
-      utterance.onerror = () => cleanup(gen);
-
-      // Snappy dynamic safety timeout based on word count (NEVER 25s!)
-      const wordCount = text.split(/\s+/).filter(Boolean).length;
-      const safeDuration = Math.max(3000, Math.min(8000, wordCount * 320));
-      if (browserTimeoutRef.current) clearTimeout(browserTimeoutRef.current);
-      browserTimeoutRef.current = setTimeout(() => {
-        if (gen === generationRef.current) {
-          try { window.speechSynthesis.cancel(); } catch (e) {}
-          cleanup(gen);
-        }
-      }, safeDuration);
-
-      window.speechSynthesis.speak(utterance);
-      console.log(`[TTS] Instant browser SpeechSynthesis started with voice: ${naturalVoice?.name || 'Default'}`);
-    } catch (e) {
-      console.error("[TTS] Browser SpeechSynthesis failed:", e);
-      cleanup(gen);
+      const response = await fetch("/api/tts", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        credentials: "include",
+        body: JSON.stringify({ text }),
+        signal: request.signal,
+      });
+      if (!response.ok || !(response.headers.get("content-type") || "").startsWith("audio/")) return null;
+      const clip = await response.blob();
+      cache.set(text, clip);
+      if (cache.size > MAX_CACHED_CLIPS) cache.delete(cache.keys().next().value!);
+      return clip;
+    } catch {
+      return null;
+    } finally {
+      clearTimeout(timer);
+      signal.removeEventListener("abort", abort);
     }
   }, []);
 
-  /**
-   * Speak text using Golden Master cache, verified server TTS, or instant browser speech synthesis.
-   */
-  const speak = useCallback((text: string, onStart?: () => void): Promise<void> => {
-    console.log(`[TTS] speak() requested (${text.length} chars): "${text.substring(0, 60)}..."`);
+  /** Returns true when the clip played (or was stopped), false when another method should be tried. */
+  const playWithWebAudio = useCallback(async (clip: Blob, signal: AbortSignal): Promise<boolean> => {
+    const context = audioContextRef.current;
+    if (!context || context.state === "closed") return false;
+    try {
+      if (context.state !== "running") {
+        await Promise.race([context.resume(), new Promise((resolve) => setTimeout(resolve, 1200))]);
+      }
+      // Cast: TypeScript keeps the earlier narrowing although resume() changes the state
+      if ((context.state as AudioContextState) !== "running") return false;
+      const buffer = await context.decodeAudioData(await clip.arrayBuffer());
+      if (signal.aborted) return true;
 
-    const thisGen = ++generationRef.current;
-
-    // Stop any currently playing audio or speech
-    if (activeSourceNodeRef.current) {
-      try {
-        activeSourceNodeRef.current.stop();
-        activeSourceNodeRef.current.disconnect();
-      } catch (e) {}
-      activeSourceNodeRef.current = null;
+      const source = context.createBufferSource();
+      source.buffer = buffer;
+      source.connect(context.destination);
+      setIsSpeaking(true);
+      await waitForEnd(signal, buffer.duration * 1000 + 3000, (done) => {
+        source.onended = done;
+        source.start();
+        return () => {
+          source.onended = null;
+          try { source.stop(); } catch { /* already ended */ }
+          source.disconnect();
+        };
+      });
+      return true;
+    } catch (error) {
+      console.warn("[TTS] Web Audio playback failed:", error);
+      return signal.aborted;
     }
-    if (audioRef.current) {
-      try {
-        audioRef.current.pause();
-        audioRef.current.removeAttribute('src');
-        audioRef.current.load();
-      } catch (e) {}
-      audioRef.current = null;
+  }, []);
+
+  const playWithElement = useCallback(async (clip: Blob, text: string, signal: AbortSignal): Promise<boolean> => {
+    const audio = (audioElementRef.current ??= new Audio());
+    const url = URL.createObjectURL(clip);
+    let played = true;
+    try {
+      await waitForEnd(signal, maxSpeechMs(text), (done) => {
+        const fail = () => {
+          played = false;
+          done();
+        };
+        audio.onended = done;
+        audio.onerror = fail;
+        audio.src = url;
+        audio.play().then(() => { if (!signal.aborted) setIsSpeaking(true); }, fail);
+        return () => {
+          audio.onended = null;
+          audio.onerror = null;
+          audio.pause();
+        };
+      });
+    } finally {
+      URL.revokeObjectURL(url);
     }
-    if (masterAudioRef.current) {
-      try {
-        masterAudioRef.current.pause();
-      } catch (e) {}
+    return played || signal.aborted;
+  }, []);
+
+  const playWithBrowserVoice = useCallback(async (text: string, signal: AbortSignal): Promise<void> => {
+    if (!("speechSynthesis" in window)) return;
+    const synth = window.speechSynthesis;
+    const english = synth.getVoices().filter((voice) => voice.lang.startsWith("en"));
+    const voice = english.find((v) => /Natural|Online|Google|Neural/.test(v.name)) || english[0];
+
+    synth.cancel();
+    for (const part of splitForSpeech(text)) {
+      if (signal.aborted) return;
+      let failed = false;
+      await waitForEnd(signal, maxSpeechMs(part), (done) => {
+        const utterance = new SpeechSynthesisUtterance(part);
+        utterance.lang = voice?.lang || "en-US";
+        if (voice) utterance.voice = voice;
+        utterance.onstart = () => { if (!signal.aborted) setIsSpeaking(true); };
+        utterance.onend = done;
+        utterance.onerror = () => {
+          failed = true;
+          done();
+        };
+        synth.speak(utterance);
+        return (finished) => {
+          utterance.onstart = utterance.onend = utterance.onerror = null;
+          if (!finished) synth.cancel();
+        };
+      });
+      if (failed) return;
     }
-    if ('speechSynthesis' in window) {
-      try { window.speechSynthesis.cancel(); } catch (e) {}
-    }
-
-    // Resolve any pending promise
-    if (resolveRef.current) {
-      resolveRef.current();
-      resolveRef.current = null;
-    }
-
-    return new Promise<void>((resolve) => {
-      resolveRef.current = resolve;
-
-      const cleanupForGen = (gen: number) => {
-        if (gen !== generationRef.current) return;
-        setIsSpeaking(false);
-        if (resolveRef.current) {
-          resolveRef.current();
-          resolveRef.current = null;
-        }
-      };
-
-      // Dynamic Turns: Fetch verified server audio with 12s timeout
-      const controller = new AbortController();
-      const fetchTimeout = setTimeout(() => controller.abort(), 12000);
-
-      fetch('/api/tts', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        credentials: 'include',
-        body: JSON.stringify({ text }),
-        signal: controller.signal,
-      })
-        .then(async (response) => {
-          clearTimeout(fetchTimeout);
-          if (thisGen !== generationRef.current) return null;
-          if (!response.ok) {
-            throw new Error(`TTS server returned ${response.status}`);
-          }
-          const contentType = response.headers.get('content-type') || '';
-          if (contentType.includes('application/json')) {
-            const json = await response.json();
-            if (json.fallback_browser_tts) {
-              speakWithBrowserTTS(text, thisGen, cleanupForGen, onStart);
-              return null;
-            }
-          }
-          return response.blob();
-        })
-        .then(async (blob) => {
-          if (!blob || thisGen !== generationRef.current) {
-            return;
-          }
-
-          const wordCount = text.split(/\s+/).filter(Boolean).length;
-          const safeTimeout = Math.max(6000, Math.min(45000, wordCount * 550 + 4000));
-          const watchdog = setTimeout(() => {
-            if (thisGen === generationRef.current) {
-              console.warn("[TTS] Server audio playback timeout");
-              cleanupForGen(thisGen);
-            }
-          }, safeTimeout);
-
-          // Priority 1: Web Audio API playback via unlocked AudioContext (100% bypass of autoplay gates)
-          if (audioContextRef.current) {
-            try {
-              if (audioContextRef.current.state === 'suspended') {
-                await audioContextRef.current.resume();
-              }
-              if (audioContextRef.current.state === 'running') {
-                const arrayBuffer = await blob.arrayBuffer();
-                if (thisGen !== generationRef.current) {
-                  clearTimeout(watchdog);
-                  return;
-                }
-                const audioBuffer = await audioContextRef.current.decodeAudioData(arrayBuffer);
-                if (thisGen !== generationRef.current) {
-                  clearTimeout(watchdog);
-                  return;
-                }
-                const source = audioContextRef.current.createBufferSource();
-                source.buffer = audioBuffer;
-                source.connect(audioContextRef.current.destination);
-                activeSourceNodeRef.current = source;
-
-                source.onended = () => {
-                  clearTimeout(watchdog);
-                  activeSourceNodeRef.current = null;
-                  cleanupForGen(thisGen);
-                };
-
-                setIsSpeaking(true);
-                if (onStart) onStart();
-                source.start(0);
-                console.log(`[TTS] ▶ Playing dynamic turn audio via Web Audio API (${audioBuffer.duration.toFixed(1)}s)`);
-                return;
-              }
-            } catch (webAudioErr) {
-              console.warn("[TTS] Web Audio decode failed, falling back to HTMLAudioElement:", webAudioErr);
-            }
-          }
-
-          // Priority 2: Use primed persistent HTMLAudioElement or fresh Audio
-          const audioUrl = URL.createObjectURL(blob);
-          const audio = masterAudioRef.current || new Audio();
-          audio.src = audioUrl;
-          audio.volume = 1.0;
-          audioRef.current = audio;
-
-          audio.onplay = () => {
-            if (thisGen !== generationRef.current) return;
-            setIsSpeaking(true);
-            if (onStart) onStart();
-          };
-
-          audio.onended = () => {
-            clearTimeout(watchdog);
-            URL.revokeObjectURL(audioUrl);
-            audioRef.current = null;
-            cleanupForGen(thisGen);
-          };
-
-          audio.onerror = () => {
-            clearTimeout(watchdog);
-            URL.revokeObjectURL(audioUrl);
-            audioRef.current = null;
-            speakWithBrowserTTS(text, thisGen, cleanupForGen, onStart);
-          };
-
-          audio.play().catch((playErr) => {
-            console.warn("[TTS] HTMLAudioElement play() blocked or rejected:", playErr);
-            clearTimeout(watchdog);
-            URL.revokeObjectURL(audioUrl);
-            audioRef.current = null;
-            speakWithBrowserTTS(text, thisGen, cleanupForGen, onStart);
-          });
-        })
-        .catch(() => {
-          clearTimeout(fetchTimeout);
-          speakWithBrowserTTS(text, thisGen, cleanupForGen, onStart);
-        });
-    });
-  }, [speakWithBrowserTTS]);
+  }, []);
 
   const stop = useCallback(() => {
-    console.log("[TTS] stop() called");
-    generationRef.current++;
-    if (browserTimeoutRef.current) {
-      clearTimeout(browserTimeoutRef.current);
-      browserTimeoutRef.current = null;
-    }
-    if (activeSourceNodeRef.current) {
-      try {
-        activeSourceNodeRef.current.stop();
-        activeSourceNodeRef.current.disconnect();
-      } catch (e) {}
-      activeSourceNodeRef.current = null;
-    }
-    if (audioRef.current) {
-      try {
-        audioRef.current.pause();
-        audioRef.current.removeAttribute('src');
-      } catch (e) {}
-      audioRef.current = null;
-    }
-    if (masterAudioRef.current) {
-      try {
-        masterAudioRef.current.pause();
-      } catch (e) {}
-    }
-    try { window.speechSynthesis?.cancel(); } catch (e) {}
-    setIsSpeaking(false);
-    if (resolveRef.current) {
-      resolveRef.current();
-      resolveRef.current = null;
-    }
-  }, []);
-
-  const pause = useCallback(() => {
-    if (audioRef.current) {
-      try { audioRef.current.pause(); } catch (e) {}
-    }
-    if (masterAudioRef.current) {
-      try { masterAudioRef.current.pause(); } catch (e) {}
-    }
+    currentRef.current?.abort();
+    currentRef.current = null;
     setIsSpeaking(false);
   }, []);
 
-  const resume = useCallback(() => {
-    if (audioRef.current) {
-      try { audioRef.current.play(); } catch (e) {}
-    } else if (masterAudioRef.current && masterAudioRef.current.src) {
-      try { masterAudioRef.current.play(); } catch (e) {}
+  const speak = useCallback(async (text: string): Promise<void> => {
+    stop();
+    if (!text.trim()) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    currentRef.current = controller;
+    try {
+      const clip = await fetchClip(text, signal);
+      if (signal.aborted) return;
+      if (clip) {
+        if (await playWithWebAudio(clip, signal)) return;
+        if (await playWithElement(clip, text, signal)) return;
+      }
+      await playWithBrowserVoice(text, signal);
+    } catch (error) {
+      console.warn("[TTS] Could not speak the question:", error);
+    } finally {
+      if (currentRef.current === controller) {
+        currentRef.current = null;
+        setIsSpeaking(false);
+      }
     }
-    setIsSpeaking(true);
-  }, []);
+  }, [fetchClip, playWithBrowserVoice, playWithElement, playWithWebAudio, stop]);
 
   useEffect(() => {
     return () => {
       stop();
-      if (audioContextRef.current && audioContextRef.current.state !== 'closed') {
-        audioContextRef.current.close().catch(() => {});
-        audioContextRef.current = null;
-      }
+      const context = audioContextRef.current;
+      audioContextRef.current = null;
+      if (context && context.state !== "closed") context.close().catch(() => {});
     };
   }, [stop]);
 
-  return {
-    isSpeaking,
-    speak,
-    stop,
-    pause,
-    resume,
-    primeAudio,
-  };
+  return { isSpeaking, speak, stop, primeAudio };
+}
+
+/**
+ * Runs `start` and waits until it calls `done`, the signal aborts, or `limitMs` passes.
+ * The clean-up returned by `start` always runs, and is told whether playback finished by itself.
+ */
+function waitForEnd(
+  signal: AbortSignal,
+  limitMs: number,
+  start: (done: () => void) => (finished: boolean) => void,
+): Promise<void> {
+  if (signal.aborted) return Promise.resolve();
+  return new Promise((resolve) => {
+    let cleanup: ((finished: boolean) => void) | null = null;
+    let settled = false;
+    const settle = (finished: boolean) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      signal.removeEventListener("abort", onAbort);
+      cleanup?.(finished);
+      resolve();
+    };
+    const onAbort = () => settle(false);
+    const timer = setTimeout(() => settle(false), limitMs);
+    signal.addEventListener("abort", onAbort, { once: true });
+    cleanup = start(() => settle(true));
+    if (settled) cleanup(true);
+  });
 }

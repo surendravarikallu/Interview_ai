@@ -100,7 +100,7 @@ export function TimelineList({ items, className }: TimelineListProps) {
                                     </span>
                                 )}
                                 {item.onClick && (
-                                    <ChevronRight className="w-5 h-5 text-muted-foreground group-hover:text-indigo-500 transition-colors" />
+                                    <ChevronRight className="w-5 h-5 text-muted-foreground group-hover:text-blue-500 transition-colors" />
                                 )}
                             </div>
                         </div>

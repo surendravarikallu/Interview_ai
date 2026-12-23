@@ -8,6 +8,11 @@ import path from 'path';
 import { buildStudentScheduleCredentialsEmail } from './server/email-templates';
 import { sendEmail } from './server/email';
 
+const initialPassword = process.env.INITIAL_STUDENT_PASSWORD || '';
+if (initialPassword.length < 8) {
+  throw new Error('Set INITIAL_STUDENT_PASSWORD (8+ characters) before running this script.');
+}
+
 async function run() {
   console.log("🚀 Starting Slot Allotment & Interview Setup for CSE-2 (23JK1A0565 - 23JK1A05C6)...");
 
@@ -136,7 +141,7 @@ async function run() {
       }).where(eq(users.id, userId));
       console.log(`[${idx+1}/${rolls.length}] 🔄 Updated CSE-2 user: ${rollUpper} (${studentName}) -> Slot: ${slotWindow.start}-${slotWindow.end}`);
     } else {
-      const hashedPassword = await bcrypt.hash(rollUpper, 10);
+      const hashedPassword = await bcrypt.hash(initialPassword, 10);
       const [newUser] = await db.insert(users).values({
         rollNumber: rollUpper,
         firstName: studentName.split(' ')[0] || rollUpper,

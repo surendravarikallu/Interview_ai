@@ -31,10 +31,10 @@ function baseLayout(title: string, body: string): string {
           <tr>
             <td style="padding: 32px 40px 20px 40px; text-align: center; border-bottom: 1px solid #1e293b;">
               <h1 style="margin: 0; font-size: 26px; font-weight: 800; letter-spacing: -0.5px;">
-                <span style="color: #818cf8;">Skillnox</span><span style="color: #f8fafc;"> AI</span>
+                <span style="color: #3b82f6;">Skillnox</span><span style="color: #f8fafc;"> AI</span>
               </h1>
               <p style="margin: 6px 0 0 0; font-size: 12px; color: #64748b; letter-spacing: 1px; text-transform: uppercase;">
-                Interview &amp; Placement Readiness Platform | Kitaghire
+                Campus Placement &amp; Career Operations Platform | Kitaghire
               </p>
             </td>
           </tr>
@@ -51,7 +51,7 @@ function baseLayout(title: string, body: string): string {
                 This is an automated notification from Skillnox AI &mdash; a subsystem of Kitaghire.
               </p>
               <p style="margin: 0; font-size: 11px; color: #475569;">
-                <a href="${PLATFORM_URL}" style="color: #818cf8; text-decoration: none;">${PLATFORM_URL}</a>
+                <a href="${PLATFORM_URL}" style="color: #60a5fa; text-decoration: none;">${PLATFORM_URL}</a>
               </p>
             </td>
           </tr>
@@ -71,7 +71,7 @@ function scoreBox(label: string, value: number, color: string): string {
     </td>`;
 }
 
-// ─── Interview Scheduled Notification ───
+// ─── Interview Scheduled / Practice Ready Notification ───
 export interface ScheduledEmailData {
   studentName: string;
   rollNumber: string;
@@ -80,6 +80,9 @@ export interface ScheduledEmailData {
   scheduledDate?: string;
   scheduledTime?: string;
   company?: string;
+  targetRole?: string;
+  isPractice?: boolean;
+  isJdTailored?: boolean;
   questionCount: number;
 }
 
@@ -89,47 +92,61 @@ export function buildScheduledEmail(data: ScheduledEmailData): { subject: string
   const safeType = escapeHtml(data.interviewType.toUpperCase());
   const safeDiff = escapeHtml(data.difficulty.toUpperCase());
   const safeCompany = data.company ? escapeHtml(data.company) : '';
+  const safeRole = data.targetRole ? escapeHtml(data.targetRole) : '';
+  const isPractice = Boolean(data.isPractice);
   const rawDate = data.scheduledDate || new Date().toLocaleDateString('en-IN', { day: '2-digit', month: 'long', year: 'numeric' });
   const dateStr = escapeHtml(rawDate);
-  const timeStr = escapeHtml(data.scheduledTime || 'As per your slot allotment');
+  const timeStr = escapeHtml(data.scheduledTime || (isPractice ? 'Available Immediately (Self-Paced)' : 'As per your slot allotment'));
+
+  const introLine = isPractice
+    ? `Your AI ${data.isJdTailored ? 'JD-tailored ' : ''}practice interview session is ready on Skillnox AI. You can start anytime &mdash; no fixed slot restriction applies.`
+    : `Your interview session has been scheduled on the Skillnox AI platform. Please review the details below and ensure you are prepared before the scheduled time.`;
 
   const body = `
     <p style="font-size: 16px; color: #f1f5f9; margin: 0 0 6px 0;">Dear <strong>${safeName}</strong>,</p>
     <p style="font-size: 14px; color: #94a3b8; line-height: 1.6; margin: 0 0 24px 0;">
-      Your interview session has been scheduled on the Skillnox AI platform. Please review the details below and ensure you are prepared before the scheduled time.
+      ${introLine}
     </p>
 
-    <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background: #1e293b; border-radius: 12px; margin-bottom: 24px;">
+    <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background: #1e293b; border-radius: 12px; margin-bottom: 24px; border: 1px solid #334155;">
       <tr>
         <td style="padding: 20px 24px;">
           <table role="presentation" width="100%" cellpadding="0" cellspacing="0">
             <tr>
-              <td style="padding: 6px 0; font-size: 13px; color: #94a3b8; width: 140px;">Candidate</td>
+              <td style="padding: 6px 0; font-size: 13px; color: #94a3b8; width: 150px;">Candidate</td>
               <td style="padding: 6px 0; font-size: 14px; color: #f1f5f9; font-weight: 600;">${safeName} (${safeRoll})</td>
+            </tr>
+            <tr>
+              <td style="padding: 6px 0; font-size: 13px; color: #94a3b8;">Session Mode</td>
+              <td style="padding: 6px 0; font-size: 14px; color: ${isPractice ? '#34d399' : '#60a5fa'}; font-weight: 700;">${isPractice ? (data.isJdTailored ? 'Career-Ops JD Practice' : 'Self-Practice Mock') : 'Scheduled Campus Drive'}</td>
             </tr>
             <tr>
               <td style="padding: 6px 0; font-size: 13px; color: #94a3b8;">Interview Type</td>
               <td style="padding: 6px 0; font-size: 14px; color: #f1f5f9; font-weight: 600;">${safeType}</td>
             </tr>
-            <tr>
-              <td style="padding: 6px 0; font-size: 13px; color: #94a3b8;">Difficulty Level</td>
-              <td style="padding: 6px 0; font-size: 14px; color: #f1f5f9; font-weight: 600;">${safeDiff}</td>
-            </tr>
             ${safeCompany ? `<tr>
               <td style="padding: 6px 0; font-size: 13px; color: #94a3b8;">Company</td>
               <td style="padding: 6px 0; font-size: 14px; color: #f1f5f9; font-weight: 600;">${safeCompany}</td>
             </tr>` : ''}
+            ${safeRole ? `<tr>
+              <td style="padding: 6px 0; font-size: 13px; color: #94a3b8;">Target Role</td>
+              <td style="padding: 6px 0; font-size: 14px; color: #60a5fa; font-weight: 700;">${safeRole}</td>
+            </tr>` : ''}
             <tr>
-              <td style="padding: 6px 0; font-size: 13px; color: #94a3b8;">Scheduled Date</td>
-              <td style="padding: 6px 0; font-size: 14px; color: #818cf8; font-weight: 700;">${dateStr}</td>
+              <td style="padding: 6px 0; font-size: 13px; color: #94a3b8;">Difficulty Level</td>
+              <td style="padding: 6px 0; font-size: 14px; color: #f1f5f9; font-weight: 600;">${safeDiff}</td>
             </tr>
             <tr>
-              <td style="padding: 6px 0; font-size: 13px; color: #94a3b8;">Scheduled Time</td>
-              <td style="padding: 6px 0; font-size: 14px; color: #818cf8; font-weight: 700;">${timeStr}</td>
+              <td style="padding: 6px 0; font-size: 13px; color: #94a3b8;">${isPractice ? 'Created On' : 'Scheduled Date'}</td>
+              <td style="padding: 6px 0; font-size: 14px; color: #60a5fa; font-weight: 700;">${dateStr}</td>
+            </tr>
+            <tr>
+              <td style="padding: 6px 0; font-size: 13px; color: #94a3b8;">${isPractice ? 'Availability' : 'Scheduled Time'}</td>
+              <td style="padding: 6px 0; font-size: 14px; color: ${isPractice ? '#34d399' : '#60a5fa'}; font-weight: 700;">${timeStr}</td>
             </tr>
             <tr>
               <td style="padding: 6px 0; font-size: 13px; color: #94a3b8;">Total Questions</td>
-              <td style="padding: 6px 0; font-size: 14px; color: #f1f5f9; font-weight: 600;">${data.questionCount}</td>
+              <td style="padding: 6px 0; font-size: 14px; color: #f1f5f9; font-weight: 600;">${data.questionCount}${data.isJdTailored ? ' (Role &amp; JD Tailored)' : ''}</td>
             </tr>
           </table>
         </td>
@@ -138,29 +155,43 @@ export function buildScheduledEmail(data: ScheduledEmailData): { subject: string
 
     <table role="presentation" width="100%" cellpadding="0" cellspacing="0">
       <tr>
-        <td style="padding: 16px 20px; background: linear-gradient(135deg, #312e81, #1e1b4b); border-radius: 12px; border: 1px solid #3730a3;">
-          <p style="margin: 0 0 8px 0; font-size: 13px; font-weight: 700; color: #a5b4fc;">Preparation Checklist</p>
-          <ul style="margin: 0; padding: 0 0 0 16px; font-size: 13px; color: #c7d2fe; line-height: 1.8;">
+        <td style="padding: 16px 20px; background: rgba(37, 99, 235, 0.12); border-radius: 12px; border: 1px solid rgba(59, 130, 246, 0.35);">
+          <p style="margin: 0 0 8px 0; font-size: 13px; font-weight: 700; color: #93c5fd;">Preparation Checklist</p>
+          <ul style="margin: 0; padding: 0 0 0 16px; font-size: 13px; color: #cbd5e1; line-height: 1.8;">
             <li>Ensure a stable internet connection and a quiet environment</li>
-            <li>Test your microphone and camera before the session</li>
-            <li>Use Google Chrome for the best experience</li>
-            <li>Keep your resume and technical notes handy</li>
+            <li>Test your microphone and camera before starting</li>
+            <li>Use Google Chrome for the best audio &amp; video experience</li>
+            <li>${data.isJdTailored ? 'Review the applied job description and your tailored 1-page CV' : 'Keep your resume and technical notes handy'}</li>
           </ul>
         </td>
       </tr>
     </table>
 
-    <p style="font-size: 13px; color: #94a3b8; line-height: 1.6; margin: 24px 0 0 0;">
-      Log in to <a href="${PLATFORM_URL}" style="color: #818cf8; text-decoration: none; font-weight: 600;">${PLATFORM_URL}</a> at the scheduled time to begin your interview.
+    <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="margin-top: 24px;">
+      <tr>
+        <td align="center">
+          <a href="${PLATFORM_URL}/interviews" style="display: inline-block; padding: 13px 28px; background: #2563eb; color: #ffffff; font-size: 13px; font-weight: 700; text-decoration: none; border-radius: 10px;">
+            ${isPractice ? 'Open Practice Interview &rarr;' : 'Open Skillnox AI Portal &rarr;'}
+          </a>
+        </td>
+      </tr>
+    </table>
+
+    <p style="font-size: 13px; color: #94a3b8; line-height: 1.6; margin: 20px 0 0 0;">
+      Or sign in directly at <a href="${PLATFORM_URL}" style="color: #60a5fa; text-decoration: none; font-weight: 600;">${PLATFORM_URL}</a>.
     </p>
     <p style="font-size: 13px; color: #64748b; margin: 16px 0 0 0;">
       Best regards,<br />
       <strong style="color: #94a3b8;">Skillnox AI Placement Cell</strong>
     </p>`;
 
+  const subjectCore = isPractice
+    ? `Practice Interview Ready - ${data.company || data.interviewType.toUpperCase()}${data.targetRole ? ` (${data.targetRole})` : ''}`
+    : `Interview Scheduled - ${data.interviewType.toUpperCase()} | ${rawDate}`;
+
   return {
-    subject: `[Skillnox AI] Interview Scheduled - ${data.interviewType.toUpperCase()} | ${rawDate}`.replace(/[\r\n]/g, ' '),
-    html: baseLayout('Interview Scheduled - Skillnox AI', body),
+    subject: `[Skillnox AI] ${subjectCore}`.replace(/[\r\n]/g, ' '),
+    html: baseLayout(isPractice ? 'Practice Interview Ready - Skillnox AI' : 'Interview Scheduled - Skillnox AI', body),
   };
 }
 
@@ -666,8 +697,9 @@ export interface ResultsEmailData {
   overallScore: number;
   technicalScore: number;
   communicationScore: number;
-  emotionScore: number;
-  voiceScore: number;
+  /** null when no camera/voice signal was captured */
+  emotionScore: number | null;
+  voiceScore: number | null;
   feedback: string;
   improvements: string[];
   interviewId: string;
@@ -728,8 +760,8 @@ export function buildResultsEmail(data: ResultsEmailData): { subject: string; ht
       <tr>
         ${scoreBox('Technical', data.technicalScore, '#10b981')}
         ${scoreBox('Communication', data.communicationScore, '#f59e0b')}
-        ${scoreBox('Confidence', data.emotionScore, '#06b6d4')}
-        ${scoreBox('Voice & Clarity', data.voiceScore, '#ec4899')}
+        ${data.emotionScore != null ? scoreBox('Confidence', data.emotionScore, '#06b6d4') : ''}
+        ${data.voiceScore != null ? scoreBox('Voice & Clarity', data.voiceScore, '#ec4899') : ''}
       </tr>
     </table>
 

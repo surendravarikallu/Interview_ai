@@ -40,6 +40,37 @@ def test_agentic_interview_turn_enforces_3_turn_topic_cap_and_skip_advance(clien
     assert data["next_topic"].lower() != "database indexing"
 
 
+def test_agentic_dynamic_two_way_uses_job_context_and_focus_skills(client, api_key):
+    headers = {"X-API-Key": api_key}
+    # Force ADVANCE with NO pre-baked remaining_planned_topics -> must pick from job_focus_skills
+    resp = client.post(
+        "/api/agent/interview-turn",
+        headers=headers,
+        json={
+            "interview_id": "test-int-jd-001",
+            "candidate_answer": "I don't know much about that, let's skip to the next topic.",
+            "current_topic": "Introduction",
+            "interview_type": "company",
+            "topic_turn_count": 1,
+            "consecutive_struggles": 0,
+            "topics_covered": [],
+            "remaining_planned_topics": [],
+            "resume_context": "Built REST APIs with FastAPI and PostgreSQL.",
+            "job_context": "TARGET ROLE: SDE I Intern at Amazon\nBuild distributed systems using Java, C++, Python, and AWS.",
+            "job_focus_skills": ["Operating Systems", "AWS", "C++"],
+            "max_turns": 15,
+            "conversation_history": [{"interviewer": "Introduce yourself.", "candidate": "Hi, I am a CS student."}],
+            "time_elapsed_seconds": 60,
+            "total_duration_seconds": 1200,
+        },
+    )
+    assert resp.status_code == 200
+    data = resp.json()["data"]
+    assert data["decision"] == "ADVANCE"
+    assert data["next_topic"] == "Operating Systems"
+    assert "operating systems" in data["spoken_question"].lower()
+
+
 def test_resume_parse_score_jd_extract_and_placement_endpoints(client, api_key):
     headers = {"X-API-Key": api_key}
 
@@ -143,3 +174,42 @@ def test_redis_cache_graceful_roundtrip():
         assert ready is None or "k_unit_1" in ready
 
     asyncio.run(_run())
+
+
+def test_llm_failure_never_produces_a_grade(monkeypatch):
+    import asyncio
+    from models.llm_models import get_llm
+
+    llm = get_llm()
+
+    async def _boom(*_args, **_kwargs):
+        raise RuntimeError("cloud pool exhausted")
+
+    monkeypatch.setattr(llm, "generate_async", _boom)
+    turn = asyncio.run(
+        llm.agentic_turn_async(
+            candidate_answer="An index is a B-tree structure that lets the database locate matching rows without scanning the table.",
+            current_topic="Database Indexing",
+        )
+    )
+    assert turn["evaluation_pending"] is True
+    assert turn["spoken_question"]
+
+    review = asyncio.run(llm.code_review_async("Return daily totals", "SELECT 1 FROM unreviewed_code", "sql"))
+    assert review["score"] is None
+    assert review["review_unavailable"] is True
+
+
+def test_reply_without_scores_stays_ungraded(monkeypatch):
+    import asyncio
+    from models.llm_models import get_llm
+
+    llm = get_llm()
+
+    async def _no_scores(*_args, **_kwargs):
+        return "I am unable to rate this response."
+
+    monkeypatch.setattr(llm, "generate_async", _no_scores)
+    answer = "An ungraded reply about write-ahead logging that is unique to this test."
+    assert asyncio.run(llm.evaluate_answer_async("Explain WAL.", answer))["score"] is None
+    assert asyncio.run(llm.evaluate_communication_async(answer, "Explain WAL."))["overall"] is None

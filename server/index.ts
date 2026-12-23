@@ -14,6 +14,7 @@ import { createFullInterviewWithQuestions } from "./questionGenerator";
 import { startBackgroundCampusJobScanner, stopBackgroundCampusJobScanner } from "./careerOpsService";
 import { db, pool } from "./db";
 import { closeRedisConnections } from "./redis";
+import { isTrustedOriginUrl } from "./security";
 import { scheduledCampaigns } from "@shared/schema";
 import { and, eq } from "drizzle-orm";
 
@@ -23,22 +24,8 @@ const httpServer = createServer(app);
 httpServer.keepAliveTimeout = 65_000;
 httpServer.headersTimeout = 66_000;
 
-declare module "http" {
-  interface IncomingMessage {
-    rawBody: unknown;
-  }
-}
-
-app.use(
-  express.json({
-    limit: '2mb',
-    verify: (req, _res, buf) => {
-      req.rawBody = buf;
-    },
-  }),
-);
-
-app.use(express.raw({ type: ['audio/*', 'application/octet-stream'], limit: '25mb' }));
+// Raw audio bodies are parsed per-route (after authentication) in /api/transcribe
+app.use(express.json({ limit: '2mb' }));
 app.use(express.urlencoded({ limit: '2mb', extended: true }));
 app.use(cookieParser());
 
@@ -54,39 +41,16 @@ app.use("/api", (_req, res, next) => {
 });
 
 // Essential security headers + CSRF Origin / Fetch-Metadata guard for cookie mutations
-const ALLOWED_ORIGIN_HOSTS = new Set<string>([
-  "localhost",
-  "127.0.0.1",
-  "kitaghire.in",
-  "skillnoxai.kitaghire.in",
-  "www.kitaghire.in",
-  ...((process.env.CORS_ORIGINS || "")
-    .split(",")
-    .map((raw) => {
-      try {
-        return new URL(raw.trim()).hostname.toLowerCase();
-      } catch {
-        return raw.trim().toLowerCase();
-      }
-    })
-    .filter(Boolean)),
-]);
-
-function isTrustedOriginUrl(rawUrl: string | undefined): boolean {
-  if (!rawUrl) return false;
-  try {
-    const parsed = new URL(rawUrl);
-    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return false;
-    return ALLOWED_ORIGIN_HOSTS.has(parsed.hostname.toLowerCase());
-  } catch {
-    return false;
-  }
-}
-
 app.use((req, res, next) => {
   res.setHeader("X-Content-Type-Options", "nosniff");
   res.setHeader("X-Frame-Options", "SAMEORIGIN");
   res.setHeader("Referrer-Policy", "strict-origin-when-cross-origin");
+  res.setHeader("Permissions-Policy", "camera=(self), microphone=(self), display-capture=(self), geolocation=(), payment=(), usb=()");
+  // Structural directives only: they block framing, plugin and <base>/<form> hijacks without constraining app scripts
+  res.setHeader("Content-Security-Policy", "frame-ancestors 'self'; object-src 'self'; base-uri 'self'; form-action 'self'");
+  if (req.secure) {
+    res.setHeader("Strict-Transport-Security", "max-age=15552000");
+  }
 
   // Enforce Origin/Referer/Fetch-Metadata on state-changing cookie-authenticated requests
   const method = req.method.toUpperCase();
@@ -142,8 +106,10 @@ app.use((req, res, next) => {
 
   app.use((err: any, _req: Request, res: Response, _next: NextFunction) => {
     const status = err.status || err.statusCode || 500;
-    const message = err.message || "Internal Server Error";
-    console.error(`[ErrorHandler] ${status}: ${message}`, err.stack || err);
+    console.error(`[ErrorHandler] ${status}: ${err.message}`, err.stack || err);
+    if (res.headersSent) return _next(err);
+    // Internal failures can carry SQL, paths or upstream payloads; only client errors describe themselves
+    const message = status >= 500 ? "Internal Server Error" : err.message || "Request failed";
     res.status(status).json({ message });
   });
 

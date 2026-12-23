@@ -1,3 +1,4 @@
+import { cleanupTranscript } from "@/lib/speech-text";
 import { useState, useRef, useCallback, useEffect } from "react";
 
 export type ConnectionState = "disconnected" | "connecting" | "connected" | "reconnecting";
@@ -20,14 +21,15 @@ interface UseVoiceToTextReturn {
   testMicrophone: () => Promise<boolean>;
   getRecordedAudio: () => Promise<Blob | null>;
   setExternalStream: (stream: MediaStream | null) => void;
-  audioLevel: number;
+  audioLevelRef: React.MutableRefObject<number>;
   isUserSpeaking: boolean;
 }
 
 export function useVoiceToText(): UseVoiceToTextReturn {
   const [transcript, setTranscriptState] = useState("");
   const [isListening, setIsListening] = useState(false);
-  const [audioLevel, setAudioLevel] = useState<number>(0);
+  // A ref, not state: it changes several times a second and must not re-render the interview room
+  const audioLevelRef = useRef<number>(0);
   const [isUserSpeaking, setIsUserSpeaking] = useState<boolean>(false);
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const audioChunksRef = useRef<Blob[]>([]);
@@ -53,96 +55,14 @@ export function useVoiceToText(): UseVoiceToTextReturn {
   const vadIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const lastSpeechTimeRef = useRef<number>(0);
   const lastWebSpeechResultAtRef = useRef<number>(0);
-  const lastUiAudioLevelRef = useRef<number>(0);
-  const lastUiAudioEmitAtRef = useRef<number>(0);
+  // True once the browser recogniser has produced words for the current answer
+  const webSpeechActiveRef = useRef<boolean>(false);
   const whisperSyncingRef = useRef<boolean>(false);
   const lastWhisperSyncRef = useRef<number>(0);
   const attachedStreamRef = useRef<MediaStream | null>(null);
   const vadSourceRef = useRef<MediaStreamAudioSourceNode | null>(null);
   const recorderSessionIdRef = useRef<number>(0);
   const isRecognitionActiveRef = useRef<boolean>(false);
-
-  const TECH_TERM_MAP: Record<string, string> = {
-    "re act": "React",
-    "knowed": "Node",
-    "node jess": "Node.js",
-    "typescript": "TypeScript",
-    "javascript": "JavaScript",
-    "pay thon": "Python",
-    "sequel": "SQL",
-    "post grass": "PostgreSQL",
-    "mongodeebee": "MongoDB",
-    "express jess": "Express.js",
-    "skill knocks": "Skillnox",
-    "get hub": "GitHub",
-    "get lab": "GitLab",
-    "docker": "Docker",
-    "kubernetes": "Kubernetes",
-    "aws": "AWS",
-    "azure": "Azure",
-    "api": "API",
-    "rest api": "REST API",
-    "json": "JSON",
-    "html": "HTML",
-    "css": "CSS",
-    // Common misheard roll number patterns (Indian college IDs)
-    "23 jk": "23JK",
-    "twenty three jk": "23JK",
-    "23 j k": "23JK",
-    "24 jk": "24JK",
-    "twenty four jk": "24JK",
-    "1a": "1A",
-    "one a": "1A",
-    "05 h4": "05H4",
-    "05 i7": "05I7",
-    "05 h 4": "05H4",
-    "05 i 7": "05I7",
-    "zero five": "05",
-    "o five": "05",
-    // Common tech terms said with Indian accent
-    "my sequel": "MySQL",
-    "no js": "Node.js",
-    "express js": "Express.js",
-    "next js": "Next.js",
-    "react js": "React.js",
-    "angular js": "AngularJS",
-    "mongo db": "MongoDB",
-    "no sequel": "NoSQL",
-    "github": "GitHub",
-    "gitlab": "GitLab",
-    "vs code": "VS Code",
-    "c++": "C++",
-    "c sharp": "C#"
-  };
-
-  /**
-   * Normalize roll numbers spoken as separate characters back into
-   * a contiguous alphanumeric string. Handles patterns like:
-   *   "23 JK 1A 05 H4" → "23JK1A05H4"
-   *   "twenty three JK one A zero five I seven" → "23JK1A05I7"
-   */
-  const normalizeRollNumbers = (text: string): string => {
-    // Pattern: sequences of 2-digit numbers and 1-2 char alpha groups that look like roll numbers
-    // Match "23 JK 1A 05 H4" style fragmented roll numbers
-    return text.replace(
-      /\b(2[34])\s*([Jj][Kk])\s*(1\s*[Aa])\s*(0\s*[0-9])\s*([A-Za-z]\s*[0-9A-Za-z]?)\b/g,
-      (_, yr, jk, oneA, twoDigit, tail) => {
-        return (yr + jk + oneA + twoDigit + tail).replace(/\s+/g, '').toUpperCase();
-      }
-    );
-  };
-
-  const cleanupTranscript = (text: string) => {
-    let cleaned = text;
-    // 1. Apply term map substitutions
-    Object.entries(TECH_TERM_MAP).forEach(([misheard, correct]) => {
-      const regex = new RegExp(`\\b${misheard}\\b`, 'gi');
-      cleaned = cleaned.replace(regex, correct);
-    });
-    // 2. Normalize fragmented roll numbers
-    cleaned = normalizeRollNumbers(cleaned);
-    return cleaned;
-  };
 
   const clearRestartTimer = () => {
     if (restartTimerRef.current) {
@@ -213,6 +133,9 @@ export function useVoiceToText(): UseVoiceToTextReturn {
     };
 
     recognition.onresult = (event: SpeechRecognitionEvent) => {
+      // stop() still delivers a last result; after a pause it belongs to an answer already submitted
+      if (pausedRef.current) return;
+      webSpeechActiveRef.current = true;
       consecutiveEmptyRestartsRef.current = 0;
       restartDelayRef.current = 300;
       lastSpeechTimeRef.current = Date.now();
@@ -258,6 +181,8 @@ export function useVoiceToText(): UseVoiceToTextReturn {
         // Fallback between en-IN and en-US
         speechLangRef.current = speechLangRef.current === "en-IN" ? "en-US" : "en-IN";
         console.warn(`[VoiceToText] Network error on speech endpoint, switching to ${speechLangRef.current}`);
+        // Let the Whisper sync, which covers the whole recording, take over until results flow again
+        webSpeechActiveRef.current = false;
         setConnectionState("reconnecting");
       } else if (errType === 'no-speech') {
         noSpeechRestartRef.current = true;
@@ -306,7 +231,7 @@ export function useVoiceToText(): UseVoiceToTextReturn {
       isRecognitionActiveRef.current = true;
       setIsListening(true);
       setConnectionState("connected");
-      if (typeof window !== "undefined") {
+      if (import.meta.env.DEV) {
         (window as any).__skillnoxSpeech = recognition;
         (window as any).__simulateCandidateSpeech = (text: string, isFinal = true) => {
           if (recognition.onresult) {
@@ -326,7 +251,7 @@ export function useVoiceToText(): UseVoiceToTextReturn {
   }, []);
 
   useEffect(() => {
-    if (typeof window !== "undefined") {
+    if (import.meta.env.DEV) {
       (window as any).__injectTranscript = (text: string) => {
         finalTranscriptRef.current = text;
         currentSessionFinalRef.current = "";
@@ -580,7 +505,7 @@ export function useVoiceToText(): UseVoiceToTextReturn {
     mediaRecorderRef.current = null;
     audioChunksRef.current = [];
     setIsUserSpeaking(false);
-    setAudioLevel(0);
+    audioLevelRef.current = 0;
     setIsListening(false);
   }, []);
 
@@ -606,6 +531,7 @@ export function useVoiceToText(): UseVoiceToTextReturn {
     finalTranscriptRef.current = "";
     currentSessionFinalRef.current = "";
     lastProcessedIndexRef.current = 0;
+    webSpeechActiveRef.current = false;
     // NOTE: Audio chunks and MediaRecorder are managed by getRecordedAudio()
     // which does a proper stop-flush-restart cycle. Do NOT clear chunks here
     // to avoid race conditions with the recorder's ondataavailable events.
@@ -634,6 +560,7 @@ export function useVoiceToText(): UseVoiceToTextReturn {
     finalTranscriptRef.current = "";
     currentSessionFinalRef.current = "";
     lastProcessedIndexRef.current = 0;
+    webSpeechActiveRef.current = false;
     consecutiveEmptyRestartsRef.current = 0;
     restartDelayRef.current = 300;
     setIsListening(false);
@@ -829,25 +756,24 @@ export function useVoiceToText(): UseVoiceToTextReturn {
   // Real-time Audio Level & Hardware VAD (Voice Activity Detection)
   useEffect(() => {
     if (!isListening) {
-      setAudioLevel(0);
+      audioLevelRef.current = 0;
       setIsUserSpeaking(false);
       return;
     }
 
     const interval = setInterval(() => {
-      if (analyserRef.current && isListening) {
+      if (!analyserRef.current) {
+        if (Date.now() - lastSpeechTimeRef.current > 2500) setIsUserSpeaking(false);
+        return;
+      }
+      if (isListening) {
         try {
           const dataArray = new Uint8Array(analyserRef.current.frequencyBinCount);
           analyserRef.current.getByteFrequencyData(dataArray);
           const sum = dataArray.reduce((acc, val) => acc + val, 0);
           const avg = sum / dataArray.length;
           const normalized = Math.min(100, Math.round((avg / 128) * 100));
-          const nowMs = Date.now();
-          if (Math.abs(normalized - lastUiAudioLevelRef.current) >= 12 || (nowMs - lastUiAudioEmitAtRef.current >= 450 && normalized !== lastUiAudioLevelRef.current)) {
-            lastUiAudioLevelRef.current = normalized;
-            lastUiAudioEmitAtRef.current = nowMs;
-            setAudioLevel(normalized);
-          }
+          audioLevelRef.current = normalized;
 
           // Highly sensitive natural conversational threshold (level >= 2) with 2500ms natural speech pause hold
           if (normalized >= 2) {
@@ -878,13 +804,15 @@ export function useVoiceToText(): UseVoiceToTextReturn {
 
       const now = Date.now();
       // Skip background full-buffer Whisper re-upload when Web Speech is actively streaming words
-      const webSpeechHealthy = now - lastWebSpeechResultAtRef.current < 3500;
+      // Mixing both would repeat words: a browser result always restates its whole session
+      const webSpeechHealthy = webSpeechActiveRef.current || now - lastWebSpeechResultAtRef.current < 3500;
       if (!webSpeechHealthy && now - lastSpeechTimeRef.current < 3500 && now - lastWhisperSyncRef.current >= 2400) {
         const mime = mediaRecorderRef.current?.mimeType || 'audio/webm';
         const sliceBlob = new Blob([...audioChunksRef.current], { type: mime });
         if (sliceBlob.size > 2000) {
           whisperSyncingRef.current = true;
           lastWhisperSyncRef.current = now;
+          const recordingId = recorderSessionIdRef.current;
 
           fetch('/api/transcribe', {
             method: 'POST',
@@ -895,6 +823,8 @@ export function useVoiceToText(): UseVoiceToTextReturn {
           })
             .then(res => res.ok ? res.json() : null)
             .then(data => {
+              // The answer may have been submitted, or the browser recogniser recovered, during the upload
+              if (pausedRef.current || webSpeechActiveRef.current || recorderSessionIdRef.current !== recordingId) return;
               if (data?.text && data.text.trim()) {
                 const rawTrim = data.text.trim();
                 if (WHISPER_NOISE_PHRASES.has(rawTrim.toLowerCase())) {
@@ -950,7 +880,7 @@ export function useVoiceToText(): UseVoiceToTextReturn {
     testMicrophone,
     getRecordedAudio,
     setExternalStream,
-    audioLevel,
+    audioLevelRef,
     isUserSpeaking,
   };
 }

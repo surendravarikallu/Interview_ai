@@ -17,7 +17,6 @@ const allowlist = [
   "nodemailer",
   "ws",
   "zod",
-  "zod-validation-error",
 ];
 
 async function safeSwapFile(tmpPath: string, targetPath: string) {

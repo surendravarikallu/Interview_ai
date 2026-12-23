@@ -3,6 +3,11 @@ import { users, interviews, interviewQuestions } from './shared/schema';
 import { eq, sql } from 'drizzle-orm';
 import bcrypt from 'bcryptjs';
 
+const initialPassword = process.env.INITIAL_STUDENT_PASSWORD || '';
+if (initialPassword.length < 8) {
+  throw new Error('Set INITIAL_STUDENT_PASSWORD (8+ characters) before running this script.');
+}
+
 async function run() {
   process.env.DATABASE_URL = 'postgresql://postgres:admin@127.0.0.1:5432/interviewai';
 
@@ -59,7 +64,7 @@ async function run() {
       }).where(eq(users.id, userId));
       console.log(`🔄 Updated slot date to TODAY for ${rollUpper} (ID: ${userId})`);
     } else {
-      const hashedPassword = await bcrypt.hash('password123', 10);
+      const hashedPassword = await bcrypt.hash(initialPassword, 10);
       const [newUser] = await db.insert(users).values({
         rollNumber: rollUpper,
         firstName: rollUpper,

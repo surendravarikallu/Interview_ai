@@ -222,7 +222,7 @@ export default function Landing() {
               <span className="font-heading text-xl font-extrabold tracking-tight text-slate-900 dark:text-white">
                 Skillnox
               </span>
-              <span className="text-[10px] font-mono font-bold uppercase tracking-widest text-blue-600 dark:text-blue-400">
+              <span className="text-[10px] font-mono font-bold uppercase tracking-widest text-blue-700 dark:text-blue-400">
                 AI
               </span>
             </div>
@@ -334,7 +334,7 @@ export default function Landing() {
                         <span className="font-heading text-base sm:text-lg font-bold tracking-tight text-slate-800 dark:text-slate-200">
                           {item.front}
                         </span>
-                        <span className="text-[9px] font-mono text-blue-600 dark:text-blue-400 opacity-85">
+                        <span className="text-[9px] font-mono text-blue-700 dark:text-blue-400 opacity-85">
                           Campus Partner
                         </span>
                       </div>
@@ -343,7 +343,7 @@ export default function Landing() {
                     {/* Back Face (Rotated 180deg) */}
                     <div className="logo-face logo-back bg-blue-50/90 dark:bg-slate-800/95 border border-blue-200 dark:border-blue-900/60 rounded-xl shadow-sm">
                       <div className="flex flex-col items-center">
-                        <span className="font-heading text-base sm:text-lg font-bold tracking-tight text-blue-600 dark:text-blue-400">
+                        <span className="font-heading text-base sm:text-lg font-bold tracking-tight text-blue-700 dark:text-blue-400">
                           {item.back}
                         </span>
                         <span className="text-[9px] font-mono text-slate-500 dark:text-slate-400">
@@ -371,44 +371,31 @@ export default function Landing() {
       <section
         id="agents-stack"
         ref={blueprintSectionRef}
-        className="relative h-[210vh] bg-[#F8FAFC] dark:bg-[#070A11] border-b border-slate-200 dark:border-slate-800/80"
+        className="relative py-16 lg:py-20 bg-[#F8FAFC] dark:bg-[#070A11] border-b border-slate-200 dark:border-slate-800/80"
       >
-        {/* Sticky 100vh Viewport */}
-        <div className="sticky top-16 h-[calc(100vh-4rem)] overflow-hidden flex flex-col justify-center items-center px-4 sm:px-6 lg:px-8">
-          {/* Desktop Pinned Zoom-Out Assembly (hidden on mobile) */}
+        <div className="flex flex-col justify-center items-center px-4 sm:px-6 lg:px-8">
+          {/* Desktop 6-Agent Bento Grid (immediately visible, no scroll-jack gap) */}
           <div className="hidden lg:flex flex-col items-center justify-center w-full max-w-7xl relative z-10 py-2">
-            {/* Header: Fades in as user scrolls into the section */}
-            <motion.div
-              style={{ opacity: headerOpacity, willChange: "opacity" }}
-              className="text-center max-w-2xl mx-auto mb-4 space-y-1.5 shrink-0"
-            >
-              <div className="inline-flex items-center gap-1.5 px-3 py-0.5 rounded-full bg-blue-500/10 text-blue-600 dark:text-blue-400 text-[11px] font-mono font-bold uppercase tracking-wider border border-blue-500/20">
+            <div className="text-center max-w-2xl mx-auto mb-8 space-y-1.5 shrink-0">
+              <div className="inline-flex items-center gap-1.5 px-3 py-0.5 rounded-full bg-blue-500/10 text-blue-700 dark:text-blue-400 text-[11px] font-mono font-bold uppercase tracking-wider border border-blue-500/20">
                 Autonomous Agent Stack • Closed-Loop Placement Pipeline
               </div>
               <h2 className="font-heading text-2xl sm:text-3xl font-bold tracking-tight text-slate-900 dark:text-white">
                 Six specialized agents. One autonomous placement loop.
               </h2>
-            </motion.div>
+            </div>
 
-            {/* Matrix Container holding the Blueprint Tiles + Central Morphing Card */}
+            {/* Matrix Container holding the 6 Agent Blueprint Tiles */}
             <div className="relative w-full max-w-7xl">
               {/* ================= ROW 1 (Top Cards: Tutor, MasterMind, Proctor, Connect) ================= */}
-              <motion.div
-                style={{
-                  y: topRowY,
-                  scale: rowScale,
-                  opacity: rowOpacity,
-                  willChange: "transform, opacity",
-                }}
-                className="grid grid-cols-12 gap-3 mb-3 transform-gpu"
-              >
+              <div className="grid grid-cols-12 gap-3 mb-3">
                 {/* 1. Skillnox Tutor (Col 2, Light Surface) */}
                 <div
                   className="col-span-2 rounded-2xl bg-white dark:bg-slate-900 text-slate-900 dark:text-white p-4 flex flex-col justify-between shadow-sm border border-slate-200 dark:border-slate-800 h-[255px]"
                 >
                   <div className="space-y-1">
                     <div className="flex items-center justify-between">
-                      <span className="text-[10px] font-mono font-bold uppercase tracking-wider text-amber-600 dark:text-amber-400">
+                      <span className="text-[10px] font-mono font-bold uppercase tracking-wider text-amber-700 dark:text-amber-400">
                         Upskill · Mentor
                       </span>
                       <span className="text-xs opacity-60">↗</span>
@@ -422,7 +409,7 @@ export default function Landing() {
                   <div className="my-2 p-2.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 space-y-1.5">
                     <div className="flex items-center justify-between text-xs font-bold text-slate-800 dark:text-slate-200">
                       <div className="flex items-center gap-1.5">
-                        <GraduationCap className="w-3.5 h-3.5 text-amber-500" />
+                        <GraduationCap className="w-3.5 h-3.5 text-amber-700 dark:text-amber-400" />
                         <span className="text-[11px]">Curriculum Drill</span>
                       </div>
                       <div className="w-2.5 h-2.5 rounded-full bg-amber-400" />
@@ -430,7 +417,7 @@ export default function Landing() {
                     <p className="text-[10px] text-slate-500 dark:text-slate-400 truncate">
                       DBMS Indexing &amp; OOP Concepts
                     </p>
-                    <div className="text-[9px] text-amber-600 dark:text-amber-400 font-mono font-bold">
+                    <div className="text-[9px] text-amber-700 dark:text-amber-400 font-mono font-bold">
                       ★ Personalized Mentorship
                     </div>
                   </div>
@@ -494,7 +481,7 @@ export default function Landing() {
                 <div className="col-span-3 rounded-2xl bg-white dark:bg-slate-900 text-slate-900 dark:text-white p-4 flex flex-col justify-between shadow-sm border border-slate-200 dark:border-slate-800 h-[255px]">
                   <div className="space-y-1">
                     <div className="flex items-center justify-between">
-                      <span className="text-[10px] font-mono font-bold uppercase tracking-wider text-emerald-600 dark:text-emerald-400">
+                      <span className="text-[10px] font-mono font-bold uppercase tracking-wider text-emerald-700 dark:text-emerald-400">
                         Verify · Anti-Cheat
                       </span>
                       <span className="text-xs opacity-60">↗</span>
@@ -507,12 +494,12 @@ export default function Landing() {
 
                   <div className="my-2 p-2.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 space-y-1.5">
                     <div className="flex items-center justify-between text-xs font-bold">
-                      <span className="flex items-center gap-1.5 text-blue-600 dark:text-blue-400 text-[11px]">
+                      <span className="flex items-center gap-1.5 text-blue-700 dark:text-blue-400 text-[11px]">
                         <ShieldCheck className="w-3.5 h-3.5" /> Integrity Monitor
                       </span>
                       <div className="flex items-center gap-1.5">
                         <span className="w-2 h-2 rounded-full bg-emerald-500" />
-                        <span className="text-emerald-600 dark:text-emerald-400 font-mono text-[10px]">100%</span>
+                        <span className="text-emerald-700 dark:text-emerald-400 font-mono text-[10px]">100%</span>
                       </div>
                     </div>
                     <div className="flex items-center justify-center py-1">
@@ -568,25 +555,17 @@ export default function Landing() {
                     Email-only compliance
                   </span>
                 </div>
-              </motion.div>
+              </div>
 
               {/* ================= ROW 2 (Bottom Cards: Search & Match, 360 Loop, Campus Talent) ================= */}
-              <motion.div
-                style={{
-                  y: bottomRowY,
-                  scale: rowScale,
-                  opacity: rowOpacity,
-                  willChange: "transform, opacity",
-                }}
-                className="grid grid-cols-12 gap-3 transform-gpu"
-              >
+              <div className="grid grid-cols-12 gap-3">
                 {/* 5. Search & Match (Col 4, Light Surface) */}
                 <div
                   className="col-span-4 rounded-2xl bg-white dark:bg-slate-900 text-slate-900 dark:text-white p-5 flex flex-col justify-between shadow-sm border border-slate-200 dark:border-slate-800 h-[275px]"
                 >
                   <div className="space-y-1">
                     <div className="flex items-center justify-between">
-                      <span className="text-[10px] font-mono font-bold uppercase tracking-wider text-blue-600 dark:text-blue-400">
+                      <span className="text-[10px] font-mono font-bold uppercase tracking-wider text-blue-700 dark:text-blue-400">
                         Source · Rank
                       </span>
                       <span className="text-xs opacity-60">↗</span>
@@ -600,16 +579,16 @@ export default function Landing() {
                   <div className="my-2 p-3 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 space-y-1.5 relative overflow-hidden">
                     <div className="flex justify-between text-[11px] font-bold">
                       <span>Candidate Match</span>
-                      <span className="text-emerald-600 dark:text-emerald-400 font-mono tabular-nums">94% Fit</span>
+                      <span className="text-emerald-700 dark:text-emerald-400 font-mono tabular-nums">94% Fit</span>
                     </div>
                     <div className="w-full bg-slate-200 dark:bg-slate-800 h-1.5 rounded-full overflow-hidden">
                       <div className="bg-blue-600 dark:bg-blue-400 h-full w-[94%]" />
                     </div>
                     <div className="flex flex-wrap gap-1 pt-0.5">
-                      <span className="text-[9px] px-1.5 py-0.5 rounded bg-white dark:bg-slate-900 border text-blue-600 dark:text-blue-400 font-mono">
+                      <span className="text-[9px] px-1.5 py-0.5 rounded bg-white dark:bg-slate-900 border text-blue-700 dark:text-blue-400 font-mono">
                         PostgreSQL
                       </span>
-                      <span className="text-[9px] px-1.5 py-0.5 rounded bg-white dark:bg-slate-900 border text-blue-600 dark:text-blue-400 font-mono">
+                      <span className="text-[9px] px-1.5 py-0.5 rounded bg-white dark:bg-slate-900 border text-blue-700 dark:text-blue-400 font-mono">
                         System Design
                       </span>
                     </div>
@@ -657,7 +636,7 @@ export default function Landing() {
                 >
                   <div className="space-y-1">
                     <div className="flex items-center justify-between">
-                      <span className="text-[10px] font-mono font-bold uppercase tracking-wider text-blue-600 dark:text-blue-400">
+                      <span className="text-[10px] font-mono font-bold uppercase tracking-wider text-blue-700 dark:text-blue-400">
                         Placed Graduates
                       </span>
                       <span className="text-xs opacity-60">↗</span>
@@ -670,7 +649,7 @@ export default function Landing() {
 
                   <div className="my-2 p-3 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 space-y-2">
                     <div className="flex items-center gap-2">
-                      <div className="w-7 h-7 rounded-lg bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 flex items-center justify-center font-bold text-xs">
+                      <div className="w-7 h-7 rounded-lg bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 flex items-center justify-center font-bold text-xs">
                         <CheckCircle2 className="w-4 h-4" />
                       </div>
                       <div>
@@ -678,7 +657,7 @@ export default function Landing() {
                         <div className="text-[9px] text-slate-500 dark:text-slate-400">Verified by Placement Cell</div>
                       </div>
                     </div>
-                    <div className="flex items-center justify-between text-[9px] font-mono text-blue-600 dark:text-blue-400 pt-1 border-t border-slate-200/60 dark:border-slate-800/60">
+                    <div className="flex items-center justify-between text-[9px] font-mono text-blue-700 dark:text-blue-400 pt-1 border-t border-slate-200/60 dark:border-slate-800/60">
                       <span>Tier-1 Shortlist</span>
                       <span>100% Verifiable</span>
                     </div>
@@ -688,58 +667,14 @@ export default function Landing() {
                     Faculty-certified portfolios
                   </span>
                 </div>
-              </motion.div>
-
-              {/* ================= CENTRAL TRANSFORMING CARD (Lightweight GPU Transform) ================= */}
-              <motion.div
-                style={{
-                  scale: centerScale,
-                  opacity: centerCardOpacity,
-                  x: "-50%",
-                  y: "-50%",
-                  willChange: "transform, opacity",
-                }}
-                className={cn(
-                  "absolute top-1/2 left-1/2 z-30 w-full max-w-lg rounded-3xl bg-slate-950 text-white border border-blue-500/45 shadow-2xl p-7 flex flex-col justify-between overflow-hidden transform-gpu",
-                  centerInteractive ? "pointer-events-auto" : "pointer-events-none"
-                )}
-              >
-
-                {/* Text Content that fades out as the card shrinks */}
-                <motion.div style={{ opacity: centerTextOpacity }} className="space-y-3 relative z-10">
-                  <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-blue-500/20 text-blue-300 text-[10px] font-mono font-bold uppercase tracking-wider">
-                    <span className="w-2 h-2 rounded-full bg-emerald-400" />
-                    THE WHOLE CAMPUS STACK
-                  </div>
-                  <h3 className="font-heading text-2xl sm:text-3xl font-black tracking-tight text-white leading-tight">
-                    Every step of the campus placement drive, handled.
-                  </h3>
-                  <p className="text-xs text-slate-300 leading-relaxed">
-                    Search & Match, Connect, MasterMind, Proctor, Tutor, and Talent unified into one autonomous placement readiness loop.
-                  </p>
-                  <div className="pt-2 flex items-center gap-2 text-[11px] font-mono text-blue-300">
-                    <span>Scroll to expand the 6 specialized agents</span>
-                    <ChevronDown className="w-3.5 h-3.5" />
-                  </div>
-                </motion.div>
-
-                {/* Center Emblem that fades in and fills the shrunk tile */}
-                <motion.div
-                  style={{ scale: centerLogoScale, opacity: centerLogoOpacity }}
-                  className="absolute inset-0 flex items-center justify-center pointer-events-none"
-                >
-                  <div className="w-14 h-14 rounded-2xl bg-blue-600 flex items-center justify-center text-white font-black text-2xl shadow-xl border border-white/20">
-                    S
-                  </div>
-                </motion.div>
-              </motion.div>
+              </div>
             </div>
           </div>
 
           {/* Mobile Fluid Bento Grid (Fallback for mobile/tablet screens) */}
-          <div className="lg:hidden w-full max-w-xl mx-auto py-8 space-y-4 overflow-y-auto max-h-[85vh] relative z-10">
+          <div className="lg:hidden w-full max-w-xl mx-auto py-12 space-y-4 relative z-10">
             <div className="text-center space-y-1 mb-4">
-              <span className="text-[10px] font-mono font-bold uppercase text-blue-600 dark:text-blue-400">
+              <span className="text-[10px] font-mono font-bold uppercase text-blue-700 dark:text-blue-400">
                 Autonomous Agent Stack
               </span>
               <h3 className="font-heading text-xl font-bold">Six specialized agents. One loop.</h3>
@@ -771,7 +706,7 @@ export default function Landing() {
 
             {/* Mobile Stack: Proctor */}
             <div className="rounded-2xl bg-white dark:bg-slate-900 p-5 space-y-3 border border-slate-200 dark:border-slate-800 shadow-md">
-              <span className="text-[10px] font-mono font-bold uppercase text-emerald-600 dark:text-emerald-400">Proctor</span>
+              <span className="text-[10px] font-mono font-bold uppercase text-emerald-700 dark:text-emerald-400">Proctor</span>
               <h4 className="font-heading text-lg font-bold">Verify & Anti-Cheat</h4>
               <p className="text-xs text-slate-500 dark:text-slate-400">
                 Continuous gaze tracking, tab-switch telemetry, and anti-proxy verification for drive integrity.
@@ -780,7 +715,7 @@ export default function Landing() {
 
             {/* Mobile Stack: Search & Match */}
             <div className="rounded-2xl bg-white dark:bg-slate-900 p-5 space-y-3 border border-slate-200 dark:border-slate-800 shadow-md">
-              <span className="text-[10px] font-mono font-bold uppercase text-blue-600 dark:text-blue-400">Search & Match</span>
+              <span className="text-[10px] font-mono font-bold uppercase text-blue-700 dark:text-blue-400">Search & Match</span>
               <h4 className="font-heading text-lg font-bold">Source & Rank</h4>
               <p className="text-xs text-slate-500 dark:text-slate-400">
                 Batch resume parsing against company JDs with explainable fit scores.
@@ -795,7 +730,7 @@ export default function Landing() {
                 <p className="text-[10px] text-slate-400">Email campaigns & test links.</p>
               </div>
               <div className="rounded-2xl bg-white dark:bg-slate-900 p-4 space-y-1 border border-slate-200 dark:border-slate-800">
-                <span className="text-[9px] font-mono text-amber-500 uppercase font-bold">Tutor</span>
+                <span className="text-[9px] font-mono text-amber-700 dark:text-amber-400 uppercase font-bold">Tutor</span>
                 <h5 className="font-bold text-sm">Upskill</h5>
                 <p className="text-[10px] text-slate-500 dark:text-slate-400">Personalized drills on weak topics.</p>
               </div>
@@ -810,7 +745,7 @@ export default function Landing() {
         <div className="max-w-7xl mx-auto space-y-16">
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-12 items-center">
             <div className="lg:col-span-6 space-y-6">
-              <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-indigo-500/10 text-cyan-400 text-xs font-mono font-bold">
+              <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-blue-500/10 text-sky-400 text-xs font-mono font-bold">
                 <Cpu className="w-3.5 h-3.5" /> GROQ LPU CONVERSATIONAL REASONING
               </div>
               <h2 className="font-heading text-3xl sm:text-5xl font-black tracking-tight leading-tight">
@@ -822,7 +757,7 @@ export default function Landing() {
 
               <div className="space-y-4 pt-2">
                 <div className="flex items-start gap-3.5 p-4 rounded-2xl bg-slate-950/80 border border-slate-800">
-                  <div className="w-8 h-8 rounded-lg bg-indigo-500/20 text-indigo-400 flex items-center justify-center font-bold text-xs shrink-0">
+                  <div className="w-8 h-8 rounded-lg bg-blue-500/20 text-blue-400 flex items-center justify-center font-bold text-xs shrink-0">
                     01
                   </div>
                   <div>
@@ -862,9 +797,9 @@ export default function Landing() {
             {/* Interactive Dialogue Terminal Preview */}
             <div className="lg:col-span-6">
               <div className="rounded-3xl bg-slate-950 border border-slate-800 p-6 shadow-2xl space-y-4 relative overflow-hidden">
-                <div className="flex items-center justify-between pb-3 border-b border-slate-800 text-xs font-mono">
-                  <span className="text-slate-400 flex items-center gap-2">
-                    <span className="w-2.5 h-2.5 rounded-full bg-emerald-400 animate-pulse" />
+                <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-800 text-xs font-mono">
+                  <span className="text-slate-400 flex items-center gap-2 text-[11px] sm:text-xs">
+                    <span className="w-2.5 h-2.5 rounded-full bg-emerald-400 animate-pulse shrink-0" />
                     LIVE SOCRATIC CONVERSATION
                   </span>
                   <div className="flex items-center gap-2">
@@ -886,7 +821,7 @@ export default function Landing() {
                 <div className="p-4 rounded-2xl bg-slate-900/90 border border-slate-800 space-y-2 relative">
                   <div className="flex items-center justify-between text-[11px] font-mono text-cyan-400">
                     <span className="flex items-center gap-1.5">
-                      <Cpu className="w-3.5 h-3.5 text-indigo-400" />
+                      <Cpu className="w-3.5 h-3.5 text-blue-400" />
                       SKILLNOX MASTERMIND
                     </span>
                     <Badge variant="outline" className="border-cyan-500/30 text-cyan-400 text-[9px] font-mono">
@@ -899,15 +834,15 @@ export default function Landing() {
                 </div>
 
                 {/* Student Spoken Answer */}
-                <div className="p-4 rounded-2xl bg-indigo-950/40 border border-indigo-900/40 space-y-2 ml-4">
-                  <div className="flex items-center justify-between text-[11px] font-mono text-indigo-300">
+                <div className="p-4 rounded-2xl bg-blue-950/40 border border-blue-900/40 space-y-2 ml-4">
+                  <div className="flex items-center justify-between text-[11px] font-mono text-blue-300">
                     <span className="flex items-center gap-1.5">
                       <Mic className="w-3.5 h-3.5 text-emerald-400 animate-pulse" />
                       STUDENT VERBAL RESPONSE
                     </span>
                     <span className="text-[10px] text-emerald-400 font-mono">VAD 1.2s</span>
                   </div>
-                  <p className="text-xs text-indigo-100 leading-relaxed italic font-sans">
+                  <p className="text-xs text-blue-100 leading-relaxed italic font-sans">
                     &ldquo;Because of the leftmost prefix rule in composite B-Trees, the engine will filter on the first column first. Since both columns are equality comparisons, either index works, but high-cardinality first reduces sub-branch traversal.&rdquo;
                   </p>
                 </div>
@@ -932,7 +867,7 @@ export default function Landing() {
       <section id="metrics" className="py-24 px-4 bg-white dark:bg-[#070B12] border-t border-slate-200 dark:border-slate-800">
         <div className="max-w-7xl mx-auto space-y-16">
           <div className="text-center max-w-3xl mx-auto space-y-3">
-            <span className="text-xs font-mono font-bold uppercase tracking-widest text-blue-600 dark:text-blue-400">
+            <span className="text-xs font-mono font-bold uppercase tracking-widest text-blue-700 dark:text-blue-400">
               Campus Placement Results
             </span>
             <h2 className="font-heading text-3xl sm:text-5xl font-black tracking-tight text-slate-900 dark:text-white">
@@ -957,7 +892,7 @@ export default function Landing() {
                     <div className="text-xs line-through text-slate-400 font-mono tabular-nums">
                       Manual: {m.manual}
                     </div>
-                    <div className="text-3xl font-heading font-black tabular-nums text-blue-600 dark:text-blue-400 mt-0.5">
+                    <div className="text-3xl font-heading font-black tabular-nums text-blue-700 dark:text-blue-400 mt-0.5">
                       {m.withAi}
                     </div>
                   </div>
@@ -1085,7 +1020,7 @@ export default function Landing() {
       <section id="stories" className="py-24 px-4 bg-white dark:bg-[#070B12] border-t border-slate-200 dark:border-slate-800">
         <div className="max-w-7xl mx-auto space-y-12">
           <div className="text-center max-w-2xl mx-auto space-y-3">
-            <span className="text-xs font-mono font-bold uppercase tracking-widest text-blue-600 dark:text-blue-400">
+            <span className="text-xs font-mono font-bold uppercase tracking-widest text-blue-700 dark:text-blue-400">
               Campus Testimonials
             </span>
             <h2 className="font-heading text-3xl sm:text-5xl font-black tracking-tight text-slate-900 dark:text-white">
@@ -1108,7 +1043,7 @@ export default function Landing() {
                   )}
                 >
                   <div>
-                    <div className="text-[10px] font-mono font-bold uppercase tracking-wider text-blue-600 dark:text-blue-400">
+                    <div className="text-[10px] font-mono font-bold uppercase tracking-wider text-blue-700 dark:text-blue-400">
                       0{idx + 1} • {item.badge}
                     </div>
                     <div className="text-sm font-bold text-slate-900 dark:text-white mt-0.5">
@@ -1118,7 +1053,7 @@ export default function Landing() {
                       {item.role}
                     </div>
                   </div>
-                  <ChevronRight className={cn("w-4 h-4 transition-transform", activeStory === idx ? "text-blue-600 dark:text-blue-400 translate-x-1" : "opacity-40")} />
+                  <ChevronRight className={cn("w-4 h-4 transition-transform", activeStory === idx ? "text-blue-700 dark:text-blue-400 translate-x-1" : "opacity-40")} />
                 </button>
               ))}
             </div>
@@ -1171,7 +1106,7 @@ export default function Landing() {
       <section id="faq" className="py-24 px-4 bg-slate-50 dark:bg-[#090D16] border-t border-slate-200 dark:border-slate-800">
         <div className="max-w-4xl mx-auto space-y-12">
           <div className="text-center space-y-3">
-            <span className="text-xs font-mono font-bold uppercase tracking-widest text-blue-600 dark:text-blue-400">
+            <span className="text-xs font-mono font-bold uppercase tracking-widest text-blue-700 dark:text-blue-400">
               Frequently Asked Questions
             </span>
             <h2 className="font-heading text-3xl sm:text-4xl font-black tracking-tight text-slate-900 dark:text-white">

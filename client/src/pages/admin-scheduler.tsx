@@ -214,7 +214,7 @@ export default function AdminScheduler() {
                     <Button
                       onClick={() => approveSlotsMutation.mutate()}
                       disabled={approveSlotsMutation.isPending}
-                      className="rounded-xl px-6 h-12 bg-emerald-600 hover:bg-emerald-700 font-bold shadow-lg shadow-emerald-600/20 text-white"
+                      className="rounded-xl px-6 h-12 bg-emerald-700 hover:bg-emerald-800 font-bold shadow-lg shadow-emerald-600/20 text-white"
                     >
                       <CheckCheck className="w-5 h-5 mr-2" />
                       {approveSlotsMutation.isPending ? "Committing Slots..." : "Approve & Commit Slots"}
@@ -231,11 +231,11 @@ export default function AdminScheduler() {
                   </div>
                   <div>
                     <span className="text-[10px] font-bold uppercase tracking-widest text-muted-foreground block mb-1">Slots Assigned</span>
-                    <span className="text-2xl font-bold tabular-nums text-emerald-600 dark:text-emerald-400">{draftProposal.scheduledCount}</span>
+                    <span className="text-2xl font-bold tabular-nums text-emerald-700 dark:text-emerald-400">{draftProposal.scheduledCount}</span>
                   </div>
                   <div>
                     <span className="text-[10px] font-bold uppercase tracking-widest text-muted-foreground block mb-1">Unassigned</span>
-                    <span className="text-2xl font-bold tabular-nums text-amber-600 dark:text-amber-400">{draftProposal.unassignedCount}</span>
+                    <span className="text-2xl font-bold tabular-nums text-amber-700 dark:text-amber-400">{draftProposal.unassignedCount}</span>
                   </div>
                   <div>
                     <span className="text-[10px] font-black uppercase tracking-widest text-muted-foreground block mb-1">Daily Operating Window</span>
@@ -246,7 +246,7 @@ export default function AdminScheduler() {
                 {/* Proposed Slots Table */}
                 <div className="space-y-3">
                   <h4 className="text-xs font-black uppercase tracking-wider text-muted-foreground flex items-center gap-2">
-                    <Clock className="w-4 h-4 text-amber-500" /> Proposed Student Slot Allotments Preview ({draftProposal.proposedSlots?.length || 0})
+                    <Clock className="w-4 h-4 text-amber-700 dark:text-amber-400" /> Proposed Student Slot Allotments Preview ({draftProposal.proposedSlots?.length || 0})
                   </h4>
                   <div className="max-h-72 overflow-y-auto rounded-2xl border border-border/80 bg-background/50 divide-y divide-border/60">
                     {draftProposal.proposedSlots?.map((slot: any, idx: number) => (
@@ -325,9 +325,9 @@ export default function AdminScheduler() {
             {/* Branch Dropdown (if Branch targeted) */}
             {targetType === 'branch' && (
               <div className="space-y-2">
-                <label className="text-xs font-bold uppercase tracking-wider text-muted-foreground block">Select Department / Branch</label>
+                <label htmlFor="admin-scheduler-select-department-branch" className="text-xs font-bold uppercase tracking-wider text-muted-foreground block">Select Department / Branch</label>
                 <Select value={selectedBranch} onValueChange={setSelectedBranch}>
-                  <SelectTrigger className="rounded-xl bg-background">
+                  <SelectTrigger id="admin-scheduler-select-department-branch" className="rounded-xl bg-background">
                     <SelectValue placeholder="Choose Branch" />
                   </SelectTrigger>
                   <SelectContent>
@@ -353,7 +353,7 @@ export default function AdminScheduler() {
                 </div>
                 <div className="relative mb-2">
                   <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-muted-foreground" />
-                  <Input
+                  <Input aria-label="Search by name, roll number, or branch"
                     placeholder="Search by name, roll number, or branch..."
                     value={studentSearch}
                     onChange={(e) => setStudentSearch(e.target.value)}
@@ -390,7 +390,7 @@ export default function AdminScheduler() {
             {/* Interview Types (Multi-Select) */}
             <div className="space-y-2">
               <label className="text-xs font-bold uppercase tracking-wider text-muted-foreground block">2. Interview Types ({selectedInterviewTypes.length} selected)</label>
-              <div className="grid grid-cols-2 md:grid-cols-3 gap-2 p-3 rounded-xl bg-background border border-border">
+              <div className="grid grid-cols-1 gap-2 p-3 rounded-xl bg-background border border-border">
                 {INTERVIEW_TYPES.map(t => (
                   <div key={t.value} className="flex items-center gap-2 text-xs">
                     <Checkbox
@@ -404,7 +404,7 @@ export default function AdminScheduler() {
                         );
                       }}
                     />
-                    <label htmlFor={`type_${t.value}`} className="cursor-pointer text-xs font-medium truncate">
+                    <label htmlFor={`type_${t.value}`} className="cursor-pointer text-xs font-medium">
                       {t.label}
                     </label>
                   </div>
@@ -415,9 +415,9 @@ export default function AdminScheduler() {
             {/* Company & Difficulty */}
             <div className="grid grid-cols-2 gap-4">
               <div className="space-y-2">
-                <label className="text-xs font-bold uppercase tracking-wider text-muted-foreground block">Target Company</label>
+                <label htmlFor="admin-scheduler-target-company" className="text-xs font-bold uppercase tracking-wider text-muted-foreground block">Target Company</label>
                 <Select value={company} onValueChange={setCompany}>
-                  <SelectTrigger className="rounded-xl bg-background">
+                  <SelectTrigger id="admin-scheduler-target-company" className="rounded-xl bg-background">
                     <SelectValue placeholder="Company" />
                   </SelectTrigger>
                   <SelectContent>
@@ -429,9 +429,9 @@ export default function AdminScheduler() {
                 </Select>
               </div>
               <div className="space-y-2">
-                <label className="text-xs font-bold uppercase tracking-wider text-muted-foreground block">Difficulty Level</label>
+                <label htmlFor="admin-scheduler-difficulty-level" className="text-xs font-bold uppercase tracking-wider text-muted-foreground block">Difficulty Level</label>
                 <Select value={difficulty} onValueChange={setDifficulty}>
-                  <SelectTrigger className="rounded-xl bg-background">
+                  <SelectTrigger id="admin-scheduler-difficulty-level" className="rounded-xl bg-background">
                     <SelectValue placeholder="Difficulty" />
                   </SelectTrigger>
                   <SelectContent>
@@ -445,11 +445,11 @@ export default function AdminScheduler() {
 
             {/* Consecutive Date Range */}
             <div className="space-y-2">
-              <label className="text-xs font-black uppercase tracking-wider text-muted-foreground block">3. Consecutive Date Range</label>
+              <label htmlFor="admin-scheduler-3-consecutive-date-range" className="text-xs font-black uppercase tracking-wider text-muted-foreground block">3. Consecutive Date Range</label>
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <span className="text-[10px] text-muted-foreground block mb-1">Start Date</span>
-                  <Input
+                  <Input id="admin-scheduler-3-consecutive-date-range" aria-label="Start date"
                     type="date"
                     value={startDate}
                     onChange={(e) => setStartDate(e.target.value)}
@@ -458,7 +458,7 @@ export default function AdminScheduler() {
                 </div>
                 <div>
                   <span className="text-[10px] text-muted-foreground block mb-1">End Date</span>
-                  <Input
+                  <Input aria-label="End date"
                     type="date"
                     value={endDate}
                     onChange={(e) => setEndDate(e.target.value)}
@@ -470,11 +470,11 @@ export default function AdminScheduler() {
 
             {/* Daily Time Range */}
             <div className="space-y-2">
-              <label className="text-xs font-black uppercase tracking-wider text-muted-foreground block">4. Daily Operating Time Window</label>
+              <label htmlFor="admin-scheduler-4-daily-operating-time-window" className="text-xs font-black uppercase tracking-wider text-muted-foreground block">4. Daily Operating Time Window</label>
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <span className="text-[10px] text-muted-foreground block mb-1">Daily Start Time</span>
-                  <Input
+                  <Input id="admin-scheduler-4-daily-operating-time-window" aria-label="Daily start time"
                     type="time"
                     value={dailyStartTime}
                     onChange={(e) => setDailyStartTime(e.target.value)}
@@ -483,7 +483,7 @@ export default function AdminScheduler() {
                 </div>
                 <div>
                   <span className="text-[10px] text-muted-foreground block mb-1">Daily End Time</span>
-                  <Input
+                  <Input aria-label="Daily end time"
                     type="time"
                     value={dailyEndTime}
                     onChange={(e) => setDailyEndTime(e.target.value)}
@@ -496,9 +496,9 @@ export default function AdminScheduler() {
             {/* Slot Duration & Break */}
             <div className="grid grid-cols-2 gap-4">
               <div className="space-y-2">
-                <label className="text-xs font-bold uppercase tracking-wider text-muted-foreground block">Slot Duration</label>
+                <label htmlFor="admin-scheduler-slot-duration" className="text-xs font-bold uppercase tracking-wider text-muted-foreground block">Slot Duration</label>
                 <Select value={String(slotDurationMinutes)} onValueChange={(v) => setSlotDurationMinutes(Number(v))}>
-                  <SelectTrigger className="rounded-xl bg-background">
+                  <SelectTrigger id="admin-scheduler-slot-duration" className="rounded-xl bg-background">
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
@@ -511,9 +511,9 @@ export default function AdminScheduler() {
                 </Select>
               </div>
               <div className="space-y-2">
-                <label className="text-xs font-bold uppercase tracking-wider text-muted-foreground block">Break Interval</label>
+                <label htmlFor="admin-scheduler-break-interval" className="text-xs font-bold uppercase tracking-wider text-muted-foreground block">Break Interval</label>
                 <Select value={String(breakMinutes)} onValueChange={(v) => setBreakMinutes(Number(v))}>
-                  <SelectTrigger className="rounded-xl bg-background">
+                  <SelectTrigger id="admin-scheduler-break-interval" className="rounded-xl bg-background">
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
@@ -602,7 +602,7 @@ export default function AdminScheduler() {
                           Target: {c.branch || 'All Branches'} · Scheduled: {new Date(c.scheduledAt).toLocaleString()}
                         </p>
                       </div>
-                      <Badge className={c.status === 'completed' ? "bg-emerald-500/20 text-emerald-500 border-0 font-bold" : "bg-amber-500/20 text-amber-500 border-0 font-bold"}>
+                      <Badge className={c.status === 'completed' ? "bg-emerald-500/20 text-emerald-700 dark:text-emerald-400 border-0 font-bold" : "bg-amber-500/20 text-amber-700 dark:text-amber-400 border-0 font-bold"}>
                         {c.status === 'completed' ? '✅ Enrolled & Ready' : c.status === 'active' ? '⚡ Dispatching...' : '⏳ Scheduled'}
                       </Badge>
                     </div>

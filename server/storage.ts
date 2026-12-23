@@ -928,7 +928,7 @@ export class DatabaseStorage implements IStorage {
           skill: sql<string>`skill`,
           count: sql<number>`count(*)::int`,
         })
-        .from(sql`ai.career_applications, unnest(COALESCE(missing_keywords, ARRAY[]::text[])) AS skill`)
+        .from(sql`${careerApplications}, unnest(COALESCE(missing_keywords, ARRAY[]::text[])) AS skill`)
         .groupBy(sql`skill`)
         .orderBy(sql`count(*) DESC`)
         .limit(14),

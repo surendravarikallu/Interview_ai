@@ -114,12 +114,12 @@ export default function AdminAssignPage() {
             <CardContent className="p-8 pt-4 space-y-8">
               <div className="space-y-6">
                 <div className="space-y-2">
-                  <Label className="text-xs font-black uppercase tracking-[0.2em] text-muted-foreground">1. Target Student</Label>
+                  <Label htmlFor="admin-assign-1-target-student" className="text-xs font-black uppercase tracking-[0.2em] text-muted-foreground">1. Target Student</Label>
                   <Select
                     value={assigningStudentId || ""}
                     onValueChange={setAssigningStudentId}
                   >
-                    <SelectTrigger className="h-14 rounded-2xl border-border/50 bg-muted/20 text-base">
+                    <SelectTrigger id="admin-assign-1-target-student" className="h-14 rounded-2xl border-border/50 bg-muted/20 text-base">
                       <SelectValue placeholder="Select a student to assign interview" />
                     </SelectTrigger>
                     <SelectContent className="max-h-80 rounded-2xl">
@@ -159,12 +159,12 @@ export default function AdminAssignPage() {
 
                     {assignForm.types.includes("company") && (
                       <div className="space-y-3 animate-in fade-in slide-in-from-top-2 duration-300">
-                        <Label className="text-xs font-black uppercase tracking-[0.2em] text-muted-foreground">3. Target Company</Label>
+                        <Label htmlFor="admin-assign-3-target-company" className="text-xs font-black uppercase tracking-[0.2em] text-muted-foreground">3. Target Company</Label>
                         <Select
                           value={assignForm.company}
                           onValueChange={(value) => setAssignForm(prev => ({ ...prev, company: value }))}
                         >
-                          <SelectTrigger className="h-14 rounded-2xl border-border/50 bg-muted/20">
+                          <SelectTrigger id="admin-assign-3-target-company" className="h-14 rounded-2xl border-border/50 bg-muted/20">
                             <SelectValue placeholder="Select company" />
                           </SelectTrigger>
                           <SelectContent className="rounded-2xl">

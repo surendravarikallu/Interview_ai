@@ -1,4 +1,4 @@
-import type { Express } from "express";
+import type { Express, RequestHandler } from "express";
 import type { Server } from "http";
 import { randomUUID, createHash, randomBytes } from "crypto";
 import path from "path";
@@ -11,6 +11,7 @@ import express from "express";
 import { Worker } from "worker_threads";
 import { storage } from "./storage";
 import { sendEmail } from "./email";
+import { clampInt, publicErrorMessage } from "./security";
 import { buildScheduledEmail, buildResultsEmail, buildAccountCreatedEmail } from "./email-templates";
 import { isAuthenticated, isAdmin, isStudent, hasRole, registerHandler, loginHandler, logoutHandler, comparePassword, hashPassword, invalidateUserAuthCache, revokeUserTokens } from "./auth";
 import { eq, and, isNull, isNotNull, desc, sql, or, ne, gt, lt } from "drizzle-orm";
@@ -28,7 +29,7 @@ import {
   type User
 } from "@shared/schema";
 import * as pythonAI from "./pythonAI";
-import { evaluationQueue } from "./evaluation-queue";
+import { evaluationQueue, EVALUATION_DELAYED_FEEDBACK } from "./evaluation-queue";
 import { evaluateAnswer, withTimeout } from "./evaluate";
 import { recordEmotionScore, getSessionMetricsAsync, clearSessionMetrics } from "./interview-metrics";
 import {
@@ -92,6 +93,7 @@ import {
   hashIdentifier,
   isRedisHealthy,
   withInterviewTurnLock,
+  isInterviewTurnActive,
 } from "./redis";
 
 
@@ -204,10 +206,18 @@ const EVALUATION_TIMEOUT_MS = 60000;
 const DEFAULT_EMOTION_SCORE = 60;
 const DEFAULT_VOICE_SCORE = 55;
 
-function generateDynamicIntroQuestion(studentName: string, company?: string | null, department?: string | null): string {
+function generateDynamicIntroQuestion(
+  studentName: string,
+  company?: string | null,
+  department?: string | null,
+  targetRole?: string | null,
+): string {
   const name = studentName || "Candidate";
   const dept = department || "Software Engineering";
   const comp = company ? ` at ${company}` : "";
+  if (targetRole) {
+    return `Hi ${name}, welcome to Skillnox AI! We'll have a live two-way conversation tailored to the ${targetRole} role${comp}. To kick things off, please introduce yourself, walk me through your strongest relevant project, and tell me why this role interests you.`;
+  }
 
   const templates = [
     `Hi ${name}, welcome to Skillnox AI! To begin our interview today${comp}, please introduce yourself, your academic background in ${dept}, and your core technical strengths.`,
@@ -1630,6 +1640,32 @@ interface FinalizeInterviewOptions {
 }
 
 /**
+ * Put ungraded answers back on the evaluation queue. By default only answers whose retries were exhausted are
+ * taken, claimed atomically so parallel workers never pay for the same evaluation twice; `includeStale` also
+ * recovers answers whose in-memory queue entry was lost to a restart.
+ */
+async function requeueUngradedAnswers(
+  pending: Array<{ id: string; userAnswer?: string | null; question?: string | null }>,
+  interviewId: string,
+  includeStale = false,
+): Promise<void> {
+  for (const q of pending) {
+    const [claimed] = await db
+      .update(interviewQuestions)
+      .set({ feedback: "Evaluation in progress..." })
+      .where(
+        and(
+          eq(interviewQuestions.id, q.id),
+          isNull(interviewQuestions.score),
+          includeStale ? undefined : eq(interviewQuestions.feedback, EVALUATION_DELAYED_FEEDBACK),
+        ),
+      )
+      .returning({ id: interviewQuestions.id });
+    if (claimed) void evaluationQueue.add(q.id, q.userAnswer || "", q.question || "", interviewId);
+  }
+}
+
+/**
  * Atomically computes composite interview scores from evaluated answers, marks the
  * interview completed with non-null scores, and triggers background placement and email tasks
  * once per interview across concurrent cluster requests.
@@ -1671,7 +1707,9 @@ async function finalizeInterviewEvaluation(
   }
 
   const finalScored = validAnsweredQuestions.filter((q: any) => typeof q.score === 'number');
-  if (allowEvaluationWait && pendingEvaluations.length > 0) {
+  // With answers recorded but none graded there is no result to publish: finalizing would email the student a 0%
+  if (pendingEvaluations.length > 0 && (allowEvaluationWait || finalScored.length === 0)) {
+    await requeueUngradedAnswers(pendingEvaluations, interviewId);
     return {
       interview: existingInterview,
       evaluationInProgress: true,
@@ -1684,6 +1722,10 @@ async function finalizeInterviewEvaluation(
   let emotionScore = 0;
   let voiceScore = 0;
   let overallScore = 0;
+  // Reported only when a camera/voice signal was captured. Without one the estimate still feeds the overall
+  // formula (so grading is unchanged) but is stored as null instead of being shown as a measurement.
+  let measuredEmotionScore: number | null = null;
+  let measuredVoiceScore: number | null = null;
 
   if (validAnsweredQuestions.length > 0 && finalScored.length > 0) {
     const totalPoints = finalScored.reduce((acc: number, q: any) => acc + (q.score || 0), 0);
@@ -1702,6 +1744,7 @@ async function finalizeInterviewEvaluation(
     if (sessionMetrics && sessionMetrics.emotionScores.length > 0) {
       const emoSum = sessionMetrics.emotionScores.reduce((a, b) => a + b, 0);
       emotionScore = Math.round(emoSum / sessionMetrics.emotionScores.length);
+      measuredEmotionScore = emotionScore;
     } else {
       emotionScore = Math.round(avgScore * 0.9);
     }
@@ -1709,6 +1752,7 @@ async function finalizeInterviewEvaluation(
     if (sessionMetrics && sessionMetrics.voiceScores.length > 0) {
       const voiceSum = sessionMetrics.voiceScores.reduce((a, b) => a + b, 0);
       voiceScore = Math.round(voiceSum / sessionMetrics.voiceScores.length);
+      measuredVoiceScore = voiceScore;
     } else {
       voiceScore = Math.round(communicationScore * 0.95);
     }
@@ -1738,8 +1782,8 @@ async function finalizeInterviewEvaluation(
   } else {
     if (technicalScore < 70) improvements.push("Practice more technical concepts and explain code logic in detail");
     if (communicationScore < 70) improvements.push("Work on structured responses using bullet points and clear examples");
-    if (voiceScore < 70) improvements.push("Focus on voice clarity, steady pacing, and speaking volume");
-    if (emotionScore < 70) improvements.push("Work on maintaining confident expressions during the interview");
+    if (measuredVoiceScore !== null && measuredVoiceScore < 70) improvements.push("Focus on voice clarity, steady pacing, and speaking volume");
+    if (measuredEmotionScore !== null && measuredEmotionScore < 70) improvements.push("Work on maintaining confident expressions during the interview");
   }
 
   const completedAt = existingInterview?.completedAt ? new Date(existingInterview.completedAt) : new Date();
@@ -1759,8 +1803,8 @@ async function finalizeInterviewEvaluation(
       status: 'completed',
       technicalScore,
       communicationScore,
-      emotionScore,
-      voiceScore,
+      emotionScore: measuredEmotionScore,
+      voiceScore: measuredVoiceScore,
       overallScore,
       feedback: initialFeedbackSummary,
       improvements,
@@ -1897,8 +1941,8 @@ async function finalizeInterviewEvaluation(
                 overallScore,
                 technicalScore,
                 communicationScore,
-                emotionScore,
-                voiceScore,
+                emotionScore: measuredEmotionScore,
+                voiceScore: measuredVoiceScore,
                 questionsAndAnswers,
               }),
               new Promise<null>((resolve) => setTimeout(() => resolve(null), 15000))
@@ -1926,8 +1970,8 @@ async function finalizeInterviewEvaluation(
             overallScore,
             technicalScore,
             communicationScore,
-            emotionScore,
-            voiceScore,
+            emotionScore: measuredEmotionScore,
+            voiceScore: measuredVoiceScore,
             feedback: feedbackSummary,
             improvements: finalImprovements,
             interviewId,
@@ -2179,7 +2223,7 @@ export async function registerRoutes(server: Server, app: Express): Promise<Serv
       await db.execute(sql`SELECT 1`);
       res.json({ status: 'healthy', service: 'skillnox-api', timestamp: new Date().toISOString() });
     } catch (err: any) {
-      res.status(503).json({ status: 'degraded', service: 'skillnox-api', error: err?.message || 'DB check failed' });
+      res.status(503).json({ status: 'degraded', service: 'skillnox-api', error: 'DB check failed' });
     }
   });
 
@@ -2362,7 +2406,10 @@ export async function registerRoutes(server: Server, app: Express): Promise<Serv
   });
   // Hardened rate limiter for auth endpoints (mitigating IP spoofing, distributed floods, and memory leak)
   const loginAttempts = new Map<string, { count: number; resetAt: number }>();
-  const LOGIN_RATE_LIMIT = 150; // max attempts per IP (supports 18-20 concurrent lab students on shared campus NAT IP)
+  const LOGIN_RATE_LIMIT = Math.max(
+    150,
+    parseInt(process.env.LOGIN_RATE_LIMIT_PER_IP || "800", 10) || 800,
+  ); // max attempts per IP (supports 500+ students logging in on shared campus NAT IP)
   const LOGIN_ACCOUNT_LIMIT = 10; // max attempts per targeted student/admin identifier
   const LOGIN_RATE_WINDOW = 60 * 1000; // 1 minute
 
@@ -2388,6 +2435,18 @@ export async function registerRoutes(server: Server, app: Express): Promise<Serv
     }
     return rawIp;
   }
+
+  // Per-user ceilings on endpoints that spend cloud AI quota; generous enough for a live interview
+  const aiRateLimit = (bucket: string, maxRequests: number, windowSeconds: number): RequestHandler =>
+    async (req, res, next) => {
+      if (process.env.LOADTEST_RELAX_IP_RATELIMIT === '1') return next();
+      const rl = await checkFixedWindowRateLimit(`rl:ai:${bucket}:${req.userId}`, maxRequests, windowSeconds);
+      if (!rl.allowed) {
+        res.setHeader("Retry-After", String(rl.retryAfterSeconds));
+        return res.status(429).json({ message: "Too many requests. Please wait a moment and try again." });
+      }
+      next();
+    };
 
   const interviewCreateAttempts = new Map<string, { count: number; resetAt: number }>();
   const INTERVIEW_CREATE_LIMIT = 10;
@@ -2529,10 +2588,10 @@ export async function registerRoutes(server: Server, app: Express): Promise<Serv
       res.json(responseUser);
     } catch (error: any) {
       if (error instanceof z.ZodError) {
-        return res.status(400).json({ message: "Invalid input", errors: error.errors });
+        return res.status(400).json({ message: "Invalid input", errors: error.issues });
       }
       console.error("Error updating profile:", error);
-      res.status(500).json({ message: error.message || "Failed to update profile" });
+      res.status(500).json({ message: publicErrorMessage(error, "Failed to update profile") });
     }
   });
 
@@ -2570,10 +2629,10 @@ export async function registerRoutes(server: Server, app: Express): Promise<Serv
       res.json({ message: "Password updated successfully" });
     } catch (error: any) {
       if (error instanceof z.ZodError) {
-        return res.status(400).json({ message: "Invalid input", errors: error.errors });
+        return res.status(400).json({ message: "Invalid input", errors: error.issues });
       }
       console.error("Error updating password:", error);
-      res.status(500).json({ message: error.message || "Failed to update password" });
+      res.status(500).json({ message: publicErrorMessage(error, "Failed to update password") });
     }
   });
 
@@ -3067,10 +3126,15 @@ export async function registerRoutes(server: Server, app: Express): Promise<Serv
     }
   });
 
-  app.post('/api/job-descriptions', isAuthenticated, async (req: any, res) => {
+  app.post('/api/job-descriptions', isAuthenticated, aiRateLimit('jd', 20, 600), async (req: any, res) => {
     try {
       const userId = req.userId;
-      const { title, company, description } = req.body;
+      const title = typeof req.body?.title === 'string' ? req.body.title.trim().slice(0, 200) : '';
+      const company = typeof req.body?.company === 'string' ? req.body.company.trim().slice(0, 200) : '';
+      const description = typeof req.body?.description === 'string' ? req.body.description.trim().slice(0, 30_000) : '';
+      if (!title || !description) {
+        return res.status(400).json({ message: "Job title and description are required." });
+      }
 
       const resume = await storage.getResumeByUserId(userId);
       const resumeSkills = resume?.skills || [];
@@ -3146,7 +3210,7 @@ export async function registerRoutes(server: Server, app: Express): Promise<Serv
   });
 
   // Endpoint to re-analyze resume with a specific JD
-  app.post('/api/resume/analyze-with-jd', isAuthenticated, async (req: any, res) => {
+  app.post('/api/resume/analyze-with-jd', isAuthenticated, aiRateLimit('jd', 20, 600), async (req: any, res) => {
     try {
       const userId = req.userId;
       const { jdId } = req.body;
@@ -3305,6 +3369,7 @@ export async function registerRoutes(server: Server, app: Express): Promise<Serv
           await storage.updateCareerApplication(existing.id, {
             evaluationReport: { ...evalMeta, postingCheck: check },
           });
+          await cacheDel(`careerops:apps:${userId}`);
         }
       }
 
@@ -3326,7 +3391,7 @@ export async function registerRoutes(server: Server, app: Express): Promise<Serv
       res.json(roadmap);
     } catch (error: any) {
       console.error("Career-Ops upskill roadmap error:", error);
-      res.status(500).json({ message: error?.message || "Failed to generate upskill roadmap." });
+      res.status(500).json({ message: publicErrorMessage(error, "Failed to generate upskill roadmap.") });
     }
   });
 
@@ -3344,8 +3409,8 @@ export async function registerRoutes(server: Server, app: Express): Promise<Serv
       const freshDays = req.query.freshDays ? Number(req.query.freshDays) : undefined;
       const sort = req.query.sort === 'recent' ? 'recent' : req.query.sort === 'best_fit' ? 'best_fit' : undefined;
       const page = req.query.page ? Number(req.query.page) : undefined;
-      const limit = req.query.limit ? Number(req.query.limit) : 12;
-      const offset = req.query.offset ? Number(req.query.offset) : 0;
+      const limit = clampInt(req.query.limit, 12, 1, 100);
+      const offset = clampInt(req.query.offset, 0, 0, 100_000);
 
       const feed = await getEnrichedScannedJobsFeedForStudent({
         userId: req.userId,
@@ -3367,7 +3432,7 @@ export async function registerRoutes(server: Server, app: Express): Promise<Serv
       res.json(feed);
     } catch (error: any) {
       console.error("Career-Ops scanned-jobs feed error:", error);
-      res.status(500).json({ message: error?.message || "Failed to load cached jobs catalog." });
+      res.status(500).json({ message: publicErrorMessage(error, "Failed to load cached jobs catalog.") });
     }
   });
 
@@ -3404,7 +3469,7 @@ export async function registerRoutes(server: Server, app: Express): Promise<Serv
       }
 
       const { autoTailor, maxPages, forceRefresh } = req.body || {};
-      if (forceRefresh && !(await checkCareerOpsRateLimit(userId))) {
+      if (!(await checkCareerOpsRateLimit(userId))) {
         return res.status(429).json({ message: "Too many Career-Ops evaluations. Please wait a few minutes." });
       }
 
@@ -3416,11 +3481,6 @@ export async function registerRoutes(server: Server, app: Express): Promise<Serv
         maxPages: maxPages === 2 ? 2 : 1,
         forceRefresh: Boolean(forceRefresh),
       });
-
-      // Only count non-cached misses against the heavy LLM rate bucket
-      if (!job.cacheHit && !forceRefresh && !(await checkCareerOpsRateLimit(userId))) {
-        return res.status(429).json({ message: "Too many Career-Ops evaluations. Please wait a few minutes." });
-      }
 
       res.json({
         jobId: job.jobId,
@@ -3442,13 +3502,13 @@ export async function registerRoutes(server: Server, app: Express): Promise<Serv
     try {
       res.json(await getCampusScannerStatus());
     } catch (error: any) {
-      res.status(500).json({ message: error?.message || "Failed to read scanner status." });
+      res.status(500).json({ message: publicErrorMessage(error, "Failed to read scanner status.") });
     }
   });
 
   app.post('/api/career-ops/admin/scan-now', isAuthenticated, isAdmin, async (req: any, res) => {
     try {
-      const maxBoards = req.body?.maxBoards ? Number(req.body.maxBoards) : 30;
+      const maxBoards = clampInt(req.body?.maxBoards, 30, 1, 500);
       const ignoreBackoff = Boolean(req.body?.ignoreBackoff);
       const wait = Boolean(req.body?.wait);
       if (wait) {
@@ -3468,7 +3528,7 @@ export async function registerRoutes(server: Server, app: Express): Promise<Serv
       });
       res.json({ started: true, completed: false, message: "Campus job scan started in background." });
     } catch (error: any) {
-      res.status(500).json({ message: error?.message || "Failed to trigger campus job scan." });
+      res.status(500).json({ message: publicErrorMessage(error, "Failed to trigger campus job scan.") });
     }
   });
 
@@ -3478,7 +3538,7 @@ export async function registerRoutes(server: Server, app: Express): Promise<Serv
       res.json(await getAdminCareerOpsDashboardData());
     } catch (error: any) {
       console.error("Admin Career-Ops overview error:", error);
-      res.status(500).json({ message: error?.message || "Failed to load Admin Career-Ops overview." });
+      res.status(500).json({ message: publicErrorMessage(error, "Failed to load Admin Career-Ops overview.") });
     }
   });
 
@@ -3487,8 +3547,8 @@ export async function registerRoutes(server: Server, app: Express): Promise<Serv
       const statusFilter = (typeof req.query.status === 'string' ? req.query.status : 'active') as any;
       const q = typeof req.query.q === 'string' ? req.query.q : '';
       const experienceBand = typeof req.query.experienceBand === 'string' ? req.query.experienceBand : 'all';
-      const limit = req.query.limit ? Math.min(Math.max(Number(req.query.limit), 1), 100) : 18;
-      const page = req.query.page ? Math.max(Number(req.query.page), 1) : 1;
+      const limit = clampInt(req.query.limit, 18, 1, 100);
+      const page = clampInt(req.query.page, 1, 1, 100_000);
       const offset = (page - 1) * limit;
 
       const data = await storage.getAdminScannedJobsList({
@@ -3507,7 +3567,7 @@ export async function registerRoutes(server: Server, app: Express): Promise<Serv
       });
     } catch (error: any) {
       console.error("Admin Career-Ops jobs list error:", error);
-      res.status(500).json({ message: error?.message || "Failed to load cached job catalog." });
+      res.status(500).json({ message: publicErrorMessage(error, "Failed to load cached job catalog.") });
     }
   });
 
@@ -3570,7 +3630,7 @@ export async function registerRoutes(server: Server, app: Express): Promise<Serv
       const started = await startUnifiedAdminJobScan({ mode, sinceDays, verifyLiveness });
       res.status(202).json(started);
     } catch (error: any) {
-      res.status(500).json({ message: error?.message || "Failed to start Career-Ops scan." });
+      res.status(500).json({ message: publicErrorMessage(error, "Failed to start Career-Ops scan.") });
     }
   });
 
@@ -3579,7 +3639,7 @@ export async function registerRoutes(server: Server, app: Express): Promise<Serv
       const scanId = typeof req.query.scanId === 'string' ? req.query.scanId : undefined;
       res.json(await getUnifiedAdminScanStatus(scanId));
     } catch (error: any) {
-      res.status(500).json({ message: error?.message || "Failed to read scan status." });
+      res.status(500).json({ message: publicErrorMessage(error, "Failed to read scan status.") });
     }
   });
 
@@ -3587,11 +3647,11 @@ export async function registerRoutes(server: Server, app: Express): Promise<Serv
     try {
       const q = typeof req.query.q === 'string' ? req.query.q : '';
       const ats = typeof req.query.ats === 'string' ? req.query.ats : '';
-      const limit = req.query.limit ? Number(req.query.limit) : 30;
+      const limit = clampInt(req.query.limit, 30, 1, 200);
       res.json(await searchEmployerBoards({ query: q, ats, limit }));
     } catch (error: any) {
       console.error("Career-Ops boards search error:", error);
-      res.status(500).json({ message: error?.message || "Failed to search employer boards." });
+      res.status(500).json({ message: publicErrorMessage(error, "Failed to search employer boards.") });
     }
   });
 
@@ -3645,10 +3705,11 @@ export async function registerRoutes(server: Server, app: Express): Promise<Serv
         jdText: description || "",
       });
 
+      await cacheDel(`careerops:apps:${userId}`, `careerops:upskill:${userId}`);
       res.json(evaluation);
     } catch (error: any) {
       console.error("Career-Ops evaluation error:", error);
-      res.status(500).json({ message: error?.message || "Failed to evaluate job description." });
+      res.status(500).json({ message: publicErrorMessage(error, "Failed to evaluate job description.") });
     }
   });
 
@@ -3696,7 +3757,7 @@ export async function registerRoutes(server: Server, app: Express): Promise<Serv
       }
       res.json(job);
     } catch (error: any) {
-      res.status(500).json({ message: error?.message || "Failed to read job progress." });
+      res.status(500).json({ message: publicErrorMessage(error, "Failed to read job progress.") });
     }
   });
 
@@ -3726,10 +3787,11 @@ export async function registerRoutes(server: Server, app: Express): Promise<Serv
         maxPages,
       });
 
+      await cacheDel(`careerops:apps:${userId}`, `careerops:upskill:${userId}`);
       res.json(updated);
     } catch (error: any) {
       console.error("Career-Ops CV tailoring error:", error);
-      res.status(500).json({ message: error?.message || "Failed to tailor CV and compute updated score." });
+      res.status(500).json({ message: publicErrorMessage(error, "Failed to tailor CV and compute updated score.") });
     }
   });
 
@@ -3753,6 +3815,7 @@ export async function registerRoutes(server: Server, app: Express): Promise<Serv
         notes: typeof req.body?.notes === "string" ? req.body.notes : existing.notes,
         appliedAt: status === "Applied" && !existing.appliedAt ? new Date() : existing.appliedAt,
       });
+      await cacheDel(`careerops:apps:${userId}`, `careerops:upskill:${userId}`);
       res.json(updated);
     } catch (error) {
       console.error("Error updating Career-Ops status:", error);
@@ -3770,6 +3833,7 @@ export async function registerRoutes(server: Server, app: Express): Promise<Serv
       }
       await storage.deleteCareerApplication(appId);
       cleanupCareerOpsApplicationFiles(existing);
+      await cacheDel(`careerops:apps:${userId}`, `careerops:upskill:${userId}`);
       res.json({ success: true });
     } catch (error) {
       console.error("Error deleting Career-Ops evaluation:", error);
@@ -3820,10 +3884,11 @@ export async function registerRoutes(server: Server, app: Express): Promise<Serv
         return res.status(400).json({ message: "User profile or base resume missing." });
       }
       const updated = await generateTailoredCoverLetter({ application: existing, user, resume });
+      await cacheDel(`careerops:apps:${userId}`);
       res.json(updated);
     } catch (error: any) {
       console.error("Career-Ops cover letter generation error:", error);
-      res.status(500).json({ message: error?.message || "Failed to generate tailored cover letter PDF." });
+      res.status(500).json({ message: publicErrorMessage(error, "Failed to generate tailored cover letter PDF.") });
     }
   });
 
@@ -3875,8 +3940,8 @@ export async function registerRoutes(server: Server, app: Express): Promise<Serv
       const user = await storage.getUser(userId);
 
       // Parse pagination params
-      const limit = req.query.limit ? parseInt(req.query.limit as string) : 50;
-      const offset = req.query.offset ? parseInt(req.query.offset as string) : 0;
+      const limit = clampInt(req.query.limit, 50, 1, 500);
+      const offset = clampInt(req.query.offset, 0, 0, 1_000_000);
 
       // Admin can see all interviews, students only see their own
       if (user?.role === 'admin') {
@@ -4003,12 +4068,50 @@ export async function registerRoutes(server: Server, app: Express): Promise<Serv
         }
       }
 
-      const { studentId, type, types, difficulty, company, simulationMode, trendingEnabled } = req.body;
+      const { studentId, type, types, difficulty, company, simulationMode, trendingEnabled, careerApplicationId, targetRole, jdText } = req.body;
       const userId = req.user?.role === 'admin' ? (studentId || req.user?.id) : req.user?.id;
 
       if (!userId) {
         return res.status(400).json({ message: "Student ID is required" });
       }
+
+      // Resolve authoritative Career-Ops JD & skill-gap context when practicing for an evaluated job
+      let resolvedTargetRole = typeof targetRole === 'string' && targetRole.trim() ? targetRole.trim().slice(0, 200) : undefined;
+      let resolvedJdText = typeof jdText === 'string' && jdText.trim() ? jdText.trim().slice(0, 2400) : undefined;
+      let resolvedMatchedKeywords: string[] = [];
+      let resolvedMissingKeywords: string[] = [];
+      let resolvedCareerAppId: string | undefined;
+      let effectiveCompany = typeof company === 'string' && company.trim() ? company.trim() : undefined;
+
+      if (typeof careerApplicationId === 'string' && careerApplicationId.trim()) {
+        try {
+          const careerApp = await storage.getCareerApplication(careerApplicationId.trim());
+          if (careerApp && (careerApp.userId === userId || isAdminRequester)) {
+            resolvedCareerAppId = careerApp.id;
+            if (!effectiveCompany && careerApp.company) effectiveCompany = careerApp.company;
+            if (careerApp.jobTitle) resolvedTargetRole = careerApp.jobTitle;
+            if (careerApp.jdText) resolvedJdText = careerApp.jdText.slice(0, 2400);
+            if (Array.isArray(careerApp.matchedKeywords)) resolvedMatchedKeywords = careerApp.matchedKeywords.slice(0, 20);
+            if (Array.isArray(careerApp.missingKeywords)) resolvedMissingKeywords = careerApp.missingKeywords.slice(0, 15);
+          }
+        } catch (caErr) {
+          console.warn("[CreateInterview] Could not load careerApplication context:", caErr);
+        }
+      }
+
+      const interviewJobContext = (resolvedTargetRole || resolvedJdText)
+        ? {
+            careerApplicationId: resolvedCareerAppId,
+            company: effectiveCompany,
+            targetRole: resolvedTargetRole,
+            jdSummary: resolvedJdText,
+            matchedKeywords: resolvedMatchedKeywords,
+            missingKeywords: resolvedMissingKeywords,
+          }
+        : undefined;
+      const jdQuestionContext = interviewJobContext
+        ? pythonAI.formatInterviewJobContext({ _jobContext: interviewJobContext })
+        : undefined;
 
       // Reuse cached user from auth middleware when creating own interview
       const student = (userId === req.userId && req.user) ? req.user : await storage.getUser(userId);
@@ -4018,7 +4121,11 @@ export async function registerRoutes(server: Server, app: Express): Promise<Serv
 
       const difficultyLevel: 'easy' | 'medium' | 'hard' = difficulty || 'medium';
       const allowedSimModes = isAdminRequester ? ['full', 'combined', 'test'] : ['full', 'combined'];
-      const simMode: 'full' | 'combined' = allowedSimModes.includes(simulationMode) ? simulationMode : 'combined';
+      // Student self-practice & JD-backed interviews are live two-way conversations. They seed a single opening
+      // question, so they can never satisfy the per-round question sets that 'full' mode gates on.
+      const isDynamicTwoWay = !isAdminRequester || Boolean(interviewJobContext);
+      const simMode: 'full' | 'combined' =
+        allowedSimModes.includes(simulationMode) && !(isDynamicTwoWay && simulationMode === 'full') ? simulationMode : 'combined';
       const isTrending = !!trendingEnabled;
 
       // Support both old (single type) and new (multiple types) format
@@ -4038,10 +4145,15 @@ export async function registerRoutes(server: Server, app: Express): Promise<Serv
       const studentBranch = (student.department || '').toLowerCase();
       const preferTechnicalCAndDb = studentBranch === 'mca' || studentBranch === 'ece';
 
-      // Check Python AI service health via 15s cached probe (fail-open fallback to curated questions)
-      const useLLM = await pythonAI.isPythonServiceHealthyCached(1200);
+      // Student self-practice & JD-backed interviews are true live two-way conversations:
+      // seed ONLY the opening greeting and let the live Socratic AI generate every follow-up turn.
+      // Admin-scheduled campus drives without a JD continue using the structured curriculum bank.
+      const dynamicTargetTurns = String(simulationMode || '').toLowerCase() === 'test' || filteredTypes.includes('test') ? 8 : TOTAL_QUESTIONS_PER_INTERVIEW;
 
-      console.log(`Creating interview for student: ${student.firstName} (Branch: ${studentBranch}), Mode: ${simMode}, Company: ${company || 'None'}, LLM available: ${useLLM}`);
+      // Check Python AI service health via 15s cached probe (fail-open fallback to curated questions)
+      const useLLM = isDynamicTwoWay ? false : await pythonAI.isPythonServiceHealthyCached(1200);
+
+      console.log(`Creating interview for student: ${student.firstName} (Branch: ${studentBranch}), Mode: ${isDynamicTwoWay ? 'dynamic_two_way' : simMode}, Company: ${effectiveCompany || 'None'}, Role: ${resolvedTargetRole || 'General'}, LLM pre-gen: ${useLLM}`);
 
       interface GeneratedQuestionInfo {
         text: string;
@@ -4050,23 +4162,28 @@ export async function registerRoutes(server: Server, app: Express): Promise<Serv
 
       const generatedQuestions: GeneratedQuestionInfo[] = [];
 
-      // Determine round structure
-      if (company) {
-        const pattern = getInterviewPattern(company);
+      // Determine round structure (skip static pre-generation entirely for live two-way sessions)
+      if (isDynamicTwoWay) {
+        const studentName = [student.firstName, student.lastName].filter(Boolean).join(" ") || student.rollNumber || "Student";
+        const openingGreeting = generateDynamicIntroQuestion(studentName, effectiveCompany, student.department, resolvedTargetRole);
+        generatedQuestions.push({ text: openingGreeting, round: filteredTypes[0] || 'technical' });
+      } else if (effectiveCompany) {
+        const pattern = getInterviewPattern(effectiveCompany);
         if (pattern) {
           if (simMode === 'full') {
             // Full simulation mode: Generate questions for all rounds in the pattern
             for (const round of pattern.rounds) {
               const count = round.questionCount;
               console.log(`Generating ${count} questions for round: ${round.name} (${round.type})`);
-              const roundQs = buildQuestionSet(company, round.type, count, difficultyLevel, isTrending ? 0.5 : 0.2);
+              const roundQs = buildQuestionSet(effectiveCompany, round.type, count, difficultyLevel, isTrending ? 0.5 : 0.2);
 
-              // Optionally replace some questions with fresh LLM-generated questions
+              // Replace top questions with fresh LLM questions grounded in the applied JD when present
               if (useLLM) {
-                for (let i = 0; i < Math.min(2, roundQs.length); i++) {
+                const llmQuota = jdQuestionContext ? Math.min(3, roundQs.length) : Math.min(2, roundQs.length);
+                for (let i = 0; i < llmQuota; i++) {
                   try {
                     const freshQ = await Promise.race([
-                      pythonAI.generateQuestion(round.type, company, undefined, difficultyLevel, round.type, isTrending),
+                      pythonAI.generateQuestion(round.type, effectiveCompany, jdQuestionContext, difficultyLevel, round.type, isTrending),
                       new Promise<null>((resolve) => setTimeout(() => resolve(null), LLM_QUESTION_TIMEOUT_MS))
                     ]);
                     if (freshQ) {
@@ -4084,17 +4201,20 @@ export async function registerRoutes(server: Server, app: Express): Promise<Serv
             // Combined mode: generate a single session distributed across the company's rounds in parallel
             const distribution = getCombinedModeDistribution(pattern, TOTAL_QUESTIONS_PER_INTERVIEW);
             const roundSets = await Promise.all(distribution.map(async (item) => {
-              const roundQs = buildQuestionSet(company, item.type, item.count, difficultyLevel, isTrending ? 0.5 : 0.2);
+              const roundQs = buildQuestionSet(effectiveCompany, item.type, item.count, difficultyLevel, isTrending ? 0.5 : 0.2);
               if (useLLM && roundQs.length > 0) {
-                try {
-                  const freshQ = await Promise.race([
-                    pythonAI.generateQuestion(item.type, company, undefined, difficultyLevel, item.type, isTrending),
-                    new Promise<null>((resolve) => setTimeout(() => resolve(null), LLM_QUESTION_TIMEOUT_MS))
-                  ]);
-                  if (freshQ) roundQs[0] = freshQ;
-                } catch (e) {
-                  console.error("LLM question generation failed:", e);
-                }
+                const llmQuota = jdQuestionContext ? Math.min(2, roundQs.length) : 1;
+                await Promise.all(Array.from({ length: llmQuota }, async (_, qi) => {
+                  try {
+                    const freshQ = await Promise.race([
+                      pythonAI.generateQuestion(item.type, effectiveCompany, jdQuestionContext, difficultyLevel, item.type, isTrending),
+                      new Promise<null>((resolve) => setTimeout(() => resolve(null), LLM_QUESTION_TIMEOUT_MS))
+                    ]);
+                    if (freshQ) roundQs[qi] = freshQ;
+                  } catch (e) {
+                    console.error("LLM question generation failed:", e);
+                  }
+                }));
               }
               return roundQs.map(qText => ({ text: qText, round: item.type }));
             }));
@@ -4105,7 +4225,20 @@ export async function registerRoutes(server: Server, app: Express): Promise<Serv
         } else {
           // Company specified but no pattern: treat as standard company type
           const count = TOTAL_QUESTIONS_PER_INTERVIEW;
-          const roundQs = buildQuestionSet(company, 'company', count, difficultyLevel, isTrending ? 0.5 : 0.2);
+          const roundQs = buildQuestionSet(effectiveCompany, 'company', count, difficultyLevel, isTrending ? 0.5 : 0.2);
+          if (useLLM && jdQuestionContext && roundQs.length > 0) {
+            await Promise.all(Array.from({ length: Math.min(3, roundQs.length) }, async (_, qi) => {
+              try {
+                const freshQ = await Promise.race([
+                  pythonAI.generateQuestion('technical', effectiveCompany, jdQuestionContext, difficultyLevel, 'technical', isTrending),
+                  new Promise<null>((resolve) => setTimeout(() => resolve(null), LLM_QUESTION_TIMEOUT_MS))
+                ]);
+                if (freshQ) roundQs[qi] = freshQ;
+              } catch (e) {
+                console.error("LLM question generation failed:", e);
+              }
+            }));
+          }
           generatedQuestions.push(...roundQs.map(qText => ({ text: qText, round: 'company' })));
         }
       } else {
@@ -4152,29 +4285,38 @@ export async function registerRoutes(server: Server, app: Express): Promise<Serv
         }
       }
 
-      // Ensure Question 1 is a dynamic, varied self-introduction question tailored for this student
-      const firstIntroRoundIndex = generatedQuestions.findIndex(q => ['technical', 'hr', 'behavioral', 'company', 'communication'].includes(q.round));
-      const studentName = [student.firstName, student.lastName].filter(Boolean).join(" ") || student.rollNumber || "Student";
-      const dynamicIntro = generateDynamicIntroQuestion(studentName, company, student.department);
-
-      if (firstIntroRoundIndex !== -1) {
-        generatedQuestions[firstIntroRoundIndex].text = dynamicIntro;
-      } else if (generatedQuestions.length > 0) {
-        generatedQuestions[0].text = dynamicIntro;
-      }
-
-      // Pad with technical questions if we are somehow short for combined mode
-      if (simMode === 'combined' && generatedQuestions.length < TOTAL_QUESTIONS_PER_INTERVIEW) {
-        const needed = TOTAL_QUESTIONS_PER_INTERVIEW - generatedQuestions.length;
-        const padQs = buildQuestionSet(undefined, 'technical', needed, difficultyLevel, 0);
-        generatedQuestions.push(...padQs.map(qText => ({ text: qText, round: 'technical' })));
-      }
-
-      // Trim if we exceed 10 in combined mode
+      // Ensure Question 1 is a dynamic, varied self-introduction question (skip padding for live two-way sessions)
       let finalQuestions = generatedQuestions;
-      if (simMode === 'combined' && finalQuestions.length > TOTAL_QUESTIONS_PER_INTERVIEW) {
-        finalQuestions = finalQuestions.slice(0, TOTAL_QUESTIONS_PER_INTERVIEW);
+      if (!isDynamicTwoWay) {
+        const firstIntroRoundIndex = generatedQuestions.findIndex(q => ['technical', 'hr', 'behavioral', 'company', 'communication'].includes(q.round));
+        const studentName = [student.firstName, student.lastName].filter(Boolean).join(" ") || student.rollNumber || "Student";
+        const dynamicIntro = generateDynamicIntroQuestion(studentName, effectiveCompany, student.department, resolvedTargetRole);
+
+        if (firstIntroRoundIndex !== -1) {
+          generatedQuestions[firstIntroRoundIndex].text = dynamicIntro;
+        } else if (generatedQuestions.length > 0) {
+          generatedQuestions[0].text = dynamicIntro;
+        }
+
+        // Pad with technical questions if we are somehow short for combined mode
+        if (simMode === 'combined' && generatedQuestions.length < TOTAL_QUESTIONS_PER_INTERVIEW) {
+          const needed = TOTAL_QUESTIONS_PER_INTERVIEW - generatedQuestions.length;
+          const padQs = buildQuestionSet(undefined, 'technical', needed, difficultyLevel, 0);
+          generatedQuestions.push(...padQs.map(qText => ({ text: qText, round: 'technical' })));
+        }
+
+        // Trim if we exceed target in combined mode
+        if (simMode === 'combined' && finalQuestions.length > TOTAL_QUESTIONS_PER_INTERVIEW) {
+          finalQuestions = finalQuestions.slice(0, TOTAL_QUESTIONS_PER_INTERVIEW);
+        }
       }
+
+      const initialSkillGraph: Record<string, any> | null = (interviewJobContext || isDynamicTwoWay)
+        ? {
+            ...(interviewJobContext ? { _jobContext: interviewJobContext } : {}),
+            ...(isDynamicTwoWay ? { _sessionConfig: { mode: 'dynamic_two_way', targetTurns: dynamicTargetTurns } } : {}),
+          }
+        : null;
 
       // Create interview in DB
       const primaryType = filteredTypes[0] as any;
@@ -4183,7 +4325,7 @@ export async function registerRoutes(server: Server, app: Express): Promise<Serv
         type: primaryType,
         types: filteredTypes,
         difficulty: difficultyLevel,
-        company: company || null,
+        company: effectiveCompany || null,
         status: 'pending',
         avatarGender,
         simulationMode: simMode,
@@ -4191,6 +4333,7 @@ export async function registerRoutes(server: Server, app: Express): Promise<Serv
         roundResults: [],
         trendingEnabled: isTrending,
         questions: finalQuestions.map(q => q.text),
+        skillGraph: initialSkillGraph,
         startedAt: null,
       });
 
@@ -4206,60 +4349,67 @@ export async function registerRoutes(server: Server, app: Express): Promise<Serv
         ),
         storage.updateUserInterviewCount(userId),
       ]);
-      void cacheDel(`interviews:user:${userId}:50:0`, "admin:students:list", "admin:stats:summary");
+      await cacheDel(`interviews:user:${userId}:50:0`, "admin:students:list", "admin:stats:summary");
 
-      console.log(`Interview created successfully: ${interview.id} with ${finalQuestions.length} questions in mode: ${simMode}`);
+      console.log(`Interview created successfully: ${interview.id} (${isDynamicTwoWay ? `dynamic_two_way, targetTurns=${dynamicTargetTurns}` : `${finalQuestions.length} questions, mode=${simMode}`})`);
 
-      // ─── AUTO EMAIL: Interview Scheduled Notification ───
-      (async () => {
-        try {
-          const studentFullName = [student.firstName, student.lastName].filter(Boolean).join(' ') || student.rollNumber || 'Candidate';
-          const interviewTypeStr = filteredTypes.join(', ');
-          const emailData = buildScheduledEmail({
-            studentName: studentFullName,
-            rollNumber: student.rollNumber || 'N/A',
-            interviewType: interviewTypeStr,
-            difficulty: difficultyLevel,
-            scheduledDate: student.slotDate || new Date().toLocaleDateString('en-IN', { day: '2-digit', month: 'long', year: 'numeric' }),
-            scheduledTime: student.slotStartTime || 'As per slot allotment',
-            company: company || undefined,
-            questionCount: finalQuestions.length,
-          });
-          if (
-            student.email &&
-            !student.email.toLowerCase().endsWith('@students.local') &&
-            !student.email.toLowerCase().endsWith('@loadtest.skillnox.local')
-          ) {
-            await sendEmail({
-              to: student.email,
-              subject: emailData.subject,
-              html: emailData.html,
-              idempotencyKey: `sched:${interview.id}`,
+      // ─── AUTO EMAIL: Only send "Interview Scheduled" for admin-assigned drives (not live self-practice) ───
+      if (!isDynamicTwoWay) {
+        (async () => {
+          try {
+            const studentFullName = [student.firstName, student.lastName].filter(Boolean).join(' ') || student.rollNumber || 'Candidate';
+            const interviewTypeStr = filteredTypes.join(', ');
+            const emailData = buildScheduledEmail({
+              studentName: studentFullName,
+              rollNumber: student.rollNumber || 'N/A',
+              interviewType: interviewTypeStr,
+              difficulty: difficultyLevel,
+              scheduledDate: student.slotDate || new Date().toLocaleDateString('en-IN', { day: '2-digit', month: 'long', year: 'numeric' }),
+              scheduledTime: student.slotStartTime || 'As per slot allotment',
+              company: effectiveCompany || undefined,
+              targetRole: resolvedTargetRole,
+              isPractice: false,
+              isJdTailored: Boolean(interviewJobContext),
+              questionCount: finalQuestions.length,
             });
-            console.log(`[AUTO EMAIL] Interview scheduled notification sent to ${student.email}`);
+            if (
+              student.email &&
+              !student.email.toLowerCase().endsWith('@students.local') &&
+              !student.email.toLowerCase().endsWith('@loadtest.skillnox.local')
+            ) {
+              await sendEmail({
+                to: student.email,
+                subject: emailData.subject,
+                html: emailData.html,
+                idempotencyKey: `sched:${interview.id}`,
+              });
+              console.log(`[AUTO EMAIL] Interview scheduled notification sent to ${student.email}`);
+            }
+          } catch (emailErr) {
+            console.error('[AUTO EMAIL ERROR] Failed to send scheduled interview email:', emailErr);
           }
-        } catch (emailErr) {
-          console.error('[AUTO EMAIL ERROR] Failed to send scheduled interview email:', emailErr);
-        }
-      })();
+        })();
+      }
 
       res.json(interview);
     } catch (error: any) {
       console.error("Error creating interview:", error);
       res.status(500).json({
         message: "Failed to create interview",
-        error: error?.message || String(error)
       });
     }
   });
   // ─── Server-Side TTS & STT (NVIDIA NIM / edge-tts / Faster-Whisper) ───
 
   // Text-to-Speech: Returns audio for a given text
-  app.post('/api/tts', isAuthenticated, async (req: any, res) => {
+  app.post('/api/tts', isAuthenticated, aiRateLimit('tts', 60, 60), async (req: any, res) => {
     try {
       const { text } = req.body;
       if (!text || typeof text !== 'string' || text.trim().length === 0) {
         return res.status(400).json({ message: "Text is required" });
+      }
+      if (text.length > 4000) {
+        return res.status(400).json({ message: "Text is too long to speak (4000 characters max)." });
       }
 
       const audioBuffer = await pythonAI.textToSpeech(text.trim());
@@ -4285,21 +4435,14 @@ export async function registerRoutes(server: Server, app: Express): Promise<Serv
       res.send(audioBuffer);
     } catch (error: any) {
       console.error("[TTS Route] Error:", error);
-      res.status(500).json({ message: "TTS failed", error: error?.message });
+      res.status(500).json({ message: "TTS failed" });
     }
   });
 
   // Speech-to-Text: Transcribes uploaded audio (accepts multipart/form-data or raw body)
-  app.post('/api/transcribe', isAuthenticated, async (req: any, res) => {
+  app.post('/api/transcribe', isAuthenticated, aiRateLimit('stt', 120, 60), express.raw({ type: () => true, limit: '25mb' }), async (req: any, res) => {
     try {
-      let audioBuffer: Buffer = Buffer.isBuffer(req.body) ? req.body : req.rawBody;
-      if (!audioBuffer || audioBuffer.length === 0) {
-        const chunks: Buffer[] = [];
-        for await (const chunk of req) {
-          chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
-        }
-        audioBuffer = Buffer.concat(chunks);
-      }
+      const audioBuffer: Buffer = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
 
       const contentType = req.headers['content-type'] || 'audio/webm';
       let clientTranscript = '';
@@ -4353,33 +4496,46 @@ export async function registerRoutes(server: Server, app: Express): Promise<Serv
       const user = (req.userId === userId && req.user) ? req.user : await storage.getUser(userId);
       if (user && user.role !== 'admin' && user.slotDate) {
         const slotEval = evaluateStudentSlotAccess(user);
+        const slotYMD = normalizeSlotDateToYMD(user.slotDate);
+        const interviewCreatedYMD = interview.createdAt
+          ? new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' }).format(new Date(interview.createdAt))
+          : null;
+        // Allow new self-practice / Career-Ops role-prep interviews created AFTER an old campus drive slot date passed.
+        const isPostSlotSelfPractice = Boolean(
+          slotEval.isSlotPast &&
+          slotYMD &&
+          interviewCreatedYMD &&
+          interviewCreatedYMD > slotYMD
+        );
 
-        if (slotEval.isSlotCompleted || slotEval.slotStatus === 'expired' || slotEval.isSlotPast || slotEval.isAfterEndGrace) {
-          return res.status(403).json({
-            message: slotEval.lockReason || "Your scheduled interview slot is closed or expired.",
-            code: "SLOT_EXPIRED",
-            slotDate: user.slotDate,
-            slotEndTime: user.slotEndTime
-          });
-        }
+        if (!isPostSlotSelfPractice) {
+          if (slotEval.isSlotCompleted || slotEval.slotStatus === 'expired' || slotEval.isSlotPast || slotEval.isAfterEndGrace) {
+            return res.status(403).json({
+              message: slotEval.lockReason || "Your scheduled interview slot is closed or expired.",
+              code: "SLOT_EXPIRED",
+              slotDate: user.slotDate,
+              slotEndTime: user.slotEndTime
+            });
+          }
 
-        if (slotEval.isSlotFuture || !slotEval.isTodaySlot) {
-          return res.status(403).json({
-            message: slotEval.lockReason || `Your interview is scheduled for ${user.slotDate}. Access is restricted outside your assigned date.`,
-            code: "SLOT_LOCKED",
-            slotDate: user.slotDate,
-            slotStartTime: user.slotStartTime
-          });
-        }
+          if (slotEval.isSlotFuture || !slotEval.isTodaySlot) {
+            return res.status(403).json({
+              message: slotEval.lockReason || `Your interview is scheduled for ${user.slotDate}. Access is restricted outside your assigned date.`,
+              code: "SLOT_LOCKED",
+              slotDate: user.slotDate,
+              slotStartTime: user.slotStartTime
+            });
+          }
 
-        if (slotEval.secondsUntilStart > 15 * 60) {
-          return res.status(403).json({
-            message: `Your interview starts today at ${user.slotStartTime}. You are in the waiting room until your slot time.`,
-            code: "SLOT_LOCKED_TIME",
-            slotDate: user.slotDate,
-            slotStartTime: user.slotStartTime,
-            secondsUntilStart: slotEval.secondsUntilStart
-          });
+          if (slotEval.secondsUntilStart > 15 * 60) {
+            return res.status(403).json({
+              message: `Your interview starts today at ${user.slotStartTime}. You are in the waiting room until your slot time.`,
+              code: "SLOT_LOCKED_TIME",
+              slotDate: user.slotDate,
+              slotStartTime: user.slotStartTime,
+              secondsUntilStart: slotEval.secondsUntilStart
+            });
+          }
         }
       }
 
@@ -4452,7 +4608,7 @@ export async function registerRoutes(server: Server, app: Express): Promise<Serv
         interviewId,
         eventType: String(eventType).slice(0, 64),
         timestampSeconds: serverElapsed,
-        durationSeconds: durationSeconds ? Number(durationSeconds) : null,
+        durationSeconds: Number.isFinite(Number(durationSeconds)) && durationSeconds ? Number(durationSeconds) : null,
         severity: String(severity || "medium").slice(0, 32),
         metadata,
       });
@@ -4472,7 +4628,7 @@ export async function registerRoutes(server: Server, app: Express): Promise<Serv
   });
 
   // REST Fallback for Agent Interview Turn (used when WebSocket drops or client network hiccups)
-  app.post('/api/agent/interview-turn', isAuthenticated, async (req: any, res) => {
+  app.post('/api/agent/interview-turn', isAuthenticated, aiRateLimit('turn', 40, 60), async (req: any, res) => {
     try {
       const {
         interview_id,
@@ -4537,9 +4693,7 @@ export async function registerRoutes(server: Server, app: Express): Promise<Serv
         const remainingBeforeRest = existingQuestions.filter(q => !q.userAnswer || !q.userAnswer.trim());
         const serverTopicFallback = remainingBeforeRest[0]?.round || existingInterview.type || "Core Technical Concepts";
         const topicState = pythonAI.extractTopicStateFromSkillGraph(existingInterview.skillGraph, serverTopicFallback);
-        const isTestRestPre = (existingInterview?.simulationMode === 'test') ||
-          (String((existingInterview as any)?.type || '').toLowerCase() === 'test');
-        const maxAllowedQuestionsPre = existingQuestions.length > 0 ? existingQuestions.length : (isTestRestPre ? 8 : 15);
+        const maxAllowedQuestionsPre = pythonAI.resolveInterviewTargetTurns(existingInterview, existingQuestions.length);
         if (remainingBeforeRest.length === 0 && conversationHistory.length >= maxAllowedQuestionsPre) {
           await db.update(interviews)
             .set({ status: 'completed' })
@@ -4564,7 +4718,7 @@ export async function registerRoutes(server: Server, app: Express): Promise<Serv
           ? (existingInterview as any).types.map(String)
           : [existingInterview.type || interview_type || "technical"];
 
-        const candidateAnswerClean = candidate_answer.trim();
+        const candidateAnswerClean = candidate_answer.trim().slice(0, 8000);
         let claimedRowRest = remainingBeforeRest[0] || null;
         let claimedIdRest: string | null = claimedRowRest?.id || null;
         let claimedOrderRest: number | null = claimedRowRest?.orderIndex ?? null;
@@ -4608,7 +4762,12 @@ export async function registerRoutes(server: Server, app: Express): Promise<Serv
         const rawSkillGraphRest = (existingInterview.skillGraph && typeof existingInterview.skillGraph === 'object')
           ? (existingInterview.skillGraph as Record<string, any>)
           : {};
-        const { _meta: _ignoredMetaRest, ...cleanSkillGraphRest } = rawSkillGraphRest;
+        const isDynamicTwoWayRest = pythonAI.isDynamicTwoWayInterview(rawSkillGraphRest);
+        const { _meta: _ignoredMetaRest, _jobContext: _ignoredJobCtxRest, _sessionConfig: _ignoredSessCfgRest, ...cleanSkillGraphRest } = rawSkillGraphRest;
+        const jobContextRest = pythonAI.formatInterviewJobContext(rawSkillGraphRest);
+        const jobFocusSkillsRest = pythonAI.getInterviewJobFocusSkills(rawSkillGraphRest);
+        const effectivePlannedRest = isDynamicTwoWayRest ? [] : remainingPlannedRest;
+        const maxAllowedQuestionsRest = pythonAI.resolveInterviewTargetTurns(existingInterview, existingQuestions.length);
 
         let turnResponse = await pythonAI.agentInterviewTurn({
           interview_id,
@@ -4620,30 +4779,36 @@ export async function registerRoutes(server: Server, app: Express): Promise<Serv
           skill_graph: cleanSkillGraphRest,
           conversation_history: conversationHistory,
           resume_context: resumeContext,
+          job_context: jobContextRest || undefined,
+          job_focus_skills: jobFocusSkillsRest,
+          max_turns: maxAllowedQuestionsRest,
           topic_turn_count: topicState.topicTurnCount,
           consecutive_struggles: topicState.consecutiveStruggles,
           topics_covered: topicState.topicsCovered,
           recent_turn_scores: topicState.recentTurnScores,
-          remaining_planned_topics: remainingPlannedRest,
+          remaining_planned_topics: effectivePlannedRest,
           interview_types: interviewTypesRest,
         });
 
+        // Without a real AI judgement the turn stays unscored and goes to the evaluation queue
+        const isAiScoredRest = Boolean(turnResponse) && !turnResponse?.evaluation_pending;
         if (!turnResponse) {
-          const nextFallbackTopic = remainingPlannedRest[0]?.topic || "Database Architecture";
+          const uncoveredSkillRest = jobFocusSkillsRest.find(
+            (sk) => !topicState.topicsCovered.some((t) => t.toLowerCase() === sk.toLowerCase()) && sk.toLowerCase() !== topicState.currentTopic.toLowerCase()
+          );
+          const nextFallbackTopic = uncoveredSkillRest || effectivePlannedRest[0]?.topic || "System Design & Scalability";
           turnResponse = {
             decision: "ADVANCE",
             reasoning: "Transient AI connectivity delay; response captured.",
             score: 70,
             evidence_quote: candidateAnswerClean.slice(0, 120),
             next_topic: nextFallbackTopic,
-            spoken_question: "Thank you for explaining. Let's move to the next topic: can you discuss your experience with scalable systems?",
+            spoken_question: uncoveredSkillRest
+              ? `Thank you for explaining. For this role, let's talk about ${uncoveredSkillRest}: how would you apply it in a real project and what tradeoffs matter most?`
+              : "Thank you for explaining. Let's move to the next topic: can you discuss your experience with scalable systems?",
             is_complete: false,
           };
         }
-
-        const isTestRest = (existingInterview?.simulationMode === 'test') ||
-          (String((existingInterview as any)?.type || '').toLowerCase() === 'test');
-        const maxAllowedQuestionsRest = existingQuestions.length > 0 ? existingQuestions.length : (isTestRest ? 8 : 15);
 
         if (conversationHistory.length + 1 >= maxAllowedQuestionsRest) {
           turnResponse.is_complete = true;
@@ -4654,11 +4819,15 @@ export async function registerRoutes(server: Server, app: Express): Promise<Serv
         const nextTopicMetaRest = pythonAI.advanceTopicState(topicState, turnResponse, candidateAnswerClean);
         const updatedGraphRest: Record<string, any> = {
           ...rawSkillGraphRest,
-          [topicState.currentTopic]: {
-            status: turnResponse.score >= 70 ? "VERIFIED_STRONG" : (turnResponse.score >= 50 ? "DEVELOPING" : "NEEDS_WORK"),
-            score: turnResponse.score,
-            lastTestedAt: authoritativeElapsedRest,
-          },
+          ...(isAiScoredRest
+            ? {
+                [topicState.currentTopic]: {
+                  status: turnResponse.score >= 70 ? "VERIFIED_STRONG" : (turnResponse.score >= 50 ? "DEVELOPING" : "NEEDS_WORK"),
+                  score: turnResponse.score,
+                  lastTestedAt: authoritativeElapsedRest,
+                },
+              }
+            : {}),
           _meta: nextTopicMetaRest,
         };
 
@@ -4670,10 +4839,13 @@ export async function registerRoutes(server: Server, app: Express): Promise<Serv
               await db.update(interviewQuestions)
                 .set({
                   userAnswer: candidateAnswerClean,
-                  score: turnResponse.score,
-                  feedback: turnResponse.reasoning,
+                  score: isAiScoredRest ? turnResponse.score : null,
+                  feedback: isAiScoredRest ? turnResponse.reasoning : 'Evaluation in progress...',
                 })
                 .where(eq(interviewQuestions.id, claimedIdRest));
+              if (!isAiScoredRest) {
+                void evaluationQueue.add(claimedIdRest, candidateAnswerClean, activeQuestionPromptRest, interview_id);
+              }
             }
 
             const remainingAfterRest = remainingBeforeRest.slice(claimedRowRest && remainingBeforeRest[0]?.id === claimedRowRest.id ? 1 : 0);
@@ -4725,7 +4897,7 @@ export async function registerRoutes(server: Server, app: Express): Promise<Serv
             decision: turnResponse.decision,
             next_topic: turnResponse.next_topic,
             nextTopic: turnResponse.next_topic,
-            score: turnResponse.score,
+            score: isAiScoredRest ? turnResponse.score : null,
             reasoning: turnResponse.reasoning,
             evidence_quote: turnResponse.evidence_quote,
             is_complete: turnResponse.is_complete,
@@ -4740,7 +4912,7 @@ export async function registerRoutes(server: Server, app: Express): Promise<Serv
       return res.status(lockOutcome.value.statusCode).json(lockOutcome.value.payload);
     } catch (err: any) {
       console.error("[REST Agent Turn Error]:", err);
-      res.status(500).json({ message: "Failed to process interview turn", error: err?.message });
+      res.status(500).json({ message: "Failed to process interview turn" });
     }
   });
 
@@ -4793,7 +4965,7 @@ export async function registerRoutes(server: Server, app: Express): Promise<Serv
 
       res.json({ success: true, count: userIds.length, slotDate: canonicalSlotDate });
     } catch (error: any) {
-      res.status(500).json({ message: error.message || "Failed to assign slots" });
+      res.status(500).json({ message: publicErrorMessage(error, "Failed to assign slots") });
     }
   });
 
@@ -4846,11 +5018,15 @@ export async function registerRoutes(server: Server, app: Express): Promise<Serv
       // Only return questions if interview is in_progress or completed (or if admin)
       // Students can access questions once interview is started
       if (interview.status === 'pending' && !isAdminUser) {
-        return res.status(400).json({ message: "Interview not started yet. Please join the interview first." });
+        return res.json([]);
       }
 
       // Allow access if interview is in_progress or completed
       if (interview.status !== 'pending' || isAdminUser) {
+        // Checked before reading the rows, so rows sent without this header always include the finished turn
+        if (interview.status === 'in_progress' && await isInterviewTurnActive(interviewId)) {
+          res.setHeader('X-Turn-In-Progress', '1');
+        }
         let questions = await storage.getQuestionsByInterviewId(interviewId);
 
         // Fallback: If interview_questions table is empty, auto-populate from interview.questions JSON
@@ -4938,6 +5114,7 @@ export async function registerRoutes(server: Server, app: Express): Promise<Serv
       // Verify all questions exist, are answered, and evaluated
       const unevaluated = currentRoundQuestions.filter(q => !q.userAnswer || q.score === null || q.score === undefined);
       if (currentRoundQuestions.length === 0 || unevaluated.length > 0) {
+        await requeueUngradedAnswers(unevaluated.filter((q) => q.userAnswer), interviewId);
         return res.status(400).json({
           message: "Please complete all questions in the current round and wait for AI feedback before advancing.",
           code: "ROUND_UNFINISHED"
@@ -5060,7 +5237,7 @@ export async function registerRoutes(server: Server, app: Express): Promise<Serv
       }
     } catch (error: any) {
       console.error("Error in next-round endpoint:", error);
-      res.status(500).json({ message: "Failed to advance to next round", error: error.message });
+      res.status(500).json({ message: "Failed to advance to next round" });
     }
   });
 
@@ -5207,8 +5384,11 @@ export async function registerRoutes(server: Server, app: Express): Promise<Serv
         return res.status(400).json({ message: "Question ID is required" });
       }
 
-      if (!answer || answer.trim() === '') {
+      if (typeof answer !== 'string' || answer.trim() === '') {
         return res.status(400).json({ message: "Answer cannot be empty" });
+      }
+      if (answer.length > 20_000) {
+        return res.status(400).json({ message: "Answer is too long (20,000 characters max)." });
       }
 
       const isAdminUser = req.userRole === 'admin' || req.user?.role === 'admin';
@@ -5284,7 +5464,7 @@ export async function registerRoutes(server: Server, app: Express): Promise<Serv
           const b64 = frameData.split('base64,')[1];
           const imageBuffer = Buffer.from(b64, 'base64');
           pythonAI.analyzeEmotion(imageBuffer).then(emotionRes => {
-            if (emotionRes && typeof emotionRes.emotion_score === 'number') {
+            if (emotionRes && !emotionRes.error && typeof emotionRes.emotion_score === 'number') {
               recordEmotionScore(interviewId, emotionRes.emotion_score, emotionRes.confidence);
             }
           }).catch(err => {
@@ -5303,7 +5483,6 @@ export async function registerRoutes(server: Server, app: Express): Promise<Serv
       console.error("Error submitting answer:", error);
       res.status(500).json({
         message: "Failed to submit answer",
-        error: error?.message || String(error)
       });
     }
   });
@@ -5313,7 +5492,7 @@ export async function registerRoutes(server: Server, app: Express): Promise<Serv
   // Technical Coding Test: Live AI Code Review & Execution (BerriBot Parity)
   // ---------------------------------------------------------------------------
 
-  app.post('/api/interviews/:id/code-review', isAuthenticated, async (req: any, res) => {
+  app.post('/api/interviews/:id/code-review', isAuthenticated, aiRateLimit('code', 30, 60), async (req: any, res) => {
     try {
       const interviewId = req.params.id;
       const { problem_statement, code: candidateCode, language = 'sql' } = req.body;
@@ -5342,11 +5521,11 @@ export async function registerRoutes(server: Server, app: Express): Promise<Serv
       return res.json({ success: true, data: review });
     } catch (error: any) {
       console.error("[Code Review Error]:", error);
-      return res.status(500).json({ message: "Code review failed", error: error?.message || String(error) });
+      return res.status(500).json({ message: "Code review failed" });
     }
   });
 
-  app.post('/api/interviews/:id/code-run', isAuthenticated, async (req: any, res) => {
+  app.post('/api/interviews/:id/code-run', isAuthenticated, aiRateLimit('code', 30, 60), async (req: any, res) => {
     try {
       const interviewId = req.params.id;
       const { code: candidateCode, language = 'sql', problemType = 'sql' } = req.body;
@@ -5459,7 +5638,7 @@ export async function registerRoutes(server: Server, app: Express): Promise<Serv
       }
     } catch (error: any) {
       console.error("[Code Run Error]:", error);
-      return res.status(500).json({ message: "Code execution failed", error: error?.message || String(error) });
+      return res.status(500).json({ message: "Code execution failed" });
     }
   });
 
@@ -5545,7 +5724,7 @@ export async function registerRoutes(server: Server, app: Express): Promise<Serv
   });
 
   // Emotion analysis endpoint (proxies to Python service)
-  app.post('/api/emotion/analyze', isAuthenticated, imageUpload.single('file'), async (req: any, res) => {
+  app.post('/api/emotion/analyze', isAuthenticated, aiRateLimit('emotion', 60, 60), imageUpload.single('file'), async (req: any, res) => {
     try {
       if (!req.file) {
         return res.json({
@@ -5673,9 +5852,20 @@ export async function registerRoutes(server: Server, app: Express): Promise<Serv
               and(eq(interviews.status, 'completed'), isNull(interviews.overallScore))
             )
           )
+          // Newest first so interviews stuck on a long AI outage cannot starve the rest of the sweep
+          .orderBy(desc(interviews.startedAt))
           .limit(20);
 
+        const gradingDeadline = Date.now() - 24 * 60 * 60 * 1000;
         for (const inv of candidates) {
+          // Give ungraded answers a day of retries before finalizing on the graded ones alone
+          const ungraded = (await storage.getQuestionsByInterviewId(inv.id)).filter(
+            (q) => q.userAnswer?.trim() && (q.score === null || q.score === undefined),
+          );
+          if (ungraded.length > 0) {
+            await requeueUngradedAnswers(ungraded, inv.id, true);
+            if (!inv.startedAt || new Date(inv.startedAt).getTime() > gradingDeadline) continue;
+          }
           await finalizeInterviewEvaluation(inv, {
             allowEvaluationWait: false,
             sendEmailReport: true,
@@ -5689,7 +5879,7 @@ export async function registerRoutes(server: Server, app: Express): Promise<Serv
     }, 2 * 60 * 1000).unref();
   }
 
-  app.get('/api/admin/students', isAuthenticated, isAdmin, async (_req: any, res) => {
+  app.get('/api/admin/students', isAuthenticated, isAdmin, async (req: any, res) => {
     try {
       const sanitizedStudents = await getCachedSWR({
         key: "admin:students:list",
@@ -5740,7 +5930,52 @@ export async function registerRoutes(server: Server, app: Express): Promise<Serv
         },
       });
 
-      res.json(sanitizedStudents);
+      const hasPagination = req.query.page !== undefined || req.query.limit !== undefined;
+      if (!hasPagination) {
+        return res.json(sanitizedStudents);
+      }
+
+      const rawPage = Number.parseInt(String(req.query.page ?? '1'), 10);
+      const rawLimit = Number.parseInt(String(req.query.limit ?? '10'), 10);
+      const limit = Number.isFinite(rawLimit) ? Math.min(Math.max(rawLimit, 1), 100) : 10;
+      const search = String(req.query.search ?? '').trim().toLowerCase();
+
+      const filtered = sanitizedStudents
+        .filter((student: any) => {
+          if (!search) return true;
+          const fullName = `${student.firstName || ''} ${student.lastName || ''}`.toLowerCase();
+          return (
+            fullName.includes(search) ||
+            String(student.email || '').toLowerCase().includes(search) ||
+            String(student.department || '').toLowerCase().includes(search) ||
+            String(student.rollNumber || '').toLowerCase().includes(search)
+          );
+        })
+        .sort((a: any, b: any) => {
+          const countDiff = (b.interviewCount || 0) - (a.interviewCount || 0);
+          if (countDiff !== 0) return countDiff;
+          const scoreDiff = (b.latestInterviewScore ?? -1) - (a.latestInterviewScore ?? -1);
+          if (scoreDiff !== 0) return scoreDiff;
+          const nameA = `${a.firstName || ''} ${a.lastName || ''}`.trim();
+          const nameB = `${b.firstName || ''} ${b.lastName || ''}`.trim();
+          const nameDiff = nameA.localeCompare(nameB);
+          if (nameDiff !== 0) return nameDiff;
+          return String(a.id || '').localeCompare(String(b.id || ''));
+        });
+
+      const total = filtered.length;
+      const totalPages = Math.max(1, Math.ceil(total / limit));
+      const page = Number.isFinite(rawPage) ? Math.min(Math.max(rawPage, 1), totalPages) : 1;
+      const start = (page - 1) * limit;
+      const items = filtered.slice(start, start + limit);
+
+      return res.json({
+        items,
+        total,
+        page,
+        limit,
+        totalPages,
+      });
     } catch (error) {
       console.error("Error fetching students:", error);
       res.status(500).json({ message: "Failed to fetch students" });
@@ -5857,13 +6092,13 @@ export async function registerRoutes(server: Server, app: Express): Promise<Serv
       res.json(responseUser);
     } catch (error: any) {
       if (error instanceof z.ZodError) {
-        return res.status(400).json({ message: "Invalid student details", errors: error.errors });
+        return res.status(400).json({ message: "Invalid student details", errors: error.issues });
       }
       if (error?.code === '23505') {
         return res.status(409).json({ message: "Duplicate email or roll number." });
       }
       console.error("Error updating student:", error);
-      res.status(500).json({ message: error.message || "Failed to update student" });
+      res.status(500).json({ message: publicErrorMessage(error, "Failed to update student") });
     }
   });
 
@@ -5950,8 +6185,8 @@ export async function registerRoutes(server: Server, app: Express): Promise<Serv
         overallScore,
         technicalScore: interview.technicalScore ?? overallScore,
         communicationScore: interview.communicationScore ?? overallScore,
-        emotionScore: interview.emotionScore ?? overallScore,
-        voiceScore: interview.voiceScore ?? overallScore,
+        emotionScore: interview.emotionScore,
+        voiceScore: interview.voiceScore,
         feedback: interview.feedback || (interview.improvements || []).join('. ') || 'Candidate performed well during the interview session.',
         improvements: interview.improvements || [],
         interviewId: interview.id,
@@ -5972,7 +6207,7 @@ export async function registerRoutes(server: Server, app: Express): Promise<Serv
       }
     } catch (error: any) {
       console.error("Error sending report email:", error);
-      res.status(500).json({ message: error.message || "Failed to send report email" });
+      res.status(500).json({ message: publicErrorMessage(error, "Failed to send report email") });
     }
   });
 
@@ -6598,7 +6833,7 @@ export async function registerRoutes(server: Server, app: Express): Promise<Serv
       res.json(proposal);
     } catch (error: any) {
       console.error("Error generating dynamic slots:", error);
-      res.status(500).json({ message: error.message || "Failed to generate dynamic slots" });
+      res.status(500).json({ message: publicErrorMessage(error, "Failed to generate dynamic slots") });
     }
   });
 
@@ -6745,7 +6980,7 @@ export async function registerRoutes(server: Server, app: Express): Promise<Serv
                     <p style="font-size: 15px; font-weight: bold; color: #1e293b;">Hello ${escapeHtml(item.name)} (${escapeHtml(item.rollNumber)}),</p>
                     <p style="font-size: 14px; color: #475569;">Your placement mock interview slot has been officially scheduled and approved. Please review your login credentials and slot time below:</p>
                     
-                    <div style="background-color: #f8fafc; border-left: 4px solid #3b82f6; padding: 16px; border-radius: 8px; margin: 20px 0; font-size: 14px;">
+                    <div style="background-color: #f8fafc; border: 1px solid #bfdbfe; padding: 16px; border-radius: 8px; margin: 20px 0; font-size: 14px;">
                       <p style="margin: 6px 0;"><strong>📅 Assigned Slot Date:</strong> <span style="color: #2563eb; font-weight: bold;">${escapeHtml(item.slotDate)}</span></p>
                       <p style="margin: 6px 0;"><strong>⏰ Time Window:</strong> ${escapeHtml(item.slotStartTime)} - ${escapeHtml(item.slotEndTime)}</p>
                       <p style="margin: 6px 0;"><strong>👤 Portal Username:</strong> <code style="background: #e2e8f0; padding: 2px 6px; border-radius: 4px; font-weight: bold;">${escapeHtml(item.rollNumber)}</code></p>
@@ -6756,7 +6991,7 @@ export async function registerRoutes(server: Server, app: Express): Promise<Serv
                       <a href="https://skillnoxai.kitaghire.in/interview/${item.interviewId}" style="background: linear-gradient(135deg, #2563eb 0%, #1d4ed8 100%); color: #ffffff !important; padding: 14px 32px; text-decoration: none; border-radius: 12px; font-weight: bold; font-size: 15px; display: inline-block;">🚀 Access Interview Room</a>
                     </div>
 
-                    <p style="font-size: 12px; color: #94a3b8; text-align: center; margin-top: 20px; border-top: 1px solid #e2e8f0; padding-top: 15px;">
+                    <p style="font-size: 12px; color: #64748b; text-align: center; margin-top: 20px; border-top: 1px solid #e2e8f0; padding-top: 15px;">
                       Kitsakshaa Engineering College — Placement Cell
                     </p>
                   </div>
@@ -6784,7 +7019,7 @@ export async function registerRoutes(server: Server, app: Express): Promise<Serv
       });
     } catch (error: any) {
       console.error("Error approving dynamic slots:", error);
-      res.status(500).json({ message: error.message || "Failed to approve dynamic slots" });
+      res.status(500).json({ message: publicErrorMessage(error, "Failed to approve dynamic slots") });
     }
   });
   app.get('/api/interview-slots', isAuthenticated, async (req: any, res) => {
@@ -6800,7 +7035,14 @@ export async function registerRoutes(server: Server, app: Express): Promise<Serv
         .where(gte(interviewSlots.startTime, now))
         .orderBy(interviewSlots.startTime);
 
-      res.json(slots);
+      if (req.userRole === 'admin') {
+        return res.json(slots);
+      }
+      // Students see availability and their own booking, never who else booked
+      res.json(slots.map(({ bookedByUserId, interviewId, ...slot }) => ({
+        ...slot,
+        isMine: bookedByUserId === req.userId,
+      })));
     } catch (error) {
       console.error("Error fetching interview slots:", error);
       res.status(500).json({ message: "Failed to fetch interview slots" });
@@ -6814,10 +7056,19 @@ export async function registerRoutes(server: Server, app: Express): Promise<Serv
     try {
       const { db } = await import("./db.js");
       const { interviewSlots } = await import("@shared/schema");
-      const { eq, and } = await import("drizzle-orm");
+      const { eq, and, gte } = await import("drizzle-orm");
 
       const slotId = req.params.slotId;
       const userId = req.userId;
+
+      const [existingBooking] = await db
+        .select({ id: interviewSlots.id })
+        .from(interviewSlots)
+        .where(and(eq(interviewSlots.bookedByUserId, userId), gte(interviewSlots.startTime, new Date())))
+        .limit(1);
+      if (existingBooking) {
+        return res.status(409).json({ message: "You already have an upcoming slot booked." });
+      }
 
       // Atomic single-statement claim so concurrent bookings cannot double-assign the same slot
       const [bookedSlot] = await db
@@ -6829,7 +7080,8 @@ export async function registerRoutes(server: Server, app: Express): Promise<Serv
         .where(
           and(
             eq(interviewSlots.id, slotId),
-            eq(interviewSlots.isBooked, false)
+            eq(interviewSlots.isBooked, false),
+            gte(interviewSlots.startTime, new Date())
           )
         )
         .returning();

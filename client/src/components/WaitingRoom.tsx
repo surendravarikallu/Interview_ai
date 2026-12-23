@@ -123,7 +123,7 @@ export function WaitingRoom({ onSlotStartAllowed }: WaitingRoomProps) {
 
             {/* Lock Reason / Status Message */}
             {slotInfo?.lockReason && (
-              <div className="p-3 bg-amber-500/10 border border-amber-500/30 rounded-lg text-amber-600 dark:text-amber-400 text-xs flex items-center gap-2 text-left">
+              <div className="p-3 bg-amber-500/10 border border-amber-500/30 rounded-lg text-amber-700 dark:text-amber-400 text-xs flex items-center gap-2 text-left">
                 <Lock className="h-4 w-4 shrink-0" />
                 <span>{slotInfo.lockReason}</span>
               </div>

@@ -227,7 +227,8 @@ class EmotionAnalyzer:
             'confidence': float(data.get('confidence', 85.0)),
             'eye_contact': float(data.get('eye_contact', 88.0)),
             'nervousness': float(data.get('nervousness', 15.0)),
-            'emotion_score': float(data.get('emotion_score', 85.0)),
+            # Required: a missing score raises so the caller falls back to the local model instead of assuming 85
+            'emotion_score': float(data['emotion_score']),
         }
 
     def _analyze_local_hsemotion(self, image) -> Dict:

@@ -63,11 +63,10 @@ export default function Dashboard() {
   const pendingInterview = interviews?.find(i => i.status === 'pending' || i.status === 'in_progress');
 
   // Dynamic trend computation
-  const scoreTrend = completedInterviews.length >= 2
-    ? (completedInterviews[0].overallScore || 0) >= (completedInterviews[1].overallScore || 0)
-      ? "upward"
-      : "stable"
-    : "upward";
+  const [latestScore, previousScore] = completedInterviews.map((i) => i.overallScore);
+  const scoreTrend = latestScore == null || previousScore == null
+    ? null
+    : latestScore > previousScore ? "up" : latestScore < previousScore ? "down" : "unchanged";
 
   const avgTechnical = completedInterviews.length > 0
     ? Math.round(completedInterviews.reduce((acc, i) => acc + (i.technicalScore || 0), 0) / completedInterviews.length)
@@ -75,24 +74,25 @@ export default function Dashboard() {
   const avgHr = completedInterviews.length > 0
     ? Math.round(completedInterviews.reduce((acc, i) => acc + (i.communicationScore || 0), 0) / completedInterviews.length)
     : null;
-  const avgEmotion = completedInterviews.length > 0
-    ? Math.round(completedInterviews.reduce((acc, i) => acc + (i.emotionScore || 0), 0) / completedInterviews.length)
-    : null;
-  const avgVoice = completedInterviews.length > 0
-    ? Math.round(completedInterviews.reduce((acc, i) => acc + (i.voiceScore || 0), 0) / completedInterviews.length)
-    : null;
+  // Averages cover only the sessions where a camera/voice signal was actually captured
+  const averageMeasured = (values: Array<number | null | undefined>) => {
+    const measured = values.filter((v): v is number => typeof v === "number");
+    return measured.length > 0 ? Math.round(measured.reduce((a, b) => a + b, 0) / measured.length) : null;
+  };
+  const avgEmotion = averageMeasured(completedInterviews.map((i) => i.emotionScore));
+  const avgVoice = averageMeasured(completedInterviews.map((i) => i.voiceScore));
 
   const isSlotCompleted = user?.slotStatus === 'completed' || mySlot?.isSlotCompleted || (completedInterviews.length > 0 && !pendingInterview);
   const latestCompleted = completedInterviews[0];
 
-  // Cognitive Bloom's Taxonomy Scores (derived from performance or authentic defaults)
+  // Cognitive Bloom's Taxonomy Scores (estimated from the technical average; null until there is one)
   const bloomLevels = [
-    { level: "Remembering", desc: "Syntax & Core Definitions", score: avgTechnical ? Math.min(98, Math.round(avgTechnical * 1.05)) : 88, color: "text-indigo-400", bar: "bg-indigo-500" },
-    { level: "Understanding", desc: "Concept Explanations", score: avgTechnical ? Math.min(95, Math.round(avgTechnical * 0.98)) : 84, color: "text-sky-600 dark:text-sky-400", bar: "bg-sky-500" },
-    { level: "Applying", desc: "Real Code Implementation", score: avgTechnical ? Math.min(92, Math.round(avgTechnical * 0.94)) : 79, color: "text-blue-600 dark:text-blue-400", bar: "bg-blue-500" },
-    { level: "Analyzing", desc: "Time Complexity & Edge Cases", score: avgTechnical ? Math.min(90, Math.round(avgTechnical * 0.90)) : 74, color: "text-emerald-600 dark:text-emerald-400", bar: "bg-emerald-500" },
-    { level: "Evaluating", desc: "Architecture Trade-offs", score: avgTechnical ? Math.min(88, Math.round(avgTechnical * 0.86)) : 71, color: "text-amber-600 dark:text-amber-400", bar: "bg-amber-500" },
-    { level: "Creating", desc: "Distributed System Design", score: avgTechnical ? Math.min(85, Math.round(avgTechnical * 0.82)) : 68, color: "text-primary", bar: "bg-primary" },
+    { level: "Remembering", desc: "Syntax & Core Definitions", score: avgTechnical !== null ? Math.min(98, Math.round(avgTechnical * 1.05)) : null, color: "text-blue-700 dark:text-blue-400", bar: "bg-blue-500" },
+    { level: "Understanding", desc: "Concept Explanations", score: avgTechnical !== null ? Math.min(95, Math.round(avgTechnical * 0.98)) : null, color: "text-sky-700 dark:text-sky-400", bar: "bg-sky-500" },
+    { level: "Applying", desc: "Real Code Implementation", score: avgTechnical !== null ? Math.min(92, Math.round(avgTechnical * 0.94)) : null, color: "text-blue-700 dark:text-blue-400", bar: "bg-blue-500" },
+    { level: "Analyzing", desc: "Time Complexity & Edge Cases", score: avgTechnical !== null ? Math.min(90, Math.round(avgTechnical * 0.90)) : null, color: "text-emerald-700 dark:text-emerald-400", bar: "bg-emerald-500" },
+    { level: "Evaluating", desc: "Architecture Trade-offs", score: avgTechnical !== null ? Math.min(88, Math.round(avgTechnical * 0.86)) : null, color: "text-amber-700 dark:text-amber-400", bar: "bg-amber-500" },
+    { level: "Creating", desc: "Distributed System Design", score: avgTechnical !== null ? Math.min(85, Math.round(avgTechnical * 0.82)) : null, color: "text-primary", bar: "bg-primary" },
   ];
 
   return (
@@ -110,7 +110,7 @@ export default function Dashboard() {
               </div>
               <div>
                 <div className="flex items-center gap-2">
-                  <Badge className="bg-emerald-600 text-white text-[10px] font-mono font-bold uppercase tracking-wider">
+                  <Badge className="bg-emerald-700 text-white text-[10px] font-mono font-bold uppercase tracking-wider">
                     Interview Completed ✓
                   </Badge>
                   <Badge variant="outline" className="border-emerald-500/40 text-emerald-400 font-mono font-extrabold text-xs">
@@ -126,7 +126,7 @@ export default function Dashboard() {
               </div>
             </div>
             <Link href={`/interview/${latestCompleted.id}/results`}>
-              <Button className="rounded-xl px-6 font-bold bg-emerald-600 hover:bg-emerald-500 text-white shadow-lg shadow-emerald-600/20 text-xs">
+              <Button className="rounded-xl px-6 font-bold bg-emerald-700 hover:bg-emerald-500 text-white shadow-lg shadow-emerald-600/20 text-xs">
                 View Full Detailed Report →
               </Button>
             </Link>
@@ -157,13 +157,13 @@ export default function Dashboard() {
                   Interview Scheduled: {user.slotDate} ({user.slotStartTime || '09:00'} - {user.slotEndTime || '17:00'})
                 </p>
                 {mySlot?.lockReason && !mySlot.isSlotActive && (
-                  <p className="text-xs text-amber-500 font-medium mt-0.5">{mySlot.lockReason}</p>
+                  <p className="text-xs text-amber-700 dark:text-amber-400 font-medium mt-0.5">{mySlot.lockReason}</p>
                 )}
               </div>
             </div>
             {pendingInterview && mySlot?.isSlotActive && (
               <Link href={`/interview/${pendingInterview.id}/room`}>
-                <Button className="rounded-xl px-6 font-bold bg-emerald-600 hover:bg-emerald-500 text-white shadow-lg shadow-emerald-600/20 text-xs">
+                <Button className="rounded-xl px-6 font-bold bg-emerald-700 hover:bg-emerald-500 text-white shadow-lg shadow-emerald-600/20 text-xs">
                   Enter Interview Room →
                 </Button>
               </Link>
@@ -200,7 +200,8 @@ export default function Dashboard() {
                   Welcome back, {user?.firstName || 'Innovator'}
                 </h1>
                 <p className="text-sm text-muted-foreground max-w-xl">
-                  You have completed <strong className="text-foreground tabular-nums">{completedInterviews.length}</strong> placement interview sessions. Your technical score is trending <span className="text-emerald-600 dark:text-emerald-400 font-bold tabular-nums">{scoreTrend}</span>.
+                  You have completed <strong className="text-foreground tabular-nums">{completedInterviews.length}</strong> placement interview {completedInterviews.length === 1 ? "session" : "sessions"}.
+                  {scoreTrend && <> Your latest overall score is <strong className="text-foreground">{scoreTrend}</strong> compared with the one before.</>}
                 </p>
               </div>
             </div>
@@ -209,7 +210,7 @@ export default function Dashboard() {
             <div className="flex flex-wrap items-center gap-3 shrink-0">
               {pendingInterview ? (
                 <Link href={`/interview/${pendingInterview.id}/room`}>
-                  <Button size="lg" className="rounded-xl px-6 h-11 bg-emerald-600 hover:bg-emerald-500 shadow-sm font-bold text-white text-xs">
+                  <Button size="lg" className="rounded-xl px-6 h-11 bg-emerald-700 hover:bg-emerald-500 shadow-sm font-bold text-white text-xs">
                     Resume Active Session
                     <Play className="w-4 h-4 ml-2 fill-white" />
                   </Button>
@@ -238,10 +239,10 @@ export default function Dashboard() {
           ========================================================================= */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-5">
         {[
-          { title: "Technical Proficiency", val: avgTechnical, icon: Brain, color: "text-blue-600 dark:text-blue-400", border: "border-border", bg: "bg-card", desc: "Bloom's depth & code logic" },
-          { title: "Communication Mastery", val: avgHr, icon: Users, color: "text-sky-600 dark:text-sky-400", border: "border-border", bg: "bg-card", desc: "STAR articulation & brevity" },
-          { title: "Cognitive Composure", val: avgEmotion, icon: Heart, color: "text-amber-600 dark:text-amber-400", border: "border-border", bg: "bg-card", desc: "Pressure handling & poise" },
-          { title: "Acoustic Confidence", val: avgVoice, icon: Mic, color: "text-emerald-600 dark:text-emerald-400", border: "border-border", bg: "bg-card", desc: "Speech cadence & clarity" },
+          { title: "Technical Proficiency", val: avgTechnical, icon: Brain, color: "text-blue-700 dark:text-blue-400", border: "border-border", bg: "bg-card", desc: "Bloom's depth & code logic" },
+          { title: "Communication Mastery", val: avgHr, icon: Users, color: "text-sky-700 dark:text-sky-400", border: "border-border", bg: "bg-card", desc: "STAR articulation & brevity" },
+          { title: "Cognitive Composure", val: avgEmotion, icon: Heart, color: "text-amber-700 dark:text-amber-400", border: "border-border", bg: "bg-card", desc: "Pressure handling & poise" },
+          { title: "Acoustic Confidence", val: avgVoice, icon: Mic, color: "text-emerald-700 dark:text-emerald-400", border: "border-border", bg: "bg-card", desc: "Speech cadence & clarity" },
         ].map((stat) => (
           <Card key={stat.title} className={cn("rounded-2xl border p-5 relative overflow-hidden shadow-sm transition-colors hover:border-primary/40", stat.border, stat.bg)}>
             <div className="flex items-start justify-between">
@@ -251,7 +252,7 @@ export default function Dashboard() {
                   <span className="font-heading text-3xl font-bold tabular-nums text-foreground">
                     {stat.val !== null ? `${stat.val}%` : "--"}
                   </span>
-                  <span className="text-[10px] font-mono text-emerald-600 dark:text-emerald-400 font-bold">Verified</span>
+                  {stat.val === null && <span className="text-[10px] font-mono text-muted-foreground">Not measured</span>}
                 </div>
                 <p className="text-[11px] text-muted-foreground mt-1">{stat.desc}</p>
               </div>
@@ -346,13 +347,13 @@ export default function Dashboard() {
                       <span className={cn("font-bold", item.color)}>{item.level}</span>
                       <span className="text-[10px] text-muted-foreground hidden sm:inline">• {item.desc}</span>
                     </div>
-                    <span className="font-mono font-bold text-foreground">{item.score}%</span>
+                    <span className="font-mono font-bold text-foreground">{item.score !== null ? `${item.score}%` : "--"}</span>
                   </div>
                   <div className="w-full bg-muted/60 h-2 rounded-full overflow-hidden p-0.5 border border-border/40">
                     <motion.div
                       className={cn("h-full rounded-full", item.bar)}
                       initial={{ width: 0 }}
-                      animate={{ width: `${item.score}%` }}
+                      animate={{ width: `${item.score ?? 0}%` }}
                       transition={{ duration: 1, ease: "easeOut" }}
                     />
                   </div>
@@ -362,7 +363,7 @@ export default function Dashboard() {
 
             <div className="p-3 rounded-xl bg-slate-900/60 border border-slate-800 text-[11px] text-slate-300 font-mono flex items-center gap-2">
               <ShieldCheck className="w-4 h-4 text-emerald-400 shrink-0" />
-              <span>Verbatim quote verification active across all cognitive tiers.</span>
+              <span>{avgTechnical !== null ? "Estimated from your average technical score." : "Complete an interview to see your estimated levels."}</span>
             </div>
           </Card>
 

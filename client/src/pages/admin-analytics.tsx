@@ -65,12 +65,12 @@ interface AnalyticsData {
 }
 
 const TYPE_COLORS: Record<string, { bg: string; text: string; icon: string }> = {
-  technical: { bg: "bg-blue-500/10", text: "text-blue-600 dark:text-blue-400", icon: "bg-primary" },
-  hr: { bg: "bg-emerald-500/10", text: "text-emerald-600 dark:text-emerald-400", icon: "bg-emerald-600" },
-  behavioral: { bg: "bg-sky-500/10", text: "text-sky-600 dark:text-sky-400", icon: "bg-sky-600" },
+  technical: { bg: "bg-blue-500/10", text: "text-blue-700 dark:text-blue-400", icon: "bg-primary" },
+  hr: { bg: "bg-emerald-500/10", text: "text-emerald-700 dark:text-emerald-400", icon: "bg-emerald-600" },
+  behavioral: { bg: "bg-sky-500/10", text: "text-sky-700 dark:text-sky-400", icon: "bg-sky-600" },
   company: { bg: "bg-orange-500/10", text: "text-orange-600 dark:text-orange-400", icon: "bg-orange-600" },
-  gd: { bg: "bg-rose-500/10", text: "text-rose-600 dark:text-rose-400", icon: "bg-rose-600" },
-  project: { bg: "bg-amber-500/10", text: "text-amber-600 dark:text-amber-400", icon: "bg-amber-600" },
+  gd: { bg: "bg-rose-500/10", text: "text-rose-700 dark:text-rose-400", icon: "bg-rose-600" },
+  project: { bg: "bg-amber-500/10", text: "text-amber-700 dark:text-amber-400", icon: "bg-amber-600" },
   communication: { bg: "bg-teal-500/10", text: "text-teal-600 dark:text-teal-400", icon: "bg-teal-600" },
 };
 
@@ -223,7 +223,7 @@ export default function AdminAnalyticsPage() {
                       </Badge>
                     </div>
                     <div className="grid grid-cols-2 gap-4">
-                      <ScoreBar label="Technical" value={bp.avgTechnical} max={100} color="bg-gradient-to-r from-blue-500 to-indigo-600" />
+                      <ScoreBar label="Technical" value={bp.avgTechnical} max={100} color="bg-gradient-to-r from-blue-500 to-sky-500" />
                       <ScoreBar label="Communication" value={bp.avgCommunication} max={100} color="bg-gradient-to-r from-emerald-500 to-teal-600" />
                     </div>
                   </motion.div>
@@ -247,10 +247,10 @@ export default function AdminAnalyticsPage() {
             </CardHeader>
             <CardContent className="p-0 space-y-5">
               {[
-                { label: "Excellent (80-100%)", count: sd.excellent, color: "bg-gradient-to-r from-emerald-500 to-green-600", textColor: "text-emerald-500" },
-                { label: "Good (60-79%)", count: sd.good, color: "bg-gradient-to-r from-blue-500 to-indigo-600", textColor: "text-blue-500" },
-                { label: "Average (40-59%)", count: sd.average, color: "bg-gradient-to-r from-amber-500 to-orange-600", textColor: "text-amber-500" },
-                { label: "Needs Work (<40%)", count: sd.poor, color: "bg-gradient-to-r from-red-500 to-rose-600", textColor: "text-red-500" },
+                { label: "Excellent (80-100%)", count: sd.excellent, color: "bg-gradient-to-r from-emerald-500 to-green-600", textColor: "text-emerald-700 dark:text-emerald-400" },
+                { label: "Good (60-79%)", count: sd.good, color: "bg-gradient-to-r from-blue-500 to-sky-500", textColor: "text-blue-700 dark:text-blue-400" },
+                { label: "Average (40-59%)", count: sd.average, color: "bg-gradient-to-r from-amber-500 to-orange-600", textColor: "text-amber-700 dark:text-amber-400" },
+                { label: "Needs Work (<40%)", count: sd.poor, color: "bg-gradient-to-r from-red-500 to-rose-600", textColor: "text-red-700 dark:text-red-400" },
               ].map((tier, idx) => (
                 <motion.div
                   key={tier.label}
@@ -281,16 +281,16 @@ export default function AdminAnalyticsPage() {
           {/* Today's Activity */}
           <Card className="rounded-[2rem] glass-card bg-gradient-to-br from-card/90 to-emerald-500/5 p-8 overflow-hidden relative">
             <div className="absolute top-0 right-0 p-4 opacity-10">
-              <Activity className="w-16 h-16 text-emerald-500" />
+              <Activity className="w-16 h-16 text-emerald-700 dark:text-emerald-400" />
             </div>
             <CardHeader className="p-0 mb-6">
               <CardTitle className="text-xl font-black tracking-tight">Today's Activity</CardTitle>
             </CardHeader>
             <CardContent className="p-0 space-y-3">
               {[
-                { label: "Sessions Started", value: data?.today?.total || 0, icon: Zap, color: "text-blue-500" },
-                { label: "Completed", value: data?.today?.completed || 0, icon: CheckCircle, color: "text-emerald-500" },
-                { label: "In Progress", value: data?.today?.inProgress || 0, icon: Clock, color: "text-amber-500" },
+                { label: "Sessions Started", value: data?.today?.total || 0, icon: Zap, color: "text-blue-700 dark:text-blue-400" },
+                { label: "Completed", value: data?.today?.completed || 0, icon: CheckCircle, color: "text-emerald-700 dark:text-emerald-400" },
+                { label: "In Progress", value: data?.today?.inProgress || 0, icon: Clock, color: "text-amber-700 dark:text-amber-400" },
               ].map(item => (
                 <div key={item.label} className="flex items-center justify-between p-3 rounded-xl bg-muted/50 border border-border/60">
                   <div className="flex items-center gap-3">
@@ -453,10 +453,10 @@ export default function AdminAnalyticsPage() {
         <CardContent className="p-8 pt-2">
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
             {[
-              { label: "Completed", value: data?.statusSummary?.completed || 0, icon: CheckCircle, color: "text-emerald-500", bg: "bg-emerald-500/10" },
-              { label: "In Progress", value: data?.statusSummary?.inProgress || 0, icon: Clock, color: "text-blue-500", bg: "bg-blue-500/10" },
-              { label: "Pending", value: data?.statusSummary?.pending || 0, icon: Activity, color: "text-amber-500", bg: "bg-amber-500/10" },
-              { label: "Cancelled", value: data?.statusSummary?.cancelled || 0, icon: XCircle, color: "text-red-500", bg: "bg-red-500/10" },
+              { label: "Completed", value: data?.statusSummary?.completed || 0, icon: CheckCircle, color: "text-emerald-700 dark:text-emerald-400", bg: "bg-emerald-500/10" },
+              { label: "In Progress", value: data?.statusSummary?.inProgress || 0, icon: Clock, color: "text-blue-700 dark:text-blue-400", bg: "bg-blue-500/10" },
+              { label: "Pending", value: data?.statusSummary?.pending || 0, icon: Activity, color: "text-amber-700 dark:text-amber-400", bg: "bg-amber-500/10" },
+              { label: "Cancelled", value: data?.statusSummary?.cancelled || 0, icon: XCircle, color: "text-red-700 dark:text-red-400", bg: "bg-red-500/10" },
             ].map((item, idx) => (
               <motion.div
                 key={item.label}

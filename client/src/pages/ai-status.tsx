@@ -166,7 +166,7 @@ export default function AIStatusPage() {
               <CardTitle className="flex items-center gap-2">
                 Python AI Service Connection
                 {status.connected ? (
-                  <Badge variant="default" className="bg-green-500">
+                  <Badge variant="default" className="bg-emerald-700 text-white">
                     <CheckCircle className="w-3 h-3 mr-1" />
                     Connected
                   </Badge>

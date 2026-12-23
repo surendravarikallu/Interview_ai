@@ -20,7 +20,7 @@ flowchart LR
   subgraph NodeCluster["PM2 4-Worker Node.js 22 Cluster (:5070)"]
     CF --> EX["Express REST + /ws/interview"]
     EX --> EQ["EvaluationQueue Worker\n(Priority Sort, Concurrency=8,\n3x Retry @ 5s*attempt Backoff)"]
-    EX --> CO["Career-Ops Service\n(services/career-ops @ 9480835ca\n67 Curated India + Wellfound Boards)"]
+    EX --> CO["Career-Ops Service\n(services/career-ops @ 9ad70a476\n67 Curated India + Wellfound Boards)"]
     EX --> RR["Round-Robin AI Bridge\n(server/pythonAI.ts, 10s Failover)"]
     EQ --> RR
     CO -->|"OpenAI-Compatible\n/v1/chat/completions"| RR
@@ -56,7 +56,7 @@ flowchart LR
    - **Secondary Failover LLM:** NVIDIA NIM (`nvidia/nemotron-3.5-bolt-e4b`, multi-key rotation) with shared Redis `429` `Retry-After` cooldown tracking across `:8060` and `:8061`.
    - **Speech & Vision:** Groq Cloud Whisper (`whisper-large-v3-turbo`) with `Faster-Whisper` fallback; Edge-TTS; NVIDIA Vision + `HSEmotion` composure scoring.
 3. **Career-Ops India Job Intelligence & 1-Page CV Tailoring (`/career-ops` & `/admin/career-ops`):**
-   - Synced with upstream [`career-ops-hq/career-ops`](https://github.com/career-ops-hq/career-ops) (`9480835ca`), wired through FastAPI's OpenAI-compatible `/v1/chat/completions` bridge.
+   - Synced with upstream [`career-ops-hq/career-ops`](https://github.com/career-ops-hq/career-ops) (`9ad70a476`), wired through FastAPI's OpenAI-compatible `/v1/chat/completions` bridge.
    - Strictly curated **67 India IT Giants, Banking/Financial Sector, Top MNCs, and Wellfound India Startups** boards (`3,225` non-archived India roles cached in PostgreSQL as of 2026-12-17 + Redis SWR; global crawl, Internshala, and Instahyre disabled/removed).
    - One-click A–F JD fit evaluation and headless Chrome 1-page / 2-page PDF CV generation.
 4. **Off-Thread PDF Resume Parsing & Redis Scaling Layer:**

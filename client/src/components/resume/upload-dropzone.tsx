@@ -65,7 +65,7 @@ export function UploadDropzone({
         <GlassCard
             className={cn(
                 "relative cursor-pointer transition-all duration-300",
-                isDragOver && "scale-105 border-indigo-500 shadow-[0_0_30px_rgba(99,102,241,0.5)]",
+                isDragOver && "scale-105 border-blue-500 shadow-lg",
                 className
             )}
             onDrop={handleDrop}
@@ -92,8 +92,8 @@ export function UploadDropzone({
                             exit={{ opacity: 0, scale: 0.8 }}
                             className="flex flex-col items-center"
                         >
-                            <CheckCircle className="w-16 h-16 text-green-500 mb-4" />
-                            <p className="font-medium text-green-500">Upload Successful!</p>
+                            <CheckCircle className="w-16 h-16 text-green-700 dark:text-green-400 mb-4" />
+                            <p className="font-medium text-green-700 dark:text-green-400">Upload Successful!</p>
                         </motion.div>
                     ) : error ? (
                         <motion.div

@@ -67,11 +67,11 @@ export function InterviewBot({
         return {
           label: "Interviewer Standby",
           sublabel: "Session ready",
-          color: "text-indigo-400",
-          border: "border-indigo-500/30",
-          bg: "bg-indigo-500/5",
-          glow: "shadow-[0_0_30px_rgba(99,102,241,0.15)]",
-          accentHex: "#6366F1",
+          color: "text-blue-400",
+          border: "border-blue-500/30",
+          bg: "bg-blue-500/5",
+          glow: "shadow-[0_4px_24px_rgba(37,99,235,0.18)]",
+          accentHex: "#2563EB",
         };
     }
   }, [state, spokenWordsCount]);
@@ -117,7 +117,7 @@ export function InterviewBot({
             "absolute inset-4 rounded-full border border-dashed transition-colors duration-500 pointer-events-none",
             state === "speaking" ? "border-cyan-400/50" :
             state === "listening" ? "border-emerald-400/50" :
-            state === "thinking" ? "border-amber-400/60" : "border-indigo-500/30"
+            state === "thinking" ? "border-amber-400/60" : "border-blue-500/30"
           )}
         />
 
@@ -148,7 +148,7 @@ export function InterviewBot({
           {/* Photorealistic Professional AI Interviewer Avatar Portrait */}
           <div className="relative w-full h-full rounded-full overflow-hidden bg-slate-950">
             <img
-              src="/images/professional-ai-interviewer.jpg"
+              src="/images/professional-ai-interviewer.webp"
               alt="Skillnox AI Senior Interviewer"
               className={cn(
                 "w-full h-full object-cover object-top transition-transform duration-700",

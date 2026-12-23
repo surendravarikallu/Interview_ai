@@ -18,6 +18,7 @@ import { Label } from "@/components/ui/label";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import { useToast } from "@/hooks/use-toast";
 import { cn } from "@/lib/utils";
+import { pressable } from "@/lib/pressable";
 import {
   Users,
   Upload,
@@ -39,6 +40,7 @@ import {
   CheckCircle2,
   Clock,
   Radio,
+  X,
 } from "lucide-react";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -65,8 +67,10 @@ export default function AdminStudentsPage() {
   const [, setLocation] = useLocation();
   const [searchQuery, setSearchQuery] = useState("");
   const [activeTab, setActiveTab] = useState<"view" | "import">("view");
+  const [selectedYear, setSelectedYear] = useState<string>("All");
   const [selectedBranch, setSelectedBranch] = useState<string>("All");
   const [statusFilter, setStatusFilter] = useState<"all" | "in_progress" | "completed" | "pending" | "not_scheduled">("all");
+  const [openYearFolders, setOpenYearFolders] = useState<Record<string, boolean>>({});
   const [openFolders, setOpenFolders] = useState<Record<string, boolean>>({});
   const [importFile, setImportFile] = useState<File | null>(null);
   const [isImporting, setIsImporting] = useState(false);
@@ -132,10 +136,17 @@ export default function AdminStudentsPage() {
     refetchInterval: activeTab === "view" && !isEditDialogOpen ? 15000 : false,
   });
 
-  const toggleFolder = (branch: string) => {
+  const toggleYearFolder = (yearKey: string) => {
+    setOpenYearFolders((prev) => ({
+      ...prev,
+      [yearKey]: !prev[yearKey],
+    }));
+  };
+
+  const toggleFolder = (folderKey: string) => {
     setOpenFolders((prev) => ({
       ...prev,
-      [branch]: prev[branch] === false ? true : false,
+      [folderKey]: !prev[folderKey],
     }));
   };
 
@@ -153,54 +164,116 @@ export default function AdminStudentsPage() {
     return { totalCount: list.length, inProgressCount: inProgress, completedCount: completed, pendingCount: pending };
   }, [students]);
 
+  const getYearMeta = (year?: number | null) => {
+    if (year === 3) return { key: "3", label: "3rd Year", order: 1 };
+    if (year === 4) return { key: "4", label: "4th Year", order: 2 };
+    if (year && year > 0) {
+      const suffix = year === 1 ? "st" : year === 2 ? "nd" : "th";
+      return { key: String(year), label: `${year}${suffix} Year`, order: year };
+    }
+    return { key: "unassigned", label: "Other / Unassigned Year", order: 99 };
+  };
+
+  const hasActiveSearch = searchQuery.trim().length > 0;
+
+  const yearOptions = useMemo(() => {
+    const map = new Map<string, { key: string; label: string; order: number }>();
+    for (const s of students || []) {
+      const meta = getYearMeta(s.year);
+      if (!map.has(meta.key)) map.set(meta.key, meta);
+    }
+    return [
+      { key: "All", label: "All Years", order: 0 },
+      ...Array.from(map.values()).sort((a, b) => a.order - b.order),
+    ];
+  }, [students]);
+
+  const branchOptions = useMemo(() => {
+    const scoped = (students || []).filter((s) =>
+      selectedYear === "All" ? true : getYearMeta(s.year).key === selectedYear
+    );
+    return [
+      "All",
+      ...Array.from(new Set(scoped.map((s) => s.department || "Unassigned"))).sort((a, b) =>
+        a.localeCompare(b, undefined, { numeric: true, sensitivity: "base" })
+      ),
+    ];
+  }, [students, selectedYear]);
+
   const filteredStudents = useMemo(() => {
-    const query = searchQuery.toLowerCase();
+    const query = searchQuery.trim().toLowerCase();
     return (
       students?.filter((student: any) => {
+        if (selectedYear !== "All" && getYearMeta(student.year).key !== selectedYear) {
+          return false;
+        }
+        const branchName = student.department || "Unassigned";
+        if (selectedBranch !== "All" && branchName !== selectedBranch) {
+          return false;
+        }
         const fullName = `${student.firstName || ""} ${student.lastName || ""}`.toLowerCase();
         const matchesQuery =
           !query ||
           fullName.includes(query) ||
+          student.rollNumber?.toLowerCase().includes(query) ||
           student.email?.toLowerCase().includes(query) ||
-          student.department?.toLowerCase().includes(query) ||
-          student.rollNumber?.toLowerCase().includes(query);
+          branchName.toLowerCase().includes(query);
 
         if (!matchesQuery) return false;
         if (statusFilter === "all") return true;
         return student.activeInterviewStatus === statusFilter;
       }) || []
     );
-  }, [students, searchQuery, statusFilter]);
+  }, [students, searchQuery, selectedYear, selectedBranch, statusFilter]);
 
-  const groupedStudents = useMemo(() => {
-    return Object.entries(
-      filteredStudents.reduce<Record<string, User[]>>((acc, student) => {
-        const branch = student.department || "Unassigned";
-        if (!acc[branch]) acc[branch] = [];
-        acc[branch].push(student);
-        return acc;
-      }, {})
-    )
-      .sort(([branchA], [branchB]) => branchA.localeCompare(branchB))
-      .map(([branch, group]) => ({
-        branch,
-        students: [...group].sort((a, b) => {
-          const rollA = (a.rollNumber || "").toLowerCase();
-          const rollB = (b.rollNumber || "").toLowerCase();
-          if (rollA && rollB && rollA !== rollB) {
-            return rollA.localeCompare(rollB, undefined, { numeric: true, sensitivity: 'base' });
-          }
-          const nameA = `${a.firstName || ""} ${a.lastName || ""}`.trim();
-          const nameB = `${b.firstName || ""} ${b.lastName || ""}`.trim();
-          return nameA.localeCompare(nameB);
-        }),
-      }));
+  const groupedByYearAndBranch = useMemo(() => {
+    const yearMap = new Map<
+      string,
+      { key: string; label: string; order: number; branches: Map<string, User[]> }
+    >();
+
+    for (const student of filteredStudents) {
+      const ym = getYearMeta(student.year);
+      if (!yearMap.has(ym.key)) {
+        yearMap.set(ym.key, { ...ym, branches: new Map<string, User[]>() });
+      }
+      const branch = student.department || "Unassigned";
+      const yr = yearMap.get(ym.key)!;
+      if (!yr.branches.has(branch)) yr.branches.set(branch, []);
+      yr.branches.get(branch)!.push(student);
+    }
+
+    return Array.from(yearMap.values())
+      .sort((a, b) => a.order - b.order)
+      .map((yr) => {
+        const branches = Array.from(yr.branches.entries())
+          .sort(([a], [b]) => a.localeCompare(b, undefined, { numeric: true, sensitivity: "base" }))
+          .map(([branch, group]) => ({
+            branch,
+            folderKey: `${yr.key}::${branch}`,
+            students: [...group].sort((a, b) => {
+              const rollA = (a.rollNumber || "").toLowerCase();
+              const rollB = (b.rollNumber || "").toLowerCase();
+              if (rollA && rollB && rollA !== rollB) {
+                return rollA.localeCompare(rollB, undefined, { numeric: true, sensitivity: "base" });
+              }
+              const nameA = `${a.firstName || ""} ${a.lastName || ""}`.trim();
+              const nameB = `${b.firstName || ""} ${b.lastName || ""}`.trim();
+              return nameA.localeCompare(nameB);
+            }),
+          }));
+        const allYearStudents = branches.flatMap((b) => b.students);
+        return {
+          key: yr.key,
+          label: yr.label,
+          branches,
+          totalStudents: allYearStudents.length,
+          liveCount: allYearStudents.filter((s: any) => s.activeInterviewStatus === "in_progress").length,
+          completedCount: allYearStudents.filter((s: any) => s.activeInterviewStatus === "completed").length,
+          pendingCount: allYearStudents.filter((s: any) => s.activeInterviewStatus === "pending").length,
+        };
+      });
   }, [filteredStudents]);
-
-  const branchOptions = useMemo(
-    () => ["All", ...Array.from(new Set(students?.map((s) => s.department || "Unassigned") || []))],
-    [students],
-  );
 
   const handleDownloadTemplate = () => {
     const header = "Name,Roll Number,Branch,Password\n";
@@ -415,20 +488,20 @@ export default function AdminStudentsPage() {
             "rounded-[2rem] glass-card border-emerald-500/20 bg-emerald-500/5 cursor-pointer transition-all hover:scale-[1.02]",
             statusFilter === "in_progress" && "ring-2 ring-emerald-500"
           )}
-          onClick={() => setStatusFilter(statusFilter === "in_progress" ? "all" : "in_progress")}
+          {...pressable(() => setStatusFilter(statusFilter === "in_progress" ? "all" : "in_progress"), { pressed: statusFilter === "in_progress" })}
         >
           <CardContent className="p-6 flex items-center gap-4">
             <div className="w-12 h-12 rounded-2xl bg-emerald-500/10 flex items-center justify-center relative">
-              <Radio className="w-6 h-6 text-emerald-500 animate-pulse" />
+              <Radio className="w-6 h-6 text-emerald-700 dark:text-emerald-400 animate-pulse" />
               {inProgressCount > 0 && (
                 <span className="absolute top-1 right-1 w-3 h-3 bg-emerald-500 rounded-full animate-ping" />
               )}
             </div>
             <div>
-              <p className="text-xs font-bold uppercase tracking-wider text-emerald-500 font-bold flex items-center gap-1">
+              <p className="text-xs font-bold uppercase tracking-wider text-emerald-700 dark:text-emerald-400 font-bold flex items-center gap-1">
                 Live Now
               </p>
-              <p className="text-2xl font-black text-emerald-500">{inProgressCount}</p>
+              <p className="text-2xl font-black text-emerald-700 dark:text-emerald-400">{inProgressCount}</p>
             </div>
           </CardContent>
         </Card>
@@ -438,15 +511,15 @@ export default function AdminStudentsPage() {
             "rounded-[2rem] glass-card border-blue-500/20 bg-blue-500/5 cursor-pointer transition-all hover:scale-[1.02]",
             statusFilter === "completed" && "ring-2 ring-blue-500"
           )}
-          onClick={() => setStatusFilter(statusFilter === "completed" ? "all" : "completed")}
+          {...pressable(() => setStatusFilter(statusFilter === "completed" ? "all" : "completed"), { pressed: statusFilter === "completed" })}
         >
           <CardContent className="p-6 flex items-center gap-4">
             <div className="w-12 h-12 rounded-2xl bg-blue-500/10 flex items-center justify-center">
-              <CheckCircle2 className="w-6 h-6 text-blue-500" />
+              <CheckCircle2 className="w-6 h-6 text-blue-700 dark:text-blue-400" />
             </div>
             <div>
-              <p className="text-xs font-bold uppercase tracking-wider text-blue-500 font-bold">Completed</p>
-              <p className="text-2xl font-black text-blue-500">{completedCount}</p>
+              <p className="text-xs font-bold uppercase tracking-wider text-blue-700 dark:text-blue-400 font-bold">Completed</p>
+              <p className="text-2xl font-black text-blue-700 dark:text-blue-400">{completedCount}</p>
             </div>
           </CardContent>
         </Card>
@@ -456,44 +529,61 @@ export default function AdminStudentsPage() {
             "rounded-[2rem] glass-card border-amber-500/20 bg-amber-500/5 cursor-pointer transition-all hover:scale-[1.02]",
             statusFilter === "pending" && "ring-2 ring-amber-500"
           )}
-          onClick={() => setStatusFilter(statusFilter === "pending" ? "all" : "pending")}
+          {...pressable(() => setStatusFilter(statusFilter === "pending" ? "all" : "pending"), { pressed: statusFilter === "pending" })}
         >
           <CardContent className="p-6 flex items-center gap-4">
             <div className="w-12 h-12 rounded-2xl bg-amber-500/10 flex items-center justify-center">
-              <Clock className="w-6 h-6 text-amber-500" />
+              <Clock className="w-6 h-6 text-amber-700 dark:text-amber-400" />
             </div>
             <div>
-              <p className="text-xs font-bold uppercase tracking-wider text-amber-500 font-bold">Not Attended / Pending</p>
-              <p className="text-2xl font-black text-amber-500">{pendingCount}</p>
+              <p className="text-xs font-bold uppercase tracking-wider text-amber-700 dark:text-amber-400 font-bold">Not Attended / Pending</p>
+              <p className="text-2xl font-black text-amber-700 dark:text-amber-400">{pendingCount}</p>
             </div>
           </CardContent>
         </Card>
       </div>
 
       <Tabs value={activeTab} onValueChange={(v: any) => setActiveTab(v)} className="space-y-6">
-        <TabsList className="bg-muted/50 p-1 rounded-xl h-auto">
-          <TabsTrigger value="view" className="rounded-lg px-6 py-2.5 data-[state=active]:bg-background data-[state=active]:shadow-sm">
+        <TabsList className="bg-muted/50 p-1 rounded-xl h-auto max-w-full">
+          <TabsTrigger value="view" className="rounded-lg px-3 sm:px-6 py-2.5 data-[state=active]:bg-background data-[state=active]:shadow-sm">
             <Users className="w-4 h-4 mr-2" />
-            Branch Folders & Students
+            Year &amp; Branch Folders
           </TabsTrigger>
-          <TabsTrigger value="import" className="rounded-lg px-6 py-2.5 data-[state=active]:bg-background data-[state=active]:shadow-sm">
+          <TabsTrigger value="import" className="rounded-lg px-3 sm:px-6 py-2.5 data-[state=active]:bg-background data-[state=active]:shadow-sm">
             <Upload className="w-4 h-4 mr-2" />
             Import CSV
           </TabsTrigger>
         </TabsList>
 
         <TabsContent value="view">
-          <div className="flex flex-col md:flex-row md:items-center justify-between gap-6 mb-6">
-            <div className="relative w-full md:w-80">
-              <Search className="absolute left-4 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground" />
-              <Input
-                placeholder="Search roll number, name, branch..."
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                className="pl-11 h-12 bg-background border-border rounded-2xl focus:ring-primary/20"
-              />
+          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 mb-6">
+            <div className="flex items-center gap-2 w-full lg:w-96">
+              <div className="relative flex-1">
+                <Search className="absolute left-4 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground" />
+                <Input aria-label="Quick search by name or roll number"
+                  placeholder="Quick search by name or roll number..."
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  className="pl-11 pr-9 h-12 bg-background border-border rounded-2xl focus:ring-primary/20"
+                />
+                {hasActiveSearch && (
+                  <button
+                    type="button"
+                    aria-label="Clear search"
+                    onClick={() => setSearchQuery("")}
+                    className="absolute right-3 top-1/2 -translate-y-1/2 p-1 rounded-full text-muted-foreground hover:text-foreground hover:bg-muted transition-colors"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                )}
+              </div>
+              {hasActiveSearch && (
+                <Badge variant="secondary" className="shrink-0 h-8 px-2.5 font-mono text-xs tabular-nums">
+                  {filteredStudents.length} found
+                </Badge>
+              )}
             </div>
-            <div className="flex flex-wrap items-center gap-3">
+            <div className="flex flex-wrap items-center gap-2.5">
               <div className="flex items-center gap-1.5 bg-muted/40 p-1 rounded-xl">
                 <Button
                   size="sm"
@@ -506,37 +596,56 @@ export default function AdminStudentsPage() {
                 <Button
                   size="sm"
                   variant={statusFilter === "in_progress" ? "default" : "ghost"}
-                  className="rounded-lg text-xs font-bold h-8 text-emerald-500"
+                  className="rounded-lg text-xs font-bold h-8 text-emerald-700 dark:text-emerald-400"
                   onClick={() => setStatusFilter("in_progress")}
                 >
-                  🟢 Live ({inProgressCount})
+                  Live ({inProgressCount})
                 </Button>
                 <Button
                   size="sm"
                   variant={statusFilter === "completed" ? "default" : "ghost"}
-                  className="rounded-lg text-xs font-bold h-8 text-blue-500"
+                  className="rounded-lg text-xs font-bold h-8 text-blue-700 dark:text-blue-400"
                   onClick={() => setStatusFilter("completed")}
                 >
-                  ✅ Completed ({completedCount})
+                  Completed ({completedCount})
                 </Button>
                 <Button
                   size="sm"
                   variant={statusFilter === "pending" ? "default" : "ghost"}
-                  className="rounded-lg text-xs font-bold h-8 text-amber-500"
+                  className="rounded-lg text-xs font-bold h-8 text-amber-700 dark:text-amber-400"
                   onClick={() => setStatusFilter("pending")}
                 >
-                  ⏸️ Pending ({pendingCount})
+                  Pending ({pendingCount})
                 </Button>
               </div>
 
+              <Select
+                value={selectedYear}
+                onValueChange={(val) => {
+                  setSelectedYear(val);
+                  setSelectedBranch("All");
+                }}
+              >
+                <SelectTrigger aria-label="Filter by year" className="w-[140px] h-11 rounded-xl">
+                  <SelectValue placeholder="All Years" />
+                </SelectTrigger>
+                <SelectContent>
+                  {yearOptions.map((y) => (
+                    <SelectItem key={y.key} value={y.key}>
+                      {y.label}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+
               <Select value={selectedBranch} onValueChange={setSelectedBranch}>
-                <SelectTrigger className="w-[180px] h-11 rounded-xl">
+                <SelectTrigger aria-label="Filter by branch" className="w-[160px] h-11 rounded-xl">
                   <SelectValue placeholder="All Branches" />
                 </SelectTrigger>
                 <SelectContent>
                   {branchOptions.map((branch) => (
                     <SelectItem key={branch} value={branch}>
-                      {branch}
+                      {branch === "All" ? "All Branches" : branch}
                     </SelectItem>
                   ))}
                 </SelectContent>
@@ -547,77 +656,134 @@ export default function AdminStudentsPage() {
           <div className="space-y-4">
             {loadingStudents ? (
               <div className="p-8 space-y-6">
-                {[1, 2, 3, 4, 5].map((i) => (
+                {[1, 2, 3, 4].map((i) => (
                   <Skeleton key={i} className="h-16 w-full rounded-2xl" />
                 ))}
               </div>
-            ) : groupedStudents.length > 0 ? (
-              groupedStudents
-                .filter((g) => selectedBranch === "All" || g.branch === selectedBranch)
-                .map(({ branch, students: branchStudents }) => {
-                  const isOpen = openFolders[branch] !== false; // Open by default
-                  const branchLive = branchStudents.filter((s: any) => s.activeInterviewStatus === "in_progress").length;
-                  const branchComp = branchStudents.filter((s: any) => s.activeInterviewStatus === "completed").length;
-                  const branchPend = branchStudents.filter((s: any) => s.activeInterviewStatus === "pending").length;
+            ) : groupedByYearAndBranch.length > 0 ? (
+              groupedByYearAndBranch.map((yearGroup) => {
+                const isYearOpen = hasActiveSearch || selectedYear !== "All" || Boolean(openYearFolders[yearGroup.key]);
 
-                  return (
-                    <Card key={branch} className="rounded-2xl glass-card border-border/50 overflow-hidden shadow-sm transition-all">
-                      {/* Branch Folder Header */}
-                      <div
-                        className="bg-muted/40 hover:bg-muted/60 px-6 py-4 flex items-center justify-between cursor-pointer transition-colors select-none"
-                        onClick={() => toggleFolder(branch)}
-                      >
-                        <div className="flex items-center gap-3">
-                          {isOpen ? (
-                            <FolderOpen className="w-6 h-6 text-primary" />
-                          ) : (
-                            <Folder className="w-6 h-6 text-primary/70" />
-                          )}
-                          <div>
-                            <h3 className="font-black text-base tracking-wide text-foreground flex items-center gap-2">
-                              {branch} Department Folder
-                              <Badge variant="outline" className="ml-2 bg-primary/10 text-primary border-primary/20 font-bold">
-                                {branchStudents.length} Students
-                              </Badge>
-                            </h3>
-                            <p className="text-xs text-muted-foreground font-medium">Sorted by Roll Number (Ascending)</p>
-                          </div>
-                        </div>
-
-                        <div className="flex items-center gap-3">
-                          {branchLive > 0 && (
-                            <Badge variant="outline" className="bg-emerald-500/10 text-emerald-500 border-emerald-500/30 font-bold gap-1 animate-pulse">
-                              <Radio className="w-3 h-3" /> {branchLive} Live
+                return (
+                  <Card key={yearGroup.key} className="rounded-2xl glass-card border-border/60 overflow-hidden shadow-sm">
+                    {/* Top-Level Year Folder Header */}
+                    <div
+                      className="bg-muted/50 hover:bg-muted/75 px-6 py-4 flex flex-wrap items-center justify-between gap-3 cursor-pointer transition-colors select-none"
+                      {...pressable(() => toggleYearFolder(yearGroup.key), { expanded: isYearOpen })}
+                    >
+                      <div className="flex items-center gap-3.5">
+                        {isYearOpen ? (
+                          <FolderOpen className="w-7 h-7 text-primary shrink-0" />
+                        ) : (
+                          <Folder className="w-7 h-7 text-primary/80 shrink-0" />
+                        )}
+                        <div>
+                          <h3 className="font-black text-lg tracking-tight text-foreground flex flex-wrap items-center gap-2">
+                            {yearGroup.label}
+                            <Badge variant="outline" className="bg-primary/10 text-primary border-primary/25 font-bold tabular-nums">
+                              {yearGroup.totalStudents} Students
                             </Badge>
-                          )}
-                          {branchComp > 0 && (
-                            <Badge variant="outline" className="bg-blue-500/10 text-blue-500 border-blue-500/30 font-bold gap-1">
-                              <CheckCircle2 className="w-3 h-3" /> {branchComp} Done
+                            <Badge variant="secondary" className="font-semibold tabular-nums">
+                              {yearGroup.branches.length} {yearGroup.branches.length === 1 ? "Branch" : "Branches"}
                             </Badge>
-                          )}
-                          {branchPend > 0 && (
-                            <Badge variant="outline" className="bg-amber-500/10 text-amber-500 border-amber-500/30 font-bold gap-1">
-                              <Clock className="w-3 h-3" /> {branchPend} Pending
-                            </Badge>
-                          )}
-                          {isOpen ? (
-                            <ChevronDown className="w-5 h-5 text-muted-foreground ml-2" />
-                          ) : (
-                            <ChevronRight className="w-5 h-5 text-muted-foreground ml-2" />
-                          )}
+                          </h3>
+                          <p className="text-xs text-muted-foreground font-medium">
+                            {isYearOpen ? "Select a branch folder to view students sorted by roll number" : "Click to open branch folders"}
+                          </p>
                         </div>
                       </div>
 
-                      {/* Branch Students Table */}
-                      {isOpen && (
-                        <div className="overflow-x-auto border-t border-border/40">
-                          <Table>
-                            <TableHeader>
-                              <TableRow className="hover:bg-transparent border-border/50 bg-muted/10">
-                                <TableHead className="pl-6 py-3 font-bold uppercase tracking-widest text-[10px]">Roll Number</TableHead>
-                                <TableHead className="font-bold uppercase tracking-widest text-[10px]">Candidate Student</TableHead>
-                                <TableHead className="font-bold uppercase tracking-widest text-[10px]">Live Interview Status</TableHead>
-                                <TableHead className="font-bold uppercase tracking-widest text-[10px]">Assigned Slot</TableHead>
+                      <div className="flex items-center gap-2.5">
+                        {yearGroup.liveCount > 0 && (
+                          <Badge variant="outline" className="bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 border-emerald-500/30 font-bold gap-1 animate-pulse">
+                            <Radio className="w-3 h-3" /> {yearGroup.liveCount} Live
+                          </Badge>
+                        )}
+                        {yearGroup.completedCount > 0 && (
+                          <Badge variant="outline" className="bg-blue-500/10 text-blue-700 dark:text-blue-400 border-blue-500/30 font-bold gap-1">
+                            <CheckCircle2 className="w-3 h-3" /> {yearGroup.completedCount} Done
+                          </Badge>
+                        )}
+                        {yearGroup.pendingCount > 0 && (
+                          <Badge variant="outline" className="bg-amber-500/10 text-amber-700 dark:text-amber-400 border-amber-500/30 font-bold gap-1">
+                            <Clock className="w-3 h-3" /> {yearGroup.pendingCount} Pending
+                          </Badge>
+                        )}
+                        {isYearOpen ? (
+                          <ChevronDown className="w-5 h-5 text-muted-foreground ml-1" />
+                        ) : (
+                          <ChevronRight className="w-5 h-5 text-muted-foreground ml-1" />
+                        )}
+                      </div>
+                    </div>
+
+                    {/* Nested Branch Folders inside Year Folder */}
+                    {isYearOpen && (
+                      <div className="p-4 space-y-3 border-t border-border/50 bg-background/40">
+                        {yearGroup.branches.map(({ branch, folderKey, students: branchStudents }) => {
+                          const isOpen = hasActiveSearch || selectedBranch !== "All" || Boolean(openFolders[folderKey]);
+                          const branchLive = branchStudents.filter((s: any) => s.activeInterviewStatus === "in_progress").length;
+                          const branchComp = branchStudents.filter((s: any) => s.activeInterviewStatus === "completed").length;
+                          const branchPend = branchStudents.filter((s: any) => s.activeInterviewStatus === "pending").length;
+
+                          return (
+                            <Card key={folderKey} className="rounded-xl border-border/60 overflow-hidden shadow-none bg-card">
+                              {/* Branch Folder Header */}
+                              <div
+                                className="bg-muted/30 hover:bg-muted/55 px-5 py-3.5 flex flex-wrap items-center justify-between gap-2 cursor-pointer transition-colors select-none"
+                                {...pressable(() => toggleFolder(folderKey), { expanded: isOpen })}
+                              >
+                                <div className="flex items-center gap-3">
+                                  {isOpen ? (
+                                    <FolderOpen className="w-5 h-5 text-sky-700 dark:text-sky-400 shrink-0" />
+                                  ) : (
+                                    <Folder className="w-5 h-5 text-sky-600/80 dark:text-sky-400/80 shrink-0" />
+                                  )}
+                                  <div>
+                                    <h4 className="font-bold text-sm tracking-wide text-foreground flex items-center gap-2">
+                                      {branch}
+                                      <Badge variant="outline" className="bg-primary/5 text-primary border-primary/20 font-semibold text-[11px] tabular-nums">
+                                        {branchStudents.length} Students
+                                      </Badge>
+                                    </h4>
+                                    <p className="text-[11px] text-muted-foreground">Sorted by Roll Number (Ascending)</p>
+                                  </div>
+                                </div>
+
+                                <div className="flex items-center gap-2">
+                                  {branchLive > 0 && (
+                                    <Badge variant="outline" className="bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 border-emerald-500/30 font-bold gap-1 text-[11px]">
+                                      <Radio className="w-3 h-3" /> {branchLive} Live
+                                    </Badge>
+                                  )}
+                                  {branchComp > 0 && (
+                                    <Badge variant="outline" className="bg-blue-500/10 text-blue-700 dark:text-blue-400 border-blue-500/30 font-bold gap-1 text-[11px]">
+                                      <CheckCircle2 className="w-3 h-3" /> {branchComp} Done
+                                    </Badge>
+                                  )}
+                                  {branchPend > 0 && (
+                                    <Badge variant="outline" className="bg-amber-500/10 text-amber-700 dark:text-amber-400 border-amber-500/30 font-bold gap-1 text-[11px]">
+                                      <Clock className="w-3 h-3" /> {branchPend} Pending
+                                    </Badge>
+                                  )}
+                                  {isOpen ? (
+                                    <ChevronDown className="w-4 h-4 text-muted-foreground ml-1" />
+                                  ) : (
+                                    <ChevronRight className="w-4 h-4 text-muted-foreground ml-1" />
+                                  )}
+                                </div>
+                              </div>
+
+                              {/* Branch Students Table */}
+                              {isOpen && (
+                                <div className="overflow-x-auto border-t border-border/40">
+                                  <Table>
+                                    <TableHeader>
+                                      <TableRow className="hover:bg-transparent border-border/50 bg-muted/10">
+                                        <TableHead className="pl-6 py-3 font-bold uppercase tracking-widest text-[10px]">Roll Number</TableHead>
+                                        <TableHead className="font-bold uppercase tracking-widest text-[10px]">Candidate Student</TableHead>
+                                        <TableHead className="font-bold uppercase tracking-widest text-[10px]">Live Interview Status</TableHead>
+                                        <TableHead className="font-bold uppercase tracking-widest text-[10px]">Assigned Slot</TableHead>
                                 <TableHead className="text-right font-bold uppercase tracking-widest text-[10px]">Actions</TableHead>
                               </TableRow>
                             </TableHeader>
@@ -649,19 +815,19 @@ export default function AdminStudentsPage() {
                                     {/* Live Real-Time Interview Status Indicator */}
                                     <TableCell>
                                       {status === "in_progress" && (
-                                        <Badge className="bg-emerald-500/20 text-emerald-500 border-emerald-500/40 font-bold px-3 py-1 animate-pulse flex items-center gap-1.5 w-fit">
+                                        <Badge className="bg-emerald-500/20 text-emerald-700 dark:text-emerald-400 border-emerald-500/40 font-bold px-3 py-1 animate-pulse flex items-center gap-1.5 w-fit">
                                           <Radio className="w-3.5 h-3.5" />
                                           Actively In Interview (Live)
                                         </Badge>
                                       )}
                                       {status === "completed" && (
-                                        <Badge className="bg-blue-500/20 text-blue-500 border-blue-500/40 font-bold px-3 py-1 flex items-center gap-1.5 w-fit">
+                                        <Badge className="bg-blue-500/20 text-blue-700 dark:text-blue-400 border-blue-500/40 font-bold px-3 py-1 flex items-center gap-1.5 w-fit">
                                           <CheckCircle2 className="w-3.5 h-3.5" />
                                           Completed ({student.latestInterviewScore !== null ? `${Math.round(student.latestInterviewScore)}%` : "Evaluated"})
                                         </Badge>
                                       )}
                                       {status === "pending" && (
-                                        <Badge variant="outline" className="bg-amber-500/10 text-amber-500 border-amber-500/30 font-bold px-3 py-1 flex items-center gap-1.5 w-fit">
+                                        <Badge variant="outline" className="bg-amber-500/10 text-amber-700 dark:text-amber-400 border-amber-500/30 font-bold px-3 py-1 flex items-center gap-1.5 w-fit">
                                           <Clock className="w-3.5 h-3.5" />
                                           Scheduled / Not Attended
                                         </Badge>
@@ -689,6 +855,7 @@ export default function AdminStudentsPage() {
                                           className="h-8 w-8 rounded-lg hover:bg-primary/10 hover:text-primary transition-colors"
                                           onClick={() => openEditDialog(student)}
                                           title="Edit Student Info / Slot"
+                                          aria-label={`Edit ${student.rollNumber || student.email}`}
                                         >
                                           <Pencil className="w-4 h-4" />
                                         </Button>
@@ -701,8 +868,9 @@ export default function AdminStudentsPage() {
                                             setIsReportModalOpen(true);
                                           }}
                                           title="View Evaluation Reports"
+                                          aria-label={`View reports for ${student.rollNumber || student.email}`}
                                         >
-                                          <FileText className="w-4 h-4 text-indigo-500" />
+                                          <FileText className="w-4 h-4 text-blue-700 dark:text-blue-400" />
                                         </Button>
                                         <Button
                                           variant="ghost"
@@ -710,8 +878,9 @@ export default function AdminStudentsPage() {
                                           className="h-8 w-8 rounded-lg hover:bg-primary/10 hover:text-primary transition-colors"
                                           onClick={() => setLocation("/admin/assign")}
                                           title="Assign Interview Slot"
+                                          aria-label={`Assign slot to ${student.rollNumber || student.email}`}
                                         >
-                                          <Brain className="w-4 h-4 text-purple-500" />
+                                          <Brain className="w-4 h-4 text-sky-700 dark:text-sky-400" />
                                         </Button>
                                         <Button
                                           variant="ghost"
@@ -719,6 +888,7 @@ export default function AdminStudentsPage() {
                                           className="h-8 w-8 rounded-lg hover:bg-destructive/10 hover:text-destructive transition-colors"
                                           onClick={() => setStudentToDelete(student)}
                                           title="Delete Student Record"
+                                          aria-label={`Delete ${student.rollNumber || student.email}`}
                                         >
                                           <Trash2 className="w-4 h-4 text-destructive/80 hover:text-destructive" />
                                         </Button>
@@ -731,9 +901,14 @@ export default function AdminStudentsPage() {
                           </Table>
                         </div>
                       )}
-                    </Card>
-                  );
-                })
+                            </Card>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </Card>
+                );
+              })
             ) : (
               <Card className="p-12 text-center rounded-2xl glass-card">
                 <Users className="w-12 h-12 mx-auto text-muted-foreground/40 mb-3" />
@@ -809,23 +984,23 @@ export default function AdminStudentsPage() {
           <div className="grid gap-4 py-2">
             <div className="grid grid-cols-2 gap-3">
               <div className="grid gap-1.5">
-                <Label className="text-xs font-semibold">First Name</Label>
-                <Input
+                <Label htmlFor="admin-students-first-name" className="text-xs font-semibold">First Name</Label>
+                <Input id="admin-students-first-name"
                   value={editForm.firstName}
                   onChange={(e) => handleEditFormChange("firstName", e.target.value)}
                 />
               </div>
               <div className="grid gap-1.5">
-                <Label className="text-xs font-semibold">Last Name</Label>
-                <Input
+                <Label htmlFor="admin-students-last-name" className="text-xs font-semibold">Last Name</Label>
+                <Input id="admin-students-last-name"
                   value={editForm.lastName}
                   onChange={(e) => handleEditFormChange("lastName", e.target.value)}
                 />
               </div>
             </div>
             <div className="grid gap-1.5">
-              <Label className="text-xs font-semibold">Email Address</Label>
-              <Input
+              <Label htmlFor="admin-students-email-address" className="text-xs font-semibold">Email Address</Label>
+              <Input id="admin-students-email-address"
                 type="email"
                 placeholder="student@gmail.com"
                 value={editForm.email}
@@ -834,22 +1009,22 @@ export default function AdminStudentsPage() {
             </div>
             <div className="grid grid-cols-3 gap-3">
               <div className="grid gap-1.5">
-                <Label className="text-xs font-semibold">Roll Number</Label>
-                <Input
+                <Label htmlFor="admin-students-roll-number" className="text-xs font-semibold">Roll Number</Label>
+                <Input id="admin-students-roll-number"
                   value={editForm.rollNumber}
                   onChange={(e) => handleEditFormChange("rollNumber", e.target.value)}
                 />
               </div>
               <div className="grid gap-1.5">
-                <Label className="text-xs font-semibold">Branch / Dept</Label>
-                <Input
+                <Label htmlFor="admin-students-branch-dept" className="text-xs font-semibold">Branch / Dept</Label>
+                <Input id="admin-students-branch-dept"
                   value={editForm.branch}
                   onChange={(e) => handleEditFormChange("branch", e.target.value)}
                 />
               </div>
               <div className="grid gap-1.5">
-                <Label className="text-xs font-semibold">Year</Label>
-                <Input
+                <Label htmlFor="admin-students-year" className="text-xs font-semibold">Year</Label>
+                <Input id="admin-students-year"
                   type="number"
                   min={1}
                   max={5}
@@ -859,8 +1034,8 @@ export default function AdminStudentsPage() {
               </div>
             </div>
             <div className="grid gap-2">
-              <Label>Reset Password (optional)</Label>
-              <Input
+              <Label htmlFor="admin-students-reset-password-optional">Reset Password (optional)</Label>
+              <Input id="admin-students-reset-password-optional"
                 type="text"
                 value={editForm.password}
                 onChange={(e) => handleEditFormChange("password", e.target.value)}
@@ -874,17 +1049,17 @@ export default function AdminStudentsPage() {
               </Label>
               <div className="grid grid-cols-2 gap-3">
                 <div className="grid gap-1.5">
-                  <Label className="text-xs font-semibold">Slot Date</Label>
-                  <Input
+                  <Label htmlFor="admin-students-slot-date" className="text-xs font-semibold">Slot Date</Label>
+                  <Input id="admin-students-slot-date"
                     type="date"
                     value={editForm.slotDate}
                     onChange={(e) => handleEditFormChange("slotDate", e.target.value)}
                   />
                 </div>
                 <div className="grid gap-1.5">
-                  <Label className="text-xs font-semibold">Slot Status</Label>
+                  <Label htmlFor="admin-students-slot-status" className="text-xs font-semibold">Slot Status</Label>
                   <Select value={editForm.slotStatus} onValueChange={(val) => handleEditFormChange("slotStatus", val)}>
-                    <SelectTrigger className="h-10">
+                    <SelectTrigger id="admin-students-slot-status" className="h-10">
                       <SelectValue placeholder="Select Status" />
                     </SelectTrigger>
                     <SelectContent>
@@ -897,16 +1072,16 @@ export default function AdminStudentsPage() {
               </div>
               <div className="grid grid-cols-2 gap-3">
                 <div className="grid gap-1.5">
-                  <Label className="text-xs font-semibold">Start Time (24h)</Label>
-                  <Input
+                  <Label htmlFor="admin-students-start-time-24h" className="text-xs font-semibold">Start Time (24h)</Label>
+                  <Input id="admin-students-start-time-24h"
                     type="time"
                     value={editForm.slotStartTime}
                     onChange={(e) => handleEditFormChange("slotStartTime", e.target.value)}
                   />
                 </div>
                 <div className="grid gap-1.5">
-                  <Label className="text-xs font-semibold">End Time (24h)</Label>
-                  <Input
+                  <Label htmlFor="admin-students-end-time-24h" className="text-xs font-semibold">End Time (24h)</Label>
+                  <Input id="admin-students-end-time-24h"
                     type="time"
                     value={editForm.slotEndTime}
                     onChange={(e) => handleEditFormChange("slotEndTime", e.target.value)}
@@ -962,7 +1137,7 @@ export default function AdminStudentsPage() {
             </div>
           ) : !studentReportsData?.interviews?.length ? (
             <div className="py-16 text-center text-muted-foreground space-y-4 bg-muted/20 rounded-2xl border border-dashed border-border my-4">
-              <Brain className="w-14 h-14 mx-auto text-muted-foreground/50 animate-pulse" />
+              <Brain className="w-14 h-14 mx-auto text-muted-foreground animate-pulse" />
               <div>
                 <p className="font-bold text-lg text-foreground">No interview reports found for this student.</p>
                 <p className="text-sm text-muted-foreground mt-1">The student has not completed an interview session yet.</p>
@@ -991,8 +1166,8 @@ export default function AdminStudentsPage() {
                   const overall = Math.round(iv.overallScore || 0);
                   const tech = Math.round(iv.technicalScore ?? overall);
                   const comm = Math.round(iv.communicationScore ?? overall);
-                  const voice = Math.round(iv.voiceScore ?? overall);
-                  const emotion = Math.round(iv.emotionScore ?? overall);
+                  const voice = iv.voiceScore != null ? `${Math.round(iv.voiceScore)}%` : "Not measured";
+                  const emotion = iv.emotionScore != null ? `${Math.round(iv.emotionScore)}%` : "Not measured";
 
                   return (
                     <Card key={iv.id} className="rounded-2xl border border-border hover:border-primary/50 transition-colors p-6 space-y-5 bg-card">
@@ -1037,7 +1212,7 @@ export default function AdminStudentsPage() {
                             <Button
                               variant="default"
                               size="sm"
-                              className="rounded-xl font-bold gap-1.5 text-xs h-9 px-3.5 bg-indigo-600 hover:bg-indigo-700 text-white"
+                              className="rounded-xl font-bold gap-1.5 text-xs h-9 px-3.5 bg-blue-600 hover:bg-blue-700 text-white"
                               disabled={sendEmailMutation.isPending}
                               onClick={() => sendEmailMutation.mutate({ interviewId: iv.id, recipientEmail: studentReportsData.student?.email })}
                             >
@@ -1052,7 +1227,7 @@ export default function AdminStudentsPage() {
                       <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
                         <div className="p-3.5 rounded-xl bg-slate-900/60 border border-slate-800 text-center">
                           <span className="text-[11px] font-bold uppercase text-slate-400 block tracking-wider">Technical</span>
-                          <span className="text-xl font-black text-indigo-400 mt-0.5 block">{tech}%</span>
+                          <span className="text-xl font-black text-blue-700 dark:text-blue-400 mt-0.5 block">{tech}%</span>
                         </div>
                         <div className="p-3.5 rounded-xl bg-slate-900/60 border border-slate-800 text-center">
                           <span className="text-[11px] font-bold uppercase text-slate-400 block tracking-wider">Communication</span>
@@ -1060,11 +1235,11 @@ export default function AdminStudentsPage() {
                         </div>
                         <div className="p-3.5 rounded-xl bg-slate-900/60 border border-slate-800 text-center">
                           <span className="text-[11px] font-bold uppercase text-slate-400 block tracking-wider">Voice & Pacing</span>
-                          <span className="text-xl font-black text-pink-400 mt-0.5 block">{voice}%</span>
+                          <span className="text-xl font-black text-pink-400 mt-0.5 block">{voice}</span>
                         </div>
                         <div className="p-3.5 rounded-xl bg-slate-900/60 border border-slate-800 text-center">
                           <span className="text-[11px] font-bold uppercase text-slate-400 block tracking-wider">Facial & Emotion</span>
-                          <span className="text-xl font-black text-emerald-400 mt-0.5 block">{emotion}%</span>
+                          <span className="text-xl font-black text-emerald-400 mt-0.5 block">{emotion}</span>
                         </div>
                       </div>
 
@@ -1084,7 +1259,7 @@ export default function AdminStudentsPage() {
                         <div className="space-y-4 pt-3 border-t border-border/60">
                           <div className="flex items-center justify-between">
                             <h4 className="font-extrabold text-sm flex items-center gap-2 text-foreground">
-                              <Brain className="w-4 h-4 text-indigo-400" />
+                              <Brain className="w-4 h-4 text-blue-700 dark:text-blue-400" />
                               Question-by-Question Evaluation ({iv.questions.length} Questions Asked)
                             </h4>
                           </div>
@@ -1141,25 +1316,25 @@ export default function AdminStudentsPage() {
                                   {/* AI Feedback */}
                                   {mainFeedback && (
                                     <div className="text-xs text-muted-foreground space-y-1">
-                                      <span className="font-bold text-indigo-400 block text-[11px]">AI Feedback:</span>
+                                      <span className="font-bold text-blue-700 dark:text-blue-400 block text-[11px]">AI Feedback:</span>
                                       <p className="leading-relaxed">{mainFeedback}</p>
                                     </div>
                                   )}
 
                                   {/* How to Answer Guidance */}
                                   {howToAnswerGuide ? (
-                                    <div className="p-3 rounded-lg bg-indigo-950/20 border border-indigo-800/30 text-xs space-y-1">
-                                      <span className="font-bold text-indigo-300 flex items-center gap-1.5 text-[11px] uppercase tracking-wider">
-                                        💡 How to Answer this Question (Recommended Response Structure):
+                                    <div className="p-3 rounded-lg bg-blue-500/10 border border-blue-500/25 text-xs space-y-1">
+                                      <span className="font-bold text-blue-700 dark:text-blue-300 flex items-center gap-1.5 text-[11px] uppercase tracking-wider">
+                                        How to Answer this Question (Recommended Response Structure):
                                       </span>
-                                      <p className="text-indigo-100/90 leading-relaxed">{howToAnswerGuide}</p>
+                                      <p className="text-foreground/90 leading-relaxed">{howToAnswerGuide}</p>
                                     </div>
                                   ) : (
-                                    <div className="p-3 rounded-lg bg-indigo-950/20 border border-indigo-800/30 text-xs space-y-1">
-                                      <span className="font-bold text-indigo-300 flex items-center gap-1.5 text-[11px] uppercase tracking-wider">
-                                        💡 How to Answer this Question:
+                                    <div className="p-3 rounded-lg bg-blue-500/10 border border-blue-500/25 text-xs space-y-1">
+                                      <span className="font-bold text-blue-700 dark:text-blue-300 flex items-center gap-1.5 text-[11px] uppercase tracking-wider">
+                                        How to Answer this Question:
                                       </span>
-                                      <p className="text-indigo-100/90 leading-relaxed">
+                                      <p className="text-foreground/90 leading-relaxed">
                                         Structure your response clearly using the STAR method (Situation, Task, Action, Result). State core technical concepts upfront, explain your implementation logic step-by-step, and conclude with real-world project impact.
                                       </p>
                                     </div>

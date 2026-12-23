@@ -350,7 +350,7 @@ export async function textToSpeech(text: string): Promise<Buffer | null> {
         method: 'POST',
         headers,
         body: JSON.stringify({ text }),
-        signal: AbortSignal.timeout(20000),
+        signal: AbortSignal.timeout(10000),
       });
 
       if (!response.ok) {
@@ -722,8 +722,8 @@ export async function generateInterviewFeedback(data: {
   overallScore: number;
   technicalScore: number;
   communicationScore: number;
-  emotionScore: number;
-  voiceScore: number;
+  emotionScore: number | null;
+  voiceScore: number | null;
   questionsAndAnswers?: Array<{ question: string; answer: string; score?: string }>;
 }): Promise<{ feedback: string; improvements: string[] }> {
   try {
@@ -757,6 +757,79 @@ export interface AgentTopicTurnState {
   consecutiveStruggles: number;
   topicsCovered: string[];
   recentTurnScores: Array<{ topic: string; score: number; decision: string }>;
+}
+
+export interface InterviewJobContext {
+  careerApplicationId?: string;
+  company?: string;
+  targetRole?: string;
+  jdSummary?: string;
+  matchedKeywords?: string[];
+  missingKeywords?: string[];
+}
+
+export interface InterviewSessionConfig {
+  mode?: 'dynamic_two_way' | 'curriculum';
+  targetTurns?: number;
+}
+
+export function getInterviewJobFocusSkills(skillGraph: any): string[] {
+  const jc = skillGraph && typeof skillGraph === 'object' ? (skillGraph._jobContext as InterviewJobContext | undefined) : undefined;
+  if (!jc || typeof jc !== 'object') return [];
+  const seen = new Set<string>();
+  const ordered: string[] = [];
+  for (const s of [...(jc.missingKeywords || []), ...(jc.matchedKeywords || [])]) {
+    const clean = String(s || '').trim();
+    if (!clean) continue;
+    const key = clean.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    ordered.push(clean);
+    if (ordered.length >= 12) break;
+  }
+  return ordered;
+}
+
+export function isDynamicTwoWayInterview(skillGraph: any): boolean {
+  const cfg = skillGraph && typeof skillGraph === 'object' ? (skillGraph._sessionConfig as InterviewSessionConfig | undefined) : undefined;
+  return cfg?.mode === 'dynamic_two_way';
+}
+
+export function resolveInterviewTargetTurns(
+  interview: { simulationMode?: string | null; type?: string | null; types?: any; skillGraph?: any } | null | undefined,
+  existingQuestionsCount: number
+): number {
+  const sg = interview?.skillGraph;
+  const cfg = sg && typeof sg === 'object' ? (sg._sessionConfig as InterviewSessionConfig | undefined) : undefined;
+  if (typeof cfg?.targetTurns === 'number' && cfg.targetTurns > 0) {
+    return cfg.targetTurns;
+  }
+  const isTest =
+    interview?.simulationMode === 'test' ||
+    String(interview?.type || '').toLowerCase() === 'test' ||
+    (Array.isArray(interview?.types) && interview.types.some((t: any) => String(t).toLowerCase() === 'test'));
+  if (existingQuestionsCount > 1) return existingQuestionsCount;
+  if (cfg?.mode === 'dynamic_two_way') return isTest ? 8 : 15;
+  return existingQuestionsCount > 0 ? existingQuestionsCount : (isTest ? 8 : 15);
+}
+
+export function formatInterviewJobContext(skillGraph: any): string {
+  const jc = skillGraph && typeof skillGraph === 'object' ? (skillGraph._jobContext as InterviewJobContext | undefined) : undefined;
+  if (!jc || typeof jc !== 'object') return "";
+  const lines: string[] = [];
+  if (jc.targetRole || jc.company) {
+    lines.push(`TARGET ROLE: ${jc.targetRole || 'Software Engineer'}${jc.company ? ` at ${jc.company}` : ''}`);
+  }
+  if (Array.isArray(jc.matchedKeywords) && jc.matchedKeywords.length > 0) {
+    lines.push(`JD MATCHED SKILLS (probe depth): ${jc.matchedKeywords.slice(0, 14).join(', ')}`);
+  }
+  if (Array.isArray(jc.missingKeywords) && jc.missingKeywords.length > 0) {
+    lines.push(`JD SKILL GAPS (test fundamentals honestly): ${jc.missingKeywords.slice(0, 10).join(', ')}`);
+  }
+  if (typeof jc.jdSummary === 'string' && jc.jdSummary.trim()) {
+    lines.push(`APPLIED JOB DESCRIPTION:\n${jc.jdSummary.trim().slice(0, 2200)}`);
+  }
+  return lines.join('\n');
 }
 
 export function extractTopicStateFromSkillGraph(skillGraph: any, defaultTopic = "Core Technical Concepts"): AgentTopicTurnState {
@@ -855,6 +928,8 @@ export interface AgentInterviewTurnPayload {
   skill_graph?: any;
   conversation_history?: Array<{ interviewer: string; candidate: string }>;
   resume_context?: string;
+  job_context?: string;
+  job_focus_skills?: string[];
   max_turns?: number;
   topic_turn_count?: number;
   consecutive_struggles?: number;
@@ -872,6 +947,8 @@ export interface AgentInterviewTurnResponse {
   next_topic: string;
   spoken_question: string;
   is_complete: boolean;
+  /** Set when the LLM failed and `score` is only a routing hint, never a grade. */
+  evaluation_pending?: boolean;
 }
 
 export async function agentInterviewTurn(payload: AgentInterviewTurnPayload): Promise<AgentInterviewTurnResponse | null> {
@@ -893,7 +970,9 @@ export interface CodeReviewPayload {
 export interface CodeReviewResponse {
   is_correct: boolean;
   syntax_valid: boolean;
-  score: number;
+  /** null when no AI review took place */
+  score: number | null;
+  review_unavailable?: boolean;
   summary: string;
   strengths: string[];
   improvements: string[];
@@ -903,34 +982,24 @@ export interface CodeReviewResponse {
   space_complexity?: string;
 }
 
+const CODE_REVIEW_UNAVAILABLE: CodeReviewResponse = {
+  is_correct: false,
+  syntax_valid: true,
+  score: null,
+  review_unavailable: true,
+  summary: "AI review is temporarily unavailable, so this code was not scored. Please try again in a moment.",
+  strengths: [],
+  improvements: [],
+  edge_cases: [],
+  hint: "",
+};
+
 export async function reviewCode(payload: CodeReviewPayload): Promise<CodeReviewResponse> {
   try {
     const result = await callPythonService('/api/code/review', 'POST', payload);
-    return result?.data || {
-      is_correct: false,
-      syntax_valid: true,
-      score: 70,
-      summary: "Code reviewed successfully.",
-      strengths: ["Clear approach"],
-      improvements: ["Review edge case handling"],
-      edge_cases: ["Empty boundary condition"],
-      hint: "Verify grouping and filtering conditions.",
-      time_complexity: "O(N)",
-      space_complexity: "O(1)"
-    };
+    return result?.data || CODE_REVIEW_UNAVAILABLE;
   } catch (error) {
     console.error('[Code Review] Error calling Python AI code review:', error);
-    return {
-      is_correct: false,
-      syntax_valid: true,
-      score: 70,
-      summary: "AI review fallback: code received.",
-      strengths: ["Structured code submission"],
-      improvements: ["Run local verification tests"],
-      edge_cases: ["Check boundary conditions"],
-      hint: "Ensure all problem requirements are met.",
-      time_complexity: "N/A",
-      space_complexity: "N/A"
-    };
+    return CODE_REVIEW_UNAVAILABLE;
   }
 }

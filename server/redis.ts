@@ -2,6 +2,7 @@ import Redis from "ioredis";
 import { randomUUID, createHash } from "crypto";
 import { gzip, gunzip } from "zlib";
 import { promisify } from "util";
+import { createLocalRateLimiter } from "./security";
 
 const gzipAsync = promisify(gzip);
 const gunzipAsync = promisify(gunzip);
@@ -549,6 +550,22 @@ export async function withInterviewTurnLock<T>(
   }
 }
 
+/** True while an answer for this interview is still being processed, on any worker. */
+export async function isInterviewTurnActive(interviewId: string): Promise<boolean> {
+  if (localTurnLocks.has(interviewId)) return true;
+  const client = getClient();
+  if (!client || client.status !== "ready") return false;
+  try {
+    return (await client.exists(`interview:turn:${interviewId}`)) === 1;
+  } catch {
+    return false;
+  }
+}
+
+// Used when Redis is unreachable, so an outage never switches off login brute-force protection.
+// Counts are per worker, making the effective ceiling (limit × workers) until Redis returns.
+const localRateWindow = createLocalRateLimiter();
+
 export async function checkFixedWindowRateLimit(
   key: string,
   maxRequests: number,
@@ -556,7 +573,7 @@ export async function checkFixedWindowRateLimit(
 ): Promise<{ allowed: boolean; remaining: number; retryAfterSeconds: number }> {
   const client = getClient();
   if (!client || client.status !== "ready") {
-    return { allowed: true, remaining: maxRequests, retryAfterSeconds: 0 };
+    return localRateWindow(key, maxRequests, windowSeconds);
   }
   try {
     const res = (await client.eval(RATE_LIMIT_LUA, 1, key, String(Math.max(1, windowSeconds)))) as [number, number];
@@ -568,7 +585,7 @@ export async function checkFixedWindowRateLimit(
       retryAfterSeconds: count > maxRequests ? ttl : 0,
     };
   } catch {
-    return { allowed: true, remaining: maxRequests, retryAfterSeconds: 0 };
+    return localRateWindow(key, maxRequests, windowSeconds);
   }
 }
 

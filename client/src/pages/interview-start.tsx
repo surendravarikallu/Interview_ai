@@ -24,6 +24,7 @@ import { BorderBeam } from "@/components/ui/border-beam";
 import { COMPANIES } from "@shared/constants";
 import type { User } from "@shared/schema";
 import { cn } from "@/lib/utils";
+import { pressable } from "@/lib/pressable";
 
 const interviewTypes = [
   {
@@ -31,7 +32,7 @@ const interviewTypes = [
     title: 'Technical Interview',
     description: 'Data structures, algorithms, coding problems, and system design questions',
     icon: Brain,
-    color: 'bg-blue-100 dark:bg-blue-900 text-blue-600 dark:text-blue-300',
+    color: 'bg-blue-100 dark:bg-blue-900 text-blue-700 dark:text-blue-300',
     duration: '15-20 min'
   },
   {
@@ -39,7 +40,7 @@ const interviewTypes = [
     title: 'HR Interview',
     description: 'Behavioral questions, culture fit, salary expectations, and career goals',
     icon: Users,
-    color: 'bg-green-100 dark:bg-green-900 text-green-600 dark:text-green-300',
+    color: 'bg-green-100 dark:bg-green-900 text-green-700 dark:text-green-300',
     duration: '15-20 min'
   },
   {
@@ -47,7 +48,7 @@ const interviewTypes = [
     title: 'Behavioral Interview',
     description: 'STAR method questions about past experiences and situational responses',
     icon: MessageSquare,
-    color: 'bg-purple-100 dark:bg-purple-900 text-purple-600 dark:text-purple-300',
+    color: 'bg-sky-100 dark:bg-sky-900 text-sky-700 dark:text-sky-300',
     duration: '15-20 min'
   },
   {
@@ -87,7 +88,7 @@ const interviewTypes = [
     title: 'System Architecture',
     description: 'Design scalable systems, APIs, databases, and architectures for millions of users',
     icon: Network,
-    color: 'bg-indigo-100 dark:bg-indigo-900 text-indigo-600 dark:text-indigo-300',
+    color: 'bg-blue-100 dark:bg-blue-900 text-blue-700 dark:text-blue-300',
     duration: '15-20 min'
   }
 ];
@@ -156,8 +157,10 @@ export default function InterviewStart() {
   const [selectedMode, setSelectedMode] = useState<'full' | 'combined'>('combined');
   const [trendingEnabled, setTrendingEnabled] = useState<boolean>(true);
   const [prefillRole, setPrefillRole] = useState<{
+    careerApplicationId?: string;
     company: string;
     role: string;
+    jdSnippet?: string;
     archetype?: string;
   } | null>(() => {
     if (typeof window === "undefined") return null;
@@ -165,12 +168,20 @@ export default function InterviewStart() {
       const params = new URLSearchParams(window.location.search);
       const urlCompany = params.get("company")?.trim();
       const urlRole = params.get("role")?.trim();
+      const urlAppId = params.get("appId")?.trim();
       const storedRaw = sessionStorage.getItem("skillnox_prefill_interview");
       const stored = storedRaw ? JSON.parse(storedRaw) : null;
       const comp = urlCompany || stored?.company;
       const role = urlRole || stored?.role;
-      if (comp || role) {
-        return { company: comp || "", role: role || "", archetype: stored?.archetype };
+      const appId = urlAppId || stored?.careerApplicationId;
+      if (comp || role || appId) {
+        return {
+          careerApplicationId: appId || undefined,
+          company: comp || "",
+          role: role || "",
+          jdSnippet: stored?.jdSnippet || "",
+          archetype: stored?.archetype,
+        };
       }
     } catch {
       // Ignore invalid JSON
@@ -202,11 +213,21 @@ export default function InterviewStart() {
   const activeInterview = studentInterviews?.find(i => i.status === 'in_progress' || i.status === 'pending');
 
   const studentLaunchMutation = useMutation({
-    mutationFn: async (payload: { types: string[]; difficulty: string; company?: string }) => {
+    mutationFn: async (payload: {
+      types: string[];
+      difficulty: string;
+      company?: string;
+      careerApplicationId?: string;
+      targetRole?: string;
+      jdText?: string;
+    }) => {
       const response = await apiRequest('POST', '/api/interviews', {
         types: payload.types,
         difficulty: payload.difficulty,
         company: payload.company,
+        careerApplicationId: payload.careerApplicationId,
+        targetRole: payload.targetRole,
+        jdText: payload.jdText,
         simulationMode: 'combined',
         trendingEnabled: true,
       });
@@ -217,8 +238,8 @@ export default function InterviewStart() {
       const createdId = data.id || (Array.isArray(data) && data[0]?.id);
       if (createdId) {
         toast({
-          title: "Socratic Session Ready",
-          description: "Connecting to Groq LPU conversational engine...",
+          title: "Live Two-Way Interview Ready",
+          description: "Questions will adapt live from your conversation, resume, and target role.",
         });
         navigate(`/interview/${createdId}/room`);
       } else {
@@ -229,6 +250,61 @@ export default function InterviewStart() {
       toast({
         title: "Session Initialization Failed",
         description: err?.message || "Could not start mock interview.",
+        variant: "destructive",
+      });
+    },
+  });
+
+  // Fetch students for admin to select
+  const { data: students, isLoading: loadingStudents } = useQuery<User[]>({
+    queryKey: ['/api/admin/students'],
+    enabled: user?.role === 'admin',
+  });
+
+  const branchOptions = Array.from(
+    new Set((students || []).map((s) => s.department).filter(Boolean))
+  ) as string[];
+
+  const startInterviewMutation = useMutation({
+    mutationFn: async ({ studentIds }: { studentIds: string[] }) => {
+      if (!studentIds || studentIds.length === 0) {
+        throw new Error('Please select at least one student');
+      }
+      if (selectedTypes.length === 0) {
+        throw new Error('Please select at least one interview type');
+      }
+      const payloads = studentIds.map((studentId) =>
+        apiRequest('POST', '/api/interviews', {
+          studentId,
+          types: selectedTypes,
+          difficulty: selectedDifficulty,
+          type: selectedTypes[0],
+          company: selectedTypes.includes('company') ? selectedCompany : undefined,
+          simulationMode: selectedMode,
+          trendingEnabled: trendingEnabled,
+        })
+      );
+      const responses = await Promise.all(payloads);
+      const data = await Promise.all(responses.map((r) => r.json()));
+      return data;
+    },
+    onSuccess: (data: any[]) => {
+      queryClient.invalidateQueries({ queryKey: ['/api/interviews'] });
+      queryClient.invalidateQueries({ queryKey: ['/api/admin/students'] });
+      toast({
+        title: "Success",
+        description:
+          data.length === 1
+            ? `Interview created successfully with ${data[0]?.questions?.length || 10} questions`
+            : `Created interviews for ${data.length} students.`,
+      });
+      navigate('/admin/students');
+    },
+    onError: (error: any) => {
+      console.error('Interview creation error:', error);
+      toast({
+        title: "Error",
+        description: error?.message || "Failed to create interview. Please try again.",
         variant: "destructive",
       });
     },
@@ -277,12 +353,17 @@ export default function InterviewStart() {
           {prefillRole && (
             <div className="p-4 rounded-2xl bg-emerald-500/10 border border-emerald-500/30 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
               <div className="space-y-0.5">
-                <p className="text-[10px] font-mono font-bold uppercase tracking-wider text-emerald-600 dark:text-emerald-400">
+                <p className="text-[10px] font-mono font-bold uppercase tracking-wider text-emerald-700 dark:text-emerald-400">
                   Career-Ops Role Pre-Selected
                 </p>
                 <p className="text-sm font-bold text-foreground">
                   {prefillRole.role || "Target Role"}{prefillRole.company ? ` @ ${prefillRole.company}` : ""}
                 </p>
+                {(prefillRole.careerApplicationId || prefillRole.jdSnippet) && (
+                  <p className="text-[11px] text-emerald-700 dark:text-emerald-300 font-medium">
+                    Job description &amp; skill gaps will be sent to the AI interviewer for role-specific questions.
+                  </p>
+                )}
               </div>
               <Button
                 type="button"
@@ -325,14 +406,14 @@ export default function InterviewStart() {
                 return (
                   <div
                     key={trk.id}
-                    onClick={() => {
+                    {...pressable(() => {
                       if (trk.id === 'company') {
                         setSelectedTypes(['company']);
                         if (!selectedCompany) setSelectedCompany('TCS');
                       } else {
                         setSelectedTypes([trk.id]);
                       }
-                    }}
+                    }, { pressed: isSelected })}
                     className={cn(
                       "p-4 rounded-2xl border cursor-pointer transition-colors duration-150 space-y-2 relative overflow-hidden",
                       isSelected
@@ -346,7 +427,7 @@ export default function InterviewStart() {
                     </div>
                     <div>
                       <h4 className="font-heading text-sm font-bold">{trk.title}</h4>
-                      <p className="text-[11px] text-muted-foreground/90 leading-snug mt-1">{trk.desc}</p>
+                      <p className="text-[11px] text-muted-foreground leading-snug mt-1">{trk.desc}</p>
                     </div>
                   </div>
                 );
@@ -440,10 +521,13 @@ export default function InterviewStart() {
                   types: effectiveTypes,
                   difficulty: selectedDifficulty,
                   company: effectiveTypes.includes('company') ? (selectedCompany || 'TCS') : undefined,
+                  careerApplicationId: prefillRole?.careerApplicationId,
+                  targetRole: prefillRole?.role || undefined,
+                  jdText: prefillRole?.jdSnippet || undefined,
                 });
               }}
             >
-              {studentLaunchMutation.isPending ? "Generating Socratic Session..." : "Initialize Live Socratic Session →"}
+              {studentLaunchMutation.isPending ? "Starting Live Session..." : "Start Live Two-Way Interview →"}
             </Button>
           </div>
 
@@ -452,61 +536,6 @@ export default function InterviewStart() {
       </div>
     );
   }
-
-  // Fetch students for admin to select
-  const { data: students, isLoading: loadingStudents } = useQuery<User[]>({
-    queryKey: ['/api/admin/students'],
-    enabled: user?.role === 'admin',
-  });
-
-  const branchOptions = Array.from(
-    new Set((students || []).map((s) => s.department).filter(Boolean))
-  ) as string[];
-
-  const startInterviewMutation = useMutation({
-    mutationFn: async ({ studentIds }: { studentIds: string[] }) => {
-      if (!studentIds || studentIds.length === 0) {
-        throw new Error('Please select at least one student');
-      }
-      if (selectedTypes.length === 0) {
-        throw new Error('Please select at least one interview type');
-      }
-      const payloads = studentIds.map((studentId) =>
-        apiRequest('POST', '/api/interviews', {
-          studentId,
-          types: selectedTypes,
-          difficulty: selectedDifficulty,
-          type: selectedTypes[0],
-          company: selectedTypes.includes('company') ? selectedCompany : undefined,
-          simulationMode: selectedMode,
-          trendingEnabled: trendingEnabled,
-        })
-      );
-      const responses = await Promise.all(payloads);
-      const data = await Promise.all(responses.map((r) => r.json()));
-      return data;
-    },
-    onSuccess: (data: any[]) => {
-      queryClient.invalidateQueries({ queryKey: ['/api/interviews'] });
-      queryClient.invalidateQueries({ queryKey: ['/api/admin/students'] });
-      toast({
-        title: "Success",
-        description:
-          data.length === 1
-            ? `Interview created successfully with ${data[0]?.questions?.length || 10} questions`
-            : `Created interviews for ${data.length} students.`,
-      });
-      navigate('/admin/students');
-    },
-    onError: (error: any) => {
-      console.error('Interview creation error:', error);
-      toast({
-        title: "Error",
-        description: error?.message || "Failed to create interview. Please try again.",
-        variant: "destructive",
-      });
-    },
-  });
 
   const handleTypeToggle = (typeId: string) => {
     setSelectedTypes(prev => {
@@ -625,7 +654,7 @@ export default function InterviewStart() {
                 <div className="space-y-2">
                   <p className="text-xs font-semibold">Student</p>
                   <Select value={selectedStudentId || undefined} onValueChange={setSelectedStudentId}>
-                    <SelectTrigger className="w-full">
+                    <SelectTrigger aria-label="Select a student" className="w-full">
                       <SelectValue placeholder="Select a student" />
                     </SelectTrigger>
                     <SelectContent>
@@ -643,7 +672,7 @@ export default function InterviewStart() {
                 <div className="space-y-2">
                   <p className="text-xs font-semibold">Branch</p>
                   <Select value={selectedBranch || undefined} onValueChange={setSelectedBranch}>
-                    <SelectTrigger className="w-full">
+                    <SelectTrigger aria-label="Select a branch" className="w-full">
                       <SelectValue placeholder="Select a branch" />
                     </SelectTrigger>
                     <SelectContent>
@@ -676,7 +705,7 @@ export default function InterviewStart() {
                 <div className="space-y-2 border rounded-md p-2">
                   <div className="flex items-center justify-between gap-2 mb-1">
                     <p className="text-xs font-semibold">Select students</p>
-                    <input
+                    <input aria-label="Search name / roll / branch"
                       type="text"
                       className="border rounded px-2 py-1 text-[11px] w-40 bg-background"
                       placeholder="Search name / roll / branch"
@@ -781,7 +810,7 @@ export default function InterviewStart() {
                       key={level}
                       className={`cursor-pointer hover-elevate transition-all border ${selectedDifficulty === level ? 'border-primary ring-1 ring-primary' : 'border-border'
                         }`}
-                      onClick={() => setSelectedDifficulty(level)}
+                      {...pressable(() => setSelectedDifficulty(level), { pressed: selectedDifficulty === level })}
                     >
                       <CardContent className="p-3 text-center">
                         <h4 className="font-semibold capitalize text-sm">{level}</h4>
@@ -835,7 +864,7 @@ export default function InterviewStart() {
                     key={type.id}
                     className={`cursor-pointer hover-elevate transition-all ${selectedTypes.includes(type.id) ? 'ring-2 ring-primary border-primary' : ''
                       }`}
-                    onClick={() => handleTypeToggle(type.id)}
+                    {...pressable(() => handleTypeToggle(type.id), { pressed: selectedTypes.includes(type.id) })}
                     data-testid={`card-type-${type.id}`}
                   >
                     <CardContent className="p-6">
@@ -865,7 +894,7 @@ export default function InterviewStart() {
                 <Card
                   className={`cursor-pointer hover-elevate transition-all ${selectedTypes.includes('company') ? 'ring-2 ring-primary border-primary' : ''
                     }`}
-                  onClick={() => handleTypeToggle('company')}
+                  {...pressable(() => handleTypeToggle('company'), { pressed: selectedTypes.includes('company') })}
                   data-testid="card-type-company"
                 >
                   <CardContent className="p-6">
@@ -921,14 +950,14 @@ export default function InterviewStart() {
               <CardContent className="grid grid-cols-2 gap-3">
                 <Card
                   className={`cursor-pointer p-4 text-center border transition-all ${selectedMode === 'combined' ? 'border-primary ring-1 ring-primary' : 'border-border'}`}
-                  onClick={() => setSelectedMode('combined')}
+                  {...pressable(() => setSelectedMode('combined'), { pressed: selectedMode === 'combined' })}
                 >
                   <h4 className="font-semibold text-sm">Combined Session</h4>
                   <p className="text-[10px] text-muted-foreground mt-1">Single round of 10 mixed questions</p>
                 </Card>
                 <Card
                   className={`cursor-pointer p-4 text-center border transition-all ${selectedMode === 'full' ? 'border-primary ring-1 ring-primary' : 'border-border'}`}
-                  onClick={() => setSelectedMode('full')}
+                  {...pressable(() => setSelectedMode('full'), { pressed: selectedMode === 'full' })}
                 >
                   <h4 className="font-semibold text-sm">Full Multi-Round</h4>
                   <p className="text-[10px] text-muted-foreground mt-1">Independent rounds with gating criteria</p>
@@ -974,7 +1003,7 @@ export default function InterviewStart() {
                         key={company.id}
                         className={`cursor-pointer hover-elevate transition-all border ${selectedCompany === company.id ? 'ring-2 ring-primary border-primary' : 'border-border'
                           }`}
-                        onClick={() => setSelectedCompany(company.id)}
+                        {...pressable(() => setSelectedCompany(company.id), { pressed: selectedCompany === company.id })}
                         data-testid={`card-company-${company.id.toLowerCase()}`}
                       >
                         <CardContent className="p-4">

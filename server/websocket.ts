@@ -7,9 +7,11 @@ import { interviews, proctoringLogs, interviewQuestions, users, resumes } from "
 import { eq, sql, and, isNull, desc, gt } from "drizzle-orm";
 import * as pythonAI from "./pythonAI";
 import { recordCommunicationScore } from "./interview-metrics";
+import { evaluationQueue } from "./evaluation-queue";
+import { isTrustedOriginUrl } from "./security";
 import jwt from "jsonwebtoken";
 import { JWT_SECRET, passwordFingerprint } from "./auth";
-import { cacheGetJson, publishCacheEvent, subscribeCacheEvent, withInterviewTurnLock } from "./redis";
+import { cacheGetJson, publishCacheEvent, subscribeCacheEvent, isInterviewTurnActive, withInterviewTurnLock } from "./redis";
 
 interface ClientSession {
   ws: WebSocket;
@@ -29,7 +31,13 @@ interface ClientSession {
   lastQuestionAsked?: string;
   plannedQuestionCount?: number;
   resumeContext?: string;
+  jobContext?: string;
+  jobFocusSkills?: string[];
+  isDynamicTwoWay?: boolean;
 }
+
+const MAX_ANSWER_CHARS = 8000;
+const MAX_PROCTOR_EVENTS_PER_MINUTE = 60;
 
 const activeSessions = new Map<string, ClientSession>();
 let wsSupersedeSubscribed = false;
@@ -80,7 +88,22 @@ export function setupInterviewWebSocket(server: HTTPServer) {
   server.on("upgrade", (request, socket, head) => {
     const { pathname, query } = parse(request.url || "", true);
 
-    if (pathname === "/ws/interview") {
+    if (pathname !== "/ws/interview") {
+      // Vite's HMR server owns other upgrade paths in development; in production nothing else does
+      if (process.env.NODE_ENV === "production") socket.destroy();
+      return;
+    }
+
+    {
+      // Browsers always send Origin on WebSocket handshakes and CORS does not apply to them,
+      // so cookie-authenticated upgrades need the same origin check as HTTP mutations.
+      const origin = request.headers.origin;
+      if (origin && !isTrustedOriginUrl(origin)) {
+        socket.write("HTTP/1.1 403 Forbidden\r\n\r\n");
+        socket.destroy();
+        return;
+      }
+
       const interviewId = query.interviewId as string;
       let token = "";
 
@@ -144,8 +167,8 @@ export function setupInterviewWebSocket(server: HTTPServer) {
     ws.on("pong", () => {
       (ws as any).isAlive = true;
     });
-    ws.on("close", () => {
-      console.log(`[WebSocket] 🔴 Client disconnected from interview: ${interviewId}`);
+    ws.on("close", (code, reason) => {
+      console.log(`[WebSocket] 🔴 Client disconnected from interview: ${interviewId} (code=${code}, reason=${reason?.toString() || 'none'})`);
       if (activeSessions.get(interviewId)?.ws === ws) {
         activeSessions.delete(interviewId);
       }
@@ -178,7 +201,7 @@ export function setupInterviewWebSocket(server: HTTPServer) {
         ws.close(4401, "Unauthorized");
         return;
       }
-      if (tokenPwv && tokenPwv !== passwordFingerprint((dbUser as any).passwordHash)) {
+      if (tokenPwv !== passwordFingerprint((dbUser as any).passwordHash)) {
         ws.send(JSON.stringify({ type: "ERROR", message: "Unauthorized - Session invalidated after password update" }));
         ws.close(4401, "Unauthorized");
         return;
@@ -228,6 +251,22 @@ export function setupInterviewWebSocket(server: HTTPServer) {
     }
     void publishCacheEvent("ws:supersede", { interviewId, connId });
 
+    // After a dropped connection the previous answer may still be processing. Its rows and skill graph are only
+    // correct once it finishes, so wait for it instead of restoring a half-saved turn.
+    if (await isInterviewTurnActive(interviewId)) {
+      const waitUntil = Date.now() + 25_000;
+      while (ws.readyState === WebSocket.OPEN && Date.now() < waitUntil && await isInterviewTurnActive(interviewId)) {
+        await new Promise((resolve) => setTimeout(resolve, 400));
+      }
+      if (ws.readyState !== WebSocket.OPEN) return;
+      try {
+        const [fresh] = await db.select().from(interviews).where(eq(interviews.id, interviewId)).limit(1);
+        if (fresh) existingInterview = fresh;
+      } catch (dbErr) {
+        console.warn("[WebSocket] Could not refresh the interview after the pending turn:", dbErr);
+      }
+    }
+
     // Restore prior conversation history & question list in a single query
     const restoredHistory: Array<{ interviewer: string; candidate: string }> = [];
     let existingQs: any[] = [];
@@ -276,6 +315,9 @@ export function setupInterviewWebSocket(server: HTTPServer) {
     const existingGraph = (existingInterview?.skillGraph && typeof existingInterview.skillGraph === "object")
       ? (existingInterview.skillGraph as Record<string, any>)
       : {};
+    const jobContext = pythonAI.formatInterviewJobContext(existingGraph);
+    const jobFocusSkills = pythonAI.getInterviewJobFocusSkills(existingGraph);
+    const isDynamicTwoWay = pythonAI.isDynamicTwoWayInterview(existingGraph);
     const hasNonMetaDomains = Object.keys(existingGraph).some((k) => !k.startsWith("_"));
 
     const session: ClientSession = {
@@ -294,8 +336,13 @@ export function setupInterviewWebSocket(server: HTTPServer) {
       consecutiveViolations: 0,
       isThinking: false,
       resumeContext,
+      jobContext: jobContext || undefined,
+      jobFocusSkills,
+      isDynamicTwoWay,
     };
 
+    // The socket may have closed during the lookups above; its close handler already ran, so registering would leak
+    if (ws.readyState !== WebSocket.OPEN) return;
     activeSessions.set(interviewId, session);
 
     const computeElapsedSec = () =>
@@ -309,12 +356,11 @@ export function setupInterviewWebSocket(server: HTTPServer) {
       (Array.isArray((existingInterview as any)?.types) && (existingInterview as any).types.some((t: any) => String(t).toLowerCase() === 'test'));
 
     let activeQuestionText = "";
-    let totalPlannedQuestions = isTestSession ? 8 : 15;
+    let totalPlannedQuestions = pythonAI.resolveInterviewTargetTurns(existingInterview, existingQs.length);
     let answeredCount = session.conversationHistory.length;
     let allQuestionsAnswered = false;
 
     if (existingQs.length > 0) {
-      totalPlannedQuestions = existingQs.length;
       answeredCount = Math.max(
         answeredCount,
         existingQs.filter((q) => Boolean(q.userAnswer && q.userAnswer.trim())).length,
@@ -330,7 +376,9 @@ export function setupInterviewWebSocket(server: HTTPServer) {
     }
 
     if (!allQuestionsAnswered && !activeQuestionText && existingInterview?.questions && Array.isArray(existingInterview.questions) && existingInterview.questions.length > 0) {
-      totalPlannedQuestions = existingInterview.questions.length;
+      if (!isDynamicTwoWay && existingInterview.questions.length > 1) {
+        totalPlannedQuestions = existingInterview.questions.length;
+      }
       if (answeredCount >= totalPlannedQuestions) {
         allQuestionsAnswered = true;
       } else {
@@ -364,8 +412,19 @@ export function setupInterviewWebSocket(server: HTTPServer) {
     // Message queue ONLY serializes conversational turns so heartbeats & proctor warnings never block behind LLM latency
     let messageQueue: Promise<void> = Promise.resolve();
 
+    let proctorWindowStart = 0;
+    let proctorWindowCount = 0;
     const handleProctorIncident = async (payload: any) => {
-      const { eventType, timestampSeconds, durationSeconds, severity, metadata } = payload;
+      const now = Date.now();
+      if (now - proctorWindowStart > 60_000) {
+        proctorWindowStart = now;
+        proctorWindowCount = 0;
+      }
+      if (++proctorWindowCount > MAX_PROCTOR_EVENTS_PER_MINUTE) return;
+
+      const { timestampSeconds, durationSeconds, metadata } = payload;
+      const eventType = String(payload.eventType || "GAZE_OFF_SCREEN").slice(0, 64);
+      const severity = payload.severity ? String(payload.severity).slice(0, 32) : undefined;
       console.log(`[WebSocket Proctor] ⚠️ ${eventType} detected at ${timestampSeconds}s (severity: ${severity})`);
 
       let deduction = 5;
@@ -390,7 +449,7 @@ export function setupInterviewWebSocket(server: HTTPServer) {
       try {
         await db.insert(proctoringLogs).values({
           interviewId,
-          eventType: eventType || "GAZE_OFF_SCREEN",
+          eventType,
           timestampSeconds: computeElapsedSec() || Math.round(timestampSeconds || 0),
           durationSeconds: durationSeconds ? parseFloat(durationSeconds) : null,
           severity: severity || "low",
@@ -490,7 +549,7 @@ export function setupInterviewWebSocket(server: HTTPServer) {
           switch (payload.type) {
           case "CANDIDATE_UTTERANCE": {
             const { transcript, timeElapsedSeconds, totalDurationSeconds, turnId } = payload;
-            const candidateAnswer = (transcript || "").trim();
+            const candidateAnswer = (typeof transcript === "string" ? transcript : "").trim().slice(0, MAX_ANSWER_CHARS);
 
             if (!candidateAnswer) {
               ws.send(JSON.stringify({
@@ -545,7 +604,9 @@ export function setupInterviewWebSocket(server: HTTPServer) {
                 return;
               }
 
-              const remainingPlannedTopics = pythonAI.buildRemainingPlannedTopics(remainingBeforeTurn, true);
+              const remainingPlannedTopics = session.isDynamicTwoWay
+                ? []
+                : pythonAI.buildRemainingPlannedTopics(remainingBeforeTurn, true);
               const interviewTypesList = Array.isArray((existingInterview as any)?.types)
                 ? (existingInterview as any).types.map(String)
                 : [existingInterview?.type || "technical"];
@@ -593,10 +654,10 @@ export function setupInterviewWebSocket(server: HTTPServer) {
                 console.warn("[WebSocket] Optimistic answer claim warning:", claimErr);
               }
 
-              // Strip internal _meta before sending skill graph payload to Python AI
-              const { _meta: _ignoredMeta, ...cleanSkillGraph } = (session.skillGraph || {});
+              // Strip internal metadata keys before sending skill graph payload to Python AI
+              const { _meta: _ignoredMeta, _jobContext: _ignoredJobCtx, _sessionConfig: _ignoredSessCfg, ...cleanSkillGraph } = (session.skillGraph || {});
 
-              // 1. Execute agentic turn via Python AI with full turn/struggle/topic context
+              // 1. Execute agentic turn via Python AI with separated resume & applied-JD contexts
               let turnResponse = await pythonAI.agentInterviewTurn({
                 interview_id: interviewId,
                 candidate_answer: candidateAnswer,
@@ -607,6 +668,8 @@ export function setupInterviewWebSocket(server: HTTPServer) {
                 skill_graph: cleanSkillGraph,
                 conversation_history: session.conversationHistory,
                 resume_context: session.resumeContext,
+                job_context: session.jobContext,
+                job_focus_skills: session.jobFocusSkills,
                 max_turns: maxAllowedQuestions,
                 topic_turn_count: session.topicTurnCount,
                 consecutive_struggles: session.consecutiveStruggles,
@@ -616,21 +679,28 @@ export function setupInterviewWebSocket(server: HTTPServer) {
                 interview_types: interviewTypesList,
               });
 
+              // Without a real AI judgement the turn stays unscored and goes to the evaluation queue
+              const isAiScored = Boolean(turnResponse) && !turnResponse?.evaluation_pending;
               if (!turnResponse) {
-                const nextFallbackTopic = remainingPlannedTopics[0]?.topic || "Database Architecture";
+                const uncoveredJdSkill = (session.jobFocusSkills || []).find(
+                  (sk) => !session.topicsCovered.some((t) => t.toLowerCase() === sk.toLowerCase()) && sk.toLowerCase() !== session.currentTopic.toLowerCase()
+                );
+                const nextFallbackTopic = uncoveredJdSkill || remainingPlannedTopics[0]?.topic || "System Design & Scalability";
                 turnResponse = {
                   decision: "ADVANCE",
                   reasoning: "Transient AI connectivity delay; response captured.",
                   score: 70,
                   evidence_quote: candidateAnswer.slice(0, 120),
                   next_topic: nextFallbackTopic,
-                  spoken_question: "Thank you for explaining. Let's move to the next topic: can you discuss how you design and optimize databases or APIs in your projects?",
+                  spoken_question: uncoveredJdSkill
+                    ? `Thank you for explaining. For this role, let's talk about ${uncoveredJdSkill}: how would you apply it in a real project and what tradeoffs matter most?`
+                    : "Thank you for explaining. Let's move to the next topic: can you discuss how you design and optimize databases or APIs in your projects?",
                   is_complete: false,
                 };
               }
 
               // 2. Update session memory & stream turn telemetry into shared Redis metrics list
-              recordCommunicationScore(interviewId, turnResponse.score);
+              if (isAiScored) recordCommunicationScore(interviewId, turnResponse.score);
               session.conversationHistory.push({
                 interviewer: currentQuestionPrompt,
                 candidate: candidateAnswer,
@@ -645,7 +715,7 @@ export function setupInterviewWebSocket(server: HTTPServer) {
               // Remember newly generated question for next turn
               session.lastQuestionAsked = turnResponse.spoken_question;
 
-              if (turnResponse.evidence_quote) {
+              if (isAiScored && turnResponse.evidence_quote) {
                 session.evidenceQuotes.push({
                   topic: session.currentTopic,
                   quote: turnResponse.evidence_quote,
@@ -654,11 +724,13 @@ export function setupInterviewWebSocket(server: HTTPServer) {
               }
 
               // Update skill graph node strictly based on numeric turn score
-              session.skillGraph[session.currentTopic] = {
-                status: turnResponse.score >= 70 ? "VERIFIED_STRONG" : (turnResponse.score >= 50 ? "DEVELOPING" : "NEEDS_WORK"),
-                score: turnResponse.score,
-                lastTestedAt: authoritativeElapsedSec,
-              };
+              if (isAiScored) {
+                session.skillGraph[session.currentTopic] = {
+                  status: turnResponse.score >= 70 ? "VERIFIED_STRONG" : (turnResponse.score >= 50 ? "DEVELOPING" : "NEEDS_WORK"),
+                  score: turnResponse.score,
+                  lastTestedAt: authoritativeElapsedSec,
+                };
+              }
 
               const updatedTopicState = pythonAI.advanceTopicState(
                 {
@@ -691,10 +763,13 @@ export function setupInterviewWebSocket(server: HTTPServer) {
                     await db.update(interviewQuestions)
                       .set({
                         userAnswer: candidateAnswer,
-                        score: turnResponse.score,
-                        feedback: turnResponse.reasoning,
+                        score: isAiScored ? turnResponse.score : null,
+                        feedback: isAiScored ? turnResponse.reasoning : "Evaluation in progress...",
                       })
                       .where(eq(interviewQuestions.id, claimedQuestionId));
+                    if (!isAiScored) {
+                      void evaluationQueue.add(claimedQuestionId, candidateAnswer, currentQuestionPrompt, interviewId);
+                    }
                   }
 
                   const remainingAfter = remainingBeforeTurn.slice(claimedRow && remainingBeforeTurn[0]?.id === claimedRow.id ? 1 : 0);
@@ -743,16 +818,25 @@ export function setupInterviewWebSocket(server: HTTPServer) {
               }
 
               // 4. Send AI response back to candidate browser (echo turnId for client correlation)
-              ws.send(JSON.stringify({
-                type: "AI_RESPONSE",
-                turnId,
-                spokenQuestion: turnResponse.spoken_question,
-                decision: turnResponse.decision,
-                score: turnResponse.score,
-                evidenceQuote: turnResponse.evidence_quote,
-                nextTopic: session.currentTopic,
-                isComplete: turnResponse.is_complete,
-              }));
+              if (ws.readyState === WebSocket.OPEN) {
+                try {
+                  ws.send(JSON.stringify({
+                    type: "AI_RESPONSE",
+                    turnId,
+                    spokenQuestion: turnResponse.spoken_question,
+                    decision: turnResponse.decision,
+                    score: isAiScored ? turnResponse.score : undefined,
+                    evidenceQuote: turnResponse.evidence_quote,
+                    nextTopic: session.currentTopic,
+                    isComplete: turnResponse.is_complete,
+                  }));
+                  console.log(`[WebSocket Agent] ✅ Sent AI_RESPONSE for ${interviewId} (turn=${turnId}, decision=${turnResponse.decision}, score=${turnResponse.score}, qLen=${(turnResponse.spoken_question || '').length})`);
+                } catch (sendErr) {
+                  console.warn(`[WebSocket Agent] Failed to send AI_RESPONSE for ${interviewId}:`, sendErr);
+                }
+              } else {
+                console.warn(`[WebSocket Agent] ⚠️ Socket not OPEN (state=${ws.readyState}) after saving turn for ${interviewId}; client will resync from DB on reconnect/poll.`);
+              }
               }); // end withInterviewTurnLock
               if (!turnLockRes.ok) {
                 ws.send(JSON.stringify({

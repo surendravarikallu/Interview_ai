@@ -249,6 +249,8 @@ class AgentInterviewTurnRequest(BaseModel):
     skill_graph: Optional[Dict[str, Any]] = None
     conversation_history: Optional[List[Dict[str, str]]] = None
     resume_context: Optional[str] = None
+    job_context: Optional[str] = None
+    job_focus_skills: Optional[List[str]] = None
     max_turns: Optional[int] = None
     topic_turn_count: int = 1
     consecutive_struggles: int = 0
@@ -271,8 +273,8 @@ class InterviewFeedbackRequest(BaseModel):
     overall_score: float
     technical_score: float
     communication_score: float
-    emotion_score: float
-    voice_score: float
+    emotion_score: Optional[float] = None  # None when no camera signal was captured
+    voice_score: Optional[float] = None  # None when no voice signal was captured
     questions_and_answers: Optional[List[Dict[str, str]]] = None  # [{question, answer, score}]
 
 @app.post("/api/resume/parse")
@@ -596,7 +598,7 @@ async def text_to_speech(request: TTSRequest):
                     audio_chunks.extend(chunk["data"])
             return bytes(audio_chunks)
 
-        audio_bytes = await asyncio.wait_for(_collect_tts(), timeout=12.0)
+        audio_bytes = await asyncio.wait_for(_collect_tts(), timeout=8.0)  # normally 2-3s; the browser gives up at 12s
 
         min_expected = max(800, int(len(text) * 45))
         if len(audio_bytes) >= min_expected:
@@ -652,6 +654,8 @@ async def agent_interview_turn(request: AgentInterviewTurnRequest):
             skill_graph=request.skill_graph,
             conversation_history=request.conversation_history,
             resume_context=request.resume_context,
+            job_context=request.job_context,
+            job_focus_skills=request.job_focus_skills,
             max_turns=request.max_turns,
             topic_turn_count=request.topic_turn_count,
             consecutive_struggles=request.consecutive_struggles,
@@ -834,9 +838,11 @@ async def generate_feedback(request: InterviewFeedbackRequest):
             f"  Overall: {request.overall_score:.0f}%\n"
             f"  Technical: {request.technical_score:.0f}%\n"
             f"  Communication: {request.communication_score:.0f}%\n"
-            f"  Confidence/Emotion: {request.emotion_score:.0f}%\n"
-            f"  Voice Clarity: {request.voice_score:.0f}%\n"
         )
+        if request.emotion_score is not None:
+            user_prompt += f"  Confidence/Emotion: {request.emotion_score:.0f}%\n"
+        if request.voice_score is not None:
+            user_prompt += f"  Voice Clarity: {request.voice_score:.0f}%\n"
         if qa_context:
             user_prompt += f"\nQuestions & Answers:\n<qa_context>\n{qa_context}\n</qa_context>\n"
 
@@ -891,12 +897,23 @@ async def openai_chat_completions_bridge(request: OpenAIChatCompletionRequest):
         requested_max = request.max_completion_tokens or request.max_tokens or 4096
         is_json = bool(request.response_format and request.response_format.get("type") == "json_object")
 
+        career_ops_groq_model = os.environ.get("CAREER_OPS_GROQ_MODEL", "openai/gpt-oss-120b").strip()
+        career_ops_nvidia_model = os.environ.get("CAREER_OPS_NVIDIA_MODEL", "qwen/qwen4-35b-a3b").strip()
+        req_model = (request.model or "").strip()
+        effective_groq_model = (
+            req_model
+            if req_model and req_model != "skillnox-cloud-pool" and not req_model.startswith("nvidia/") and "/" in req_model
+            else career_ops_groq_model
+        )
+
         result = await llm.chat_completions_async(
             messages=raw_messages,
             max_tokens=requested_max,
             temperature=float(request.temperature if request.temperature is not None else 0.4),
             json_format=is_json,
             request_timeout=120.0,
+            groq_model_override=effective_groq_model,
+            nvidia_model_override=career_ops_nvidia_model,
         )
 
         comp_id = f"chatcmpl-{uuid.uuid4().hex[:24]}"

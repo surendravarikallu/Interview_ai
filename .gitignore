@@ -95,3 +95,6 @@ python-ai/fix_gguf.py
 python-ai/modal_inference_app.py
 uploads/
 .playwright-mcp/
+
+# Replit agent state
+.local/

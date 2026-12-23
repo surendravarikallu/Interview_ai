@@ -1,7 +1,7 @@
 # Skillnox AI — Architecture, Benchmarks & Load-Test Report
 
 Measured **2026-12-17** on the production host. Live site: <https://skillnoxai.kitaghire.in> (`GET /api/health` → `200 healthy`, verified 2026-12-17).
-Repo: <https://github.com/surendravarikallu/skillnox_ai> · Upstream Career-Ops: <https://github.com/career-ops-hq/career-ops> (vendored at `9480835ca`).
+Repo: <https://github.com/surendravarikallu/skillnox_ai> · Upstream Career-Ops: <https://github.com/career-ops-hq/career-ops> (vendored at `9ad70a476`).
 
 > **How to read this document.** Every number below was produced by a script in this repo and its raw output is under `load-tests/results/` or `python-ai/benchmarks/` / `python-ai/tests/`. Where a result is unflattering or has a caveat, it is stated next to the number. Do not quote a figure without its caveat.
 
@@ -17,7 +17,7 @@ flowchart LR
   subgraph Node["PM2 cluster, 4 workers (:5070)"]
     EX["Express REST + /ws/interview"]
     EQ["EvaluationQueue<br/>priority sort, 8 concurrent/worker,<br/>3 retries, 5s x attempt backoff,<br/>cap 2000 then load-shed"]
-    CO["Career-Ops service<br/>services/career-ops @ 9480835ca<br/>67 curated India boards"]
+    CO["Career-Ops service<br/>services/career-ops @ 9ad70a476<br/>67 curated India boards"]
     BR["AI bridge server/pythonAI.ts<br/>round-robin + 10s unhealthy failover"]
     EX --> EQ --> BR
     EX --> CO -->|"/v1/chat/completions"| BR
@@ -136,7 +136,7 @@ Run [host_optimize_admin.ps1](file:///c:/Users/Admin/Documents/skillnox_ai/scrat
 
 ## 5. Career-Ops integration
 
-* **Upstream:** `career-ops-hq/career-ops` → vendored in `services/career-ops/` (`.career-ops-sync.json`: `9480835ca54ac88475ee01a8b5023cd92c565e5c`, v1.41.0). `global scan-ats-full.mjs` crawling is disabled; `internshala` and `instahyre` providers removed.
+* **Upstream:** `career-ops-hq/career-ops` → vendored in `services/career-ops/` (`.career-ops-sync.json`: `9ad70a476efb214fe48d3eb63a1cbb7890aad4af`, v2.0.0). `global scan-ats-full.mjs` crawling is disabled; `internshala` and `instahyre` providers removed.
 * **Files added/changed in this repo:** `server/careerOpsService.ts` (service, curated 67-board roster, scanner, evaluation bridge), `server/careerOpsModules.ts` (ESM loader for upstream modules), `server/routes.ts` (`/api/career-ops/*`), `shared/schema.ts` (`scanned_jobs`, `career_applications`), `client/src/pages/career-ops.tsx`, `client/src/pages/admin-career-ops.tsx`, `client/src/components/AdminJobScanButton.tsx`, `python-ai/services/api_service.py` (`/v1/chat/completions` bridge), generated `services/career-ops/portals.yml` (passes `validate-portals.mjs`, 0 errors/0 warnings).
 * **Model wiring:** Career-Ops speaks the OpenAI API. `buildCareerOpsEnv()` sets `OPENAI_BASE_URL` to the local FastAPI (`:8060/v1`), `OPENAI_API_KEY` to the internal service key and `OPENAI_MODEL` to `GROQ_LLM_MODEL` (`openai/gpt-oss-20b`). `callCloudLlmBridge()` does the same in-process. FastAPI routes to Groq, then NVIDIA NIM, with shared Redis cooldowns. No third-party keys are stored per student workspace.
 

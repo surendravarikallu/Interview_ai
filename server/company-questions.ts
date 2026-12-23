@@ -709,6 +709,42 @@ export const ALL_QUESTIONS: CompanyQuestion[] = [
 
 // ─── Query helpers ────────────────────────────────────
 
+function resolveCompanyKey(company?: string): string | undefined {
+  if (!company) return undefined;
+  // Own keys only: company is user input, and "constructor" would otherwise resolve to Object.prototype
+  if (Object.prototype.hasOwnProperty.call(COMPANY_QUESTION_BANK, company)) return company;
+  const trimmed = company.trim();
+  if (!trimmed) return undefined;
+  const base = trimmed.replace(/\s*\([^)]*\)\s*/g, " ").trim();
+  const keys = Object.keys(COMPANY_QUESTION_BANK);
+  const lower = trimmed.toLowerCase();
+  const baseLower = base.toLowerCase();
+  return (
+    keys.find((k) => k.toLowerCase() === lower) ||
+    keys.find((k) => k.toLowerCase() === baseLower) ||
+    keys.find((k) => baseLower.startsWith(k.toLowerCase() + " ") || baseLower.startsWith(k.toLowerCase() + "-"))
+  );
+}
+
+function escapeRegExp(str: string): string {
+  return str.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function isSafeForTargetCompany(q: CompanyQuestion, targetKey?: string): boolean {
+  if (!targetKey) return q.company === "Generic";
+  if (q.company === targetKey) return true;
+  if (q.company !== "Generic") return false;
+  // Extra guard: ensure generic text never names a rival company
+  const targetLower = targetKey.toLowerCase();
+  for (const otherKey of Object.keys(COMPANY_QUESTION_BANK)) {
+    if (otherKey.toLowerCase() === targetLower || otherKey.length < 3) continue;
+    if (new RegExp(`\\b${escapeRegExp(otherKey)}\\b`, "i").test(q.text)) {
+      return false;
+    }
+  }
+  return true;
+}
+
 /** Get questions for a company and optional round */
 export function getCompanyQuestions(
   company: string,
@@ -716,7 +752,8 @@ export function getCompanyQuestions(
   difficulty?: 'easy' | 'medium' | 'hard',
   trendingOnly?: boolean,
 ): CompanyQuestion[] {
-  const pool = COMPANY_QUESTION_BANK[company] || [];
+  const key = resolveCompanyKey(company);
+  const pool = key ? COMPANY_QUESTION_BANK[key] : [];
   let filtered = pool;
 
   if (round) {
@@ -764,19 +801,28 @@ export function buildQuestionSet(
   const trendingCount = Math.floor(totalCount * trendingRatio);
   const regularCount = totalCount - trendingCount;
 
+  const resolvedCompany = resolveCompanyKey(company);
+  const roundMatches = (q: CompanyQuestion) =>
+    round === 'hr' ? (q.round === 'hr' || q.round === 'behavioral') : q.round === round;
+  const textMentionsRival = (q: CompanyQuestion) => {
+    if (!company && !resolvedCompany) return false;
+    if (q.company === 'Generic') return !isSafeForTargetCompany(q, resolvedCompany);
+    return q.company !== resolvedCompany;
+  };
+
   let regularPool: CompanyQuestion[];
-  if (company && COMPANY_QUESTION_BANK[company]) {
-    regularPool = getCompanyQuestions(company, round, difficulty);
-    // If company pool is too small, supplement with generic
+  if (resolvedCompany) {
+    regularPool = getCompanyQuestions(resolvedCompany, round, difficulty);
+    // If company pool is too small, supplement with Generic questions only (never rival-branded questions)
     if (regularPool.length < regularCount) {
       const genericPool = ALL_QUESTIONS.filter(
-        q => (round === 'hr' ? (q.round === 'hr' || q.round === 'behavioral') : q.round === round) && q.company === 'Generic'
+        q => roundMatches(q) && q.company === 'Generic' && isSafeForTargetCompany(q, resolvedCompany)
       );
       regularPool = [...regularPool, ...genericPool];
     }
   } else {
     regularPool = ALL_QUESTIONS.filter(
-      q => round === 'hr' ? (q.round === 'hr' || q.round === 'behavioral') : q.round === round
+      q => roundMatches(q) && (company ? q.company === 'Generic' : true)
     );
   }
 
@@ -785,13 +831,16 @@ export function buildQuestionSet(
     regularCount
   );
 
-  // Get trending questions (prefer company-specific if available)
-  let trendingPool = company
-    ? getCompanyQuestions(company, round, difficulty, true)
+  // Get trending questions (prefer company-specific, then strictly Generic/safe)
+  let trendingPool = resolvedCompany
+    ? getCompanyQuestions(resolvedCompany, round, difficulty, true)
     : [];
   if (trendingPool.length < trendingCount) {
     const genericTrending = ALL_QUESTIONS.filter(
-      q => q.trending && (q.round === round || q.round === 'technical')
+      q =>
+        q.trending &&
+        (q.round === round || q.round === 'technical') &&
+        (resolvedCompany ? isSafeForTargetCompany(q, resolvedCompany) : (company ? q.company === 'Generic' : true))
     );
     trendingPool = [...trendingPool, ...genericTrending];
   }
@@ -807,10 +856,10 @@ export function buildQuestionSet(
     }
   }
 
-  // Fill if we're short
+  // Fill if we're short — never inject another company's branded question
   while (combined.length < totalCount) {
     const fallback = ALL_QUESTIONS.filter(
-      q => q.round === round && !seen.has(q.text)
+      q => q.round === round && !seen.has(q.text) && !textMentionsRival(q)
     );
     if (fallback.length === 0) break;
     const pick = fallback[Math.floor(Math.random() * fallback.length)];

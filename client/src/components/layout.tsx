@@ -74,7 +74,8 @@ export default function Layout({ children }: LayoutProps) {
   const isAdmin = user?.role === 'admin';
   const navItems = isAdmin ? adminNavItems : studentNavItems;
   const isPathActive = (itemPath: string) => {
-    if (itemPath === '/') return location === '/';
+    // Section roots would otherwise stay highlighted on every page beneath them
+    if (itemPath === '/' || itemPath === '/admin') return location === itemPath;
     return location === itemPath || location.startsWith(itemPath + '/');
   };
 
@@ -104,14 +105,14 @@ export default function Layout({ children }: LayoutProps) {
                   <span className="font-heading text-base font-extrabold tracking-tight text-foreground whitespace-nowrap">Skillnox</span>
                   <span className="text-[10px] font-mono font-bold uppercase tracking-wider text-primary">AI</span>
                 </div>
-                <span className="text-[9px] font-mono text-muted-foreground/85 tracking-wide">Campus Placement OS</span>
+                <span className="text-[9px] font-mono text-muted-foreground tracking-wide">Campus Placement OS</span>
               </div>
             </Link>
           </SidebarHeader>
 
           <SidebarContent className="px-2">
             <SidebarGroup>
-              <SidebarGroupLabel className="px-4 text-[10px] font-mono font-bold uppercase tracking-widest text-muted-foreground/60 group-data-[collapsible=icon]:hidden">
+              <SidebarGroupLabel className="px-4 text-[10px] font-mono font-bold uppercase tracking-widest text-muted-foreground group-data-[collapsible=icon]:hidden">
                 {isAdmin ? 'T&P Command Center' : 'Placement Suite'}
               </SidebarGroupLabel>
               <SidebarGroupContent>
@@ -145,7 +146,7 @@ export default function Layout({ children }: LayoutProps) {
 
             {!isAdmin && (
               <SidebarGroup className="mt-4">
-                <SidebarGroupLabel className="px-4 text-[10px] font-mono font-bold uppercase tracking-widest text-muted-foreground/60 group-data-[collapsible=icon]:hidden">Autonomous Drills</SidebarGroupLabel>
+                <SidebarGroupLabel className="px-4 text-[10px] font-mono font-bold uppercase tracking-widest text-muted-foreground group-data-[collapsible=icon]:hidden">Autonomous Drills</SidebarGroupLabel>
                 <SidebarGroupContent>
                   <SidebarMenu>
                     <SidebarMenuItem>
@@ -159,7 +160,7 @@ export default function Layout({ children }: LayoutProps) {
                     <SidebarMenuItem>
                       <SidebarMenuButton asChild className="h-10 px-3.5 rounded-lg hover:bg-emerald-500/10 border border-transparent hover:border-emerald-500/20 group group-data-[collapsible=icon]:justify-center group-data-[collapsible=icon]:px-0 transition-colors duration-150" data-testid="nav-company-sim">
                         <Link href="/interview/start?type=company" className="flex items-center gap-3 w-full group-data-[collapsible=icon]:justify-center">
-                          <Briefcase className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                          <Briefcase className="w-4 h-4 text-emerald-700 dark:text-emerald-400 shrink-0" />
                           <span className="font-semibold text-xs group-data-[collapsible=icon]:hidden">Company Track Sim</span>
                         </Link>
                       </SidebarMenuButton>
@@ -253,7 +254,7 @@ export default function Layout({ children }: LayoutProps) {
               )}
             </div>
           </header>
-          <div className="flex-1 overflow-y-auto min-h-0">
+          <div className="flex-1 overflow-y-auto min-h-0 focus-visible:outline-none" role="region" aria-label="Page content" tabIndex={0}>
             <motion.div
               key={location}
               initial={{ opacity: 0, y: 6 }}

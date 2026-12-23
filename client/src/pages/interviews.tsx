@@ -35,9 +35,11 @@ export default function InterviewsPage() {
 
   const filteredInterviews = interviews?.filter(interview => {
     const query = searchQuery.toLowerCase();
+    const targetRole = String((interview as any)?.skillGraph?._jobContext?.targetRole || "").toLowerCase();
     return (
       interview.type.toLowerCase().includes(query) ||
       interview.company?.toLowerCase().includes(query) ||
+      targetRole.includes(query) ||
       interview.status.toLowerCase().includes(query)
     );
   }) || [];
@@ -88,7 +90,7 @@ export default function InterviewsPage() {
             <CardTitle className="text-lg">All Interviews</CardTitle>
             <div className="relative w-full md:w-64">
               <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground" />
-              <Input
+              <Input aria-label="Search interviews"
                 placeholder="Search interviews..."
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
@@ -128,7 +130,19 @@ export default function InterviewsPage() {
                         </Badge>
                       </TableCell>
                       <TableCell>
-                        {interview.company || '-'}
+                        <div className="space-y-0.5">
+                          <div>{interview.company || '-'}</div>
+                          {(interview as any)?.skillGraph?._jobContext?.targetRole && (
+                            <div className="text-xs text-muted-foreground">
+                              {(interview as any).skillGraph._jobContext.targetRole}
+                            </div>
+                          )}
+                          {(interview as any)?.skillGraph?._sessionConfig?.mode === 'dynamic_two_way' && (
+                            <Badge variant="outline" className="text-[10px] py-0 px-1.5 border-blue-500/35 text-blue-700 dark:text-blue-400">
+                              Live Two-Way
+                            </Badge>
+                          )}
+                        </div>
                       </TableCell>
                       <TableCell>
                         <Badge className={getStatusColor(interview.status)}>
@@ -222,7 +236,7 @@ export default function InterviewsPage() {
           </Card>
           <Card>
             <CardContent className="p-4 text-center">
-              <p className="text-3xl font-bold text-green-500">
+              <p className="text-3xl font-bold text-green-700 dark:text-green-400">
                 {interviews.filter(i => i.status === 'completed').length}
               </p>
               <p className="text-sm text-muted-foreground">Completed</p>

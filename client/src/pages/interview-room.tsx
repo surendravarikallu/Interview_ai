@@ -159,23 +159,21 @@ export default function InterviewRoom() {
     getRecordedAudio,
     setTranscript,
     setExternalStream,
-    audioLevel,
+    audioLevelRef,
     isUserSpeaking,
   } = useVoiceToText();
 
   const { isSpeaking: isAISpeaking, speak: speakText, stop: stopSpeaking, primeAudio } = useTextToSpeech();
   const isAISpeakingRef = useRef(isAISpeaking);
   useEffect(() => { isAISpeakingRef.current = isAISpeaking; }, [isAISpeaking]);
-  const speakTextRef = useRef(speakText);
-  useEffect(() => { speakTextRef.current = speakText; }, [speakText]);
-  const pauseListeningRef = useRef(pauseListening);
-  useEffect(() => { pauseListeningRef.current = pauseListening; }, [pauseListening]);
-  const resumeListeningRef = useRef(resumeListening);
-  useEffect(() => { resumeListeningRef.current = resumeListening; }, [resumeListening]);
-  const clearTranscriptRef = useRef(clearTranscript);
-  useEffect(() => { clearTranscriptRef.current = clearTranscript; }, [clearTranscript]);
 
-  const videoRef = useRef<HTMLVideoElement>(null);
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+  // The stream is acquired during preflight, before the room's <video> mounts, and the element remounts when the
+  // camera is toggled, so attach whatever stream is live each time an element appears.
+  const attachVideo = useCallback((element: HTMLVideoElement | null) => {
+    videoRef.current = element;
+    if (element && streamRef.current) element.srcObject = streamRef.current;
+  }, []);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const timerRef = useRef<NodeJS.Timeout | null>(null);
@@ -185,7 +183,10 @@ export default function InterviewRoom() {
   const silenceTimerRef = useRef<NodeJS.Timeout | null>(null);
   const countdownTimerRef = useRef<NodeJS.Timeout | null>(null);
   const hasAudibleSpeechRef = useRef<boolean>(false);
-  const botSpeechStartedAtRef = useRef<number>(0);
+  // Identifies the latest question being spoken, so an older one that was cut off cannot reopen the microphone
+  const speechTokenRef = useRef(0);
+  // True from the moment a question is requested until the microphone may open again (state lags behind this)
+  const isAskingRef = useRef(false);
   const [submitCountdown, setSubmitCountdown] = useState<number | null>(null);
   const [isRecoveringAudio, setIsRecoveringAudio] = useState(false);
   const turnPendingRef = useRef<boolean>(false);
@@ -195,21 +196,19 @@ export default function InterviewRoom() {
   const reportedExtensionsRef = useRef<Set<string>>(new Set());
   const pendingTurnAckRef = useRef<(() => void) | null>(null);
   const activeTurnIdRef = useRef<string | null>(null);
+  // Turn whose reply was already recovered from the server, so a late copy of it is not spoken again
+  const recoveredTurnIdRef = useRef<string | null>(null);
+  // Last answer sent over the socket, kept so it can be sent again if the connection dropped first
+  const sentUtteranceRef = useRef<string | null>(null);
+  const speechCutByViolationRef = useRef(false);
   const thinkingWatchdogRef = useRef<NodeJS.Timeout | null>(null);
+  const thinkingResyncTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const timeElapsedRef = useRef<number>(0);
-  const audioLevelRef = useRef(audioLevel);
-  useEffect(() => { audioLevelRef.current = audioLevel; }, [audioLevel]);
   const isUserSpeakingRef = useRef(isUserSpeaking);
   useEffect(() => { isUserSpeakingRef.current = isUserSpeaking; }, [isUserSpeaking]);
-  const lastTranscriptChangeRef = useRef<number>(Date.now());
-  const prevTranscriptRef = useRef(transcript);
   const transcriptRef = useRef(transcript);
   useEffect(() => {
     transcriptRef.current = transcript;
-    if (transcript !== prevTranscriptRef.current) {
-      lastTranscriptChangeRef.current = Date.now();
-      prevTranscriptRef.current = transcript;
-    }
   }, [transcript]);
   const handleAIResponseRef = useRef<(data: any) => void>(() => { });
   const handleCompleteRef = useRef<() => void>(() => { });
@@ -225,7 +224,7 @@ export default function InterviewRoom() {
 
   const { data: initialQuestions, isLoading: loadingQuestions } = useQuery<InterviewQuestion[]>({
     queryKey: ['/api/interviews', id, 'questions'],
-    enabled: !!id && (!interview || interview.status !== 'pending'),
+    enabled: !!id && !!interview && interview.status !== 'pending',
     staleTime: 0,
     refetchOnMount: "always",
     queryFn: async () => {
@@ -267,6 +266,19 @@ export default function InterviewRoom() {
     if (serverTotalQuestions && serverTotalQuestions > 0) {
       return serverTotalQuestions;
     }
+    const cfg = (interview as any)?.skillGraph?._sessionConfig;
+    if (typeof cfg?.targetTurns === 'number' && cfg.targetTurns > 0) {
+      return cfg.targetTurns;
+    }
+    if (initialQuestions && initialQuestions.length > 1) {
+      return initialQuestions.length;
+    }
+    if (Array.isArray(interview?.questions) && interview.questions.length > 1) {
+      return interview.questions.length;
+    }
+    if (cfg?.mode === 'dynamic_two_way') {
+      return isTestInterview ? 8 : 15;
+    }
     if (initialQuestions && initialQuestions.length > 0) {
       return initialQuestions.length;
     }
@@ -274,7 +286,7 @@ export default function InterviewRoom() {
       return interview.questions.length;
     }
     return isTestInterview ? 8 : 15;
-  }, [serverTotalQuestions, initialQuestions, interview?.questions, isTestInterview]);
+  }, [serverTotalQuestions, (interview as any)?.skillGraph, initialQuestions, interview?.questions, isTestInterview]);
 
   const startInterviewMutation = useMutation({
     mutationFn: async () => {
@@ -315,9 +327,11 @@ export default function InterviewRoom() {
         video: { width: { ideal: 1280 }, height: { ideal: 720 }, facingMode: 'user' },
         audio: true
       });
+      const previousStream = streamRef.current;
       streamRef.current = stream;
       if (videoRef.current) videoRef.current.srcObject = stream;
       setExternalStream(stream);
+      previousStream?.getTracks().forEach((track) => track.stop());
       setCameraEnabled(true);
 
       let count = 3;
@@ -446,8 +460,9 @@ export default function InterviewRoom() {
         screenStreamRef.current = null;
         setScreenStream(null);
         setScreenShareViolation(true);
-        try { stopSpeaking(); } catch (_) { }
-        try { pauseListening(); } catch (_) { }
+        if (isAISpeakingRef.current) speechCutByViolationRef.current = true;
+        stopSpeaking();
+        pauseListening();
         reportProctorIncident("SCREEN_SHARE_STOPPED", "high", { reason: "user_stopped_sharing" });
         showProctorAlert("⚠️ Screen sharing stopped! Please re-share your entire screen.", "high");
       };
@@ -491,6 +506,7 @@ export default function InterviewRoom() {
 
   // Finalize Report Screen Transition
   const handleComplete = useCallback(async () => {
+    if (isTerminatingRef.current) return;
     isTerminatingRef.current = true;
     setIsAnalyzingReport(true);
     setReportStepIndex(0);
@@ -613,6 +629,46 @@ export default function InterviewRoom() {
   }, [completeInterviewMutation, currentTopic, id, interview?.type, navigate, reportSteps.length, stopAllMediaStreams, stopListening, stopSpeaking, toast]);
   useEffect(() => { handleCompleteRef.current = handleComplete; }, [handleComplete]);
 
+  // While a proctoring dialog covers the room the microphone stays off
+  const isBlocked = fullscreenViolation || screenShareViolation || (!screenShared && preflightCompleted);
+  const isBlockedRef = useRef(isBlocked);
+  useEffect(() => { isBlockedRef.current = isBlocked; }, [isBlocked]);
+
+  /** The only way a question is spoken: microphone off, speak, then microphone back on. */
+  const askQuestion = useCallback(async (
+    text: string,
+    { keepAnswer = false, reopenMic = true }: { keepAnswer?: boolean; reopenMic?: boolean } = {},
+  ) => {
+    const token = ++speechTokenRef.current;
+    const isStale = () => token !== speechTokenRef.current || isTerminatingRef.current;
+    isAskingRef.current = true;
+    pauseListening();
+    setAgentState('speaking');
+    await speakText(text);
+    if (isStale()) return;
+    if (!keepAnswer) clearTranscript();
+    hasAudibleSpeechRef.current = false;
+    if (!reopenMic) return;
+    // Let the last of the voice leave the speakers first
+    setTimeout(() => {
+      if (isStale()) return;
+      isAskingRef.current = false;
+      if (!isBlockedRef.current) resumeListening();
+      setAgentState('listening');
+    }, 350);
+  }, [clearTranscript, pauseListening, resumeListening, speakText]);
+  const askQuestionRef = useRef(askQuestion);
+  useEffect(() => { askQuestionRef.current = askQuestion; }, [askQuestion]);
+
+  // A question cut off by a proctoring dialog is read again once the dialog is resolved
+  useEffect(() => {
+    if (isBlocked || !speechCutByViolationRef.current) return;
+    speechCutByViolationRef.current = false;
+    if (lastSpokenQuestionRef.current && !turnPendingRef.current && !isTerminatingRef.current) {
+      void askQuestionRef.current(lastSpokenQuestionRef.current, { keepAnswer: true });
+    }
+  }, [isBlocked]);
+
   // Handle incoming AI response
   const handleAIResponse = useCallback(async (data: {
     spokenQuestion: string;
@@ -622,7 +678,12 @@ export default function InterviewRoom() {
     score?: number;
   }) => {
     if (thinkingWatchdogRef.current) clearTimeout(thinkingWatchdogRef.current);
+    if (thinkingResyncTimerRef.current) {
+      clearInterval(thinkingResyncTimerRef.current);
+      thinkingResyncTimerRef.current = null;
+    }
     turnPendingRef.current = false;
+    activeTurnIdRef.current = null;
     if (pendingTurnAckRef.current) {
       const done = pendingTurnAckRef.current;
       pendingTurnAckRef.current = null;
@@ -666,42 +727,12 @@ export default function InterviewRoom() {
       }
     ]);
 
-    try {
-      // Audio-visual sync: Update text and set agentState='speaking' when audio playback starts
-      await speakText(finalSpokenQuestion, () => {
-        setCurrentQuestionText(finalSpokenQuestion);
-        setAgentState('speaking');
-        botSpeechStartedAtRef.current = Date.now();
-      });
-    } catch (err) {
-      console.error("[TTS Spoken Question Error]:", err);
-      setCurrentQuestionText(finalSpokenQuestion);
-      setAgentState('speaking');
-    } finally {
-      clearTranscript();
-      hasAudibleSpeechRef.current = false;
-      setSubmitCountdown(null);
-      if (countdownTimerRef.current) {
-        clearInterval(countdownTimerRef.current);
-        countdownTimerRef.current = null;
-      }
-      if (silenceTimerRef.current) {
-        clearTimeout(silenceTimerRef.current);
-        silenceTimerRef.current = null;
-      }
-      if (isFinalRound) {
-        setTimeout(() => {
-          if (handleCompleteRef.current) handleCompleteRef.current();
-        }, 1200);
-      } else {
-        setTimeout(() => {
-          clearTranscript();
-          resumeListening();
-          setAgentState('listening');
-        }, 350);
-      }
+    // The question text shows at once; the voice follows when its audio arrives
+    await askQuestion(finalSpokenQuestion, { reopenMic: !isFinalRound });
+    if (isFinalRound) {
+      setTimeout(() => handleCompleteRef.current(), 1200);
     }
-  }, [currentTopic, speakText, clearTranscript, pauseListening, resumeListening, hardResetTranscript, turnCount, totalQuestions, user]);
+  }, [askQuestion, currentTopic, pauseListening, hardResetTranscript, turnCount, totalQuestions, user]);
   useEffect(() => { handleAIResponseRef.current = handleAIResponse; }, [handleAIResponse]);
 
   // Autonomous Turn Execution (Hands-free VAD or Manual Trigger)
@@ -727,12 +758,85 @@ export default function InterviewRoom() {
 
     const turnId = `turn-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
     activeTurnIdRef.current = turnId;
+    const previousQuestionSnapshot = (lastSpokenQuestionRef.current || currentQuestionText || "").trim();
 
-    // Safety watchdog: 25s for LLM reasoning to prevent UI soft-lock and re-sync turn cursor from server
+    let serverStillWorking = false;
+    const syncTurnFromServer = async (): Promise<boolean> => {
+      if (!turnPendingRef.current || activeTurnIdRef.current !== turnId) return false;
+      try {
+        const res = await fetch(`/api/interviews/${id}/questions`, { credentials: 'include' });
+        // Until the turn is finished the next row still holds the planned question, not the interviewer's reply
+        if (!res.ok) return false;
+        serverStillWorking = res.headers.get('X-Turn-In-Progress') === '1';
+        if (serverStillWorking) return false;
+        const rows: InterviewQuestion[] = await res.json();
+        if (!Array.isArray(rows) || rows.length === 0) return false;
+        if (!turnPendingRef.current || activeTurnIdRef.current !== turnId) return false;
+        const nextUnanswered = rows.find((q) => !q.userAnswer || !q.userAnswer.trim());
+        const nextQ = (nextUnanswered?.question || "").trim();
+        if (nextQ && nextQ !== previousQuestionSnapshot) {
+          recoveredTurnIdRef.current = turnId;
+          console.warn("[InterviewRoom] Resynced next question directly from DB after delayed WS response.");
+          if (handleAIResponseRef.current) {
+            handleAIResponseRef.current({
+              spokenQuestion: nextQ,
+              decision: "ADVANCE",
+              nextTopic: currentTopic,
+              isComplete: false,
+            });
+          }
+          return true;
+        }
+        const allAnswered = rows.length >= totalQuestions && rows.every((q) => Boolean(q.userAnswer && q.userAnswer.trim()));
+        if (allAnswered && handleAIResponseRef.current) {
+          recoveredTurnIdRef.current = turnId;
+          handleAIResponseRef.current({
+            spokenQuestion: `Thank you. You have completed all ${totalQuestions} rounds of your interview. Our evaluation system has compiled your telemetry and your comprehensive performance report is ready.`,
+            decision: "CONCLUSION",
+            nextTopic: currentTopic,
+            isComplete: true,
+          });
+          return true;
+        }
+      } catch {
+        // Retry on next interval
+      }
+      return false;
+    };
+
+    if (thinkingResyncTimerRef.current) {
+      clearInterval(thinkingResyncTimerRef.current);
+      thinkingResyncTimerRef.current = null;
+    }
+    // Poll DB every 3s while thinking so a dropped/delayed WS frame never stalls the interview
+    thinkingResyncTimerRef.current = setInterval(() => {
+      if (!turnPendingRef.current || activeTurnIdRef.current !== turnId) {
+        if (thinkingResyncTimerRef.current) {
+          clearInterval(thinkingResyncTimerRef.current);
+          thinkingResyncTimerRef.current = null;
+        }
+        return;
+      }
+      void syncTurnFromServer();
+    }, 3000);
+
+    // Safety watchdog against a stuck screen. While the server confirms it is still working on this answer, keep
+    // waiting (45s at most): an answer repeated now would be saved under a question the candidate has not heard.
+    const turnStartedAt = Date.now();
     if (thinkingWatchdogRef.current) clearTimeout(thinkingWatchdogRef.current);
-    thinkingWatchdogRef.current = setTimeout(() => {
+    const onWatchdog = async () => {
       if (turnPendingRef.current && activeTurnIdRef.current === turnId) {
-        console.warn("[InterviewRoom] Watchdog timeout: AI response took >25s, syncing authoritative state & re-enabling mic...");
+        const recovered = await syncTurnFromServer();
+        if (recovered || activeTurnIdRef.current !== turnId) return;
+        if (serverStillWorking && Date.now() - turnStartedAt < 45000) {
+          thinkingWatchdogRef.current = setTimeout(onWatchdog, 3000);
+          return;
+        }
+        console.warn("[InterviewRoom] Watchdog timeout: no AI response, re-enabling mic...");
+        if (thinkingResyncTimerRef.current) {
+          clearInterval(thinkingResyncTimerRef.current);
+          thinkingResyncTimerRef.current = null;
+        }
         activeTurnIdRef.current = null;
         turnPendingRef.current = false;
         setAgentState('listening');
@@ -743,21 +847,24 @@ export default function InterviewRoom() {
           description: "Response delay detected. Microphone re-enabled for candidate.",
         });
       }
-    }, 25000);
+    };
+    thinkingWatchdogRef.current = setTimeout(onWatchdog, 18000);
 
     const currentElapsed = timeElapsedRef.current || 0;
 
     // Send over WebSocket if available
     if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
-      wsRef.current.send(JSON.stringify({
+      sentUtteranceRef.current = JSON.stringify({
         type: "CANDIDATE_UTTERANCE",
         turnId,
         transcript: candidateAnswer,
         timeElapsedSeconds: currentElapsed,
         totalDurationSeconds: 1200,
-      }));
+      });
+      wsRef.current.send(sentUtteranceRef.current);
     } else {
       // Graceful REST Fallback
+      sentUtteranceRef.current = null;
       try {
         const res = await apiRequest('POST', '/api/agent/interview-turn', {
           interview_id: id,
@@ -790,7 +897,7 @@ export default function InterviewRoom() {
         });
       }
     }
-  }, [currentTopic, id, interview?.type, pauseListening, startListening, toast]);
+  }, [currentQuestionText, currentTopic, id, interview?.type, pauseListening, startListening, toast, totalQuestions]);
   useEffect(() => { triggerAgentTurnRef.current = triggerAgentTurn; }, [triggerAgentTurn]);
 
   // Safeguards 1 & 3: Safe Submission with Whisper Recovery and Zero-Score Intercept
@@ -865,7 +972,7 @@ export default function InterviewRoom() {
 
   // Hands-free Voice Activity Detection (VAD) & 5-Second Countdown (5..4..3..2..1)
   useEffect(() => {
-    if (agentState !== 'listening' || isAISpeaking || isAnalyzingReport || isRecoveringAudio) {
+    if (agentState !== 'listening' || isAISpeaking || isAnalyzingReport || isRecoveringAudio || isBlocked) {
       if (countdownTimerRef.current) {
         clearInterval(countdownTimerRef.current);
         countdownTimerRef.current = null;
@@ -880,9 +987,8 @@ export default function InterviewRoom() {
 
     const words = transcript.trim().split(/\s+/).filter(w => w.length > 0);
 
-    // If candidate is actively speaking into mic (VAD or audio energy or recent transcript change), abort countdown
-    const isActivelySpeaking = isUserSpeaking || audioLevel >= 2 || (Date.now() - lastTranscriptChangeRef.current < 2000);
-    if (isActivelySpeaking) {
+    // Speaking aborts the countdown. isUserSpeaking falls back to false after 2.5s of silence, which re-runs this effect.
+    if (isUserSpeaking) {
       hasAudibleSpeechRef.current = true;
       if (countdownTimerRef.current) {
         clearInterval(countdownTimerRef.current);
@@ -911,7 +1017,7 @@ export default function InterviewRoom() {
 
         countdownTimerRef.current = setInterval(() => {
           // If candidate speaks or speaks at normal volume while countdown is active, immediately cancel!
-          if (isUserSpeakingRef.current || audioLevelRef.current >= 2 || (Date.now() - lastTranscriptChangeRef.current < 1500)) {
+          if (isUserSpeakingRef.current || audioLevelRef.current >= 2) {
             if (countdownTimerRef.current) {
               clearInterval(countdownTimerRef.current);
               countdownTimerRef.current = null;
@@ -937,24 +1043,7 @@ export default function InterviewRoom() {
         }, 1000);
       }, 2500);
     }
-  }, [transcript, agentState, isAISpeaking, isAnalyzingReport, isRecoveringAudio, isUserSpeaking]);
-
-  // Full-Duplex Barge-In Interruption Handler (BerryBot Parity)
-  useEffect(() => {
-    if (agentState === 'speaking' && isAISpeaking) {
-      // 1500ms grace period prevents residual Turn 1 speech or mic echo from muting new question
-      if (Date.now() - botSpeechStartedAtRef.current < 1500) {
-        return;
-      }
-      const words = transcript.trim().split(/\s+/).filter(Boolean);
-      // Only trigger barge-in if candidate actively spoke multiple words during bot turn
-      if (words.length >= 3 && isUserSpeaking) {
-        console.log("[InterviewRoom] 🛑 Candidate Barge-In detected, halting bot speech");
-        stopSpeaking();
-        setAgentState('listening');
-      }
-    }
-  }, [transcript, agentState, isAISpeaking, stopSpeaking, isUserSpeaking]);
+  }, [transcript, agentState, isAISpeaking, isAnalyzingReport, isRecoveringAudio, isUserSpeaking, isBlocked]);
 
   // WebSocket Connection Lifecycle with seamless worker-reload auto-reconnect
   useEffect(() => {
@@ -1013,6 +1102,23 @@ export default function InterviewRoom() {
                   lastSpokenQuestionRef.current !== payload.initialQuestion &&
                   !isAISpeakingRef.current;
 
+                if (turnPendingRef.current) {
+                  if (lastSpokenQuestionRef.current === payload.initialQuestion) {
+                    // The connection dropped before the answer was saved. The server accepts an answer only once.
+                    if (sentUtteranceRef.current) ws.send(sentUtteranceRef.current);
+                    break;
+                  }
+                  // The turn finished while we were disconnected: this is the interviewer's reply
+                  if (thinkingWatchdogRef.current) clearTimeout(thinkingWatchdogRef.current);
+                  if (thinkingResyncTimerRef.current) {
+                    clearInterval(thinkingResyncTimerRef.current);
+                    thinkingResyncTimerRef.current = null;
+                  }
+                  recoveredTurnIdRef.current = activeTurnIdRef.current;
+                  activeTurnIdRef.current = null;
+                  turnPendingRef.current = false;
+                }
+
                 setCurrentQuestionText(payload.initialQuestion);
                 setDialogueHistory(prev => {
                   const now = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
@@ -1051,17 +1157,7 @@ export default function InterviewRoom() {
 
                 if (questionChangedSinceSpoken) {
                   lastSpokenQuestionRef.current = payload.initialQuestion;
-                  setAgentState('speaking');
-                  pauseListeningRef.current();
-                  speakTextRef.current(payload.initialQuestion).then(() => {
-                    clearTranscriptRef.current();
-                    resumeListeningRef.current();
-                    setAgentState('listening');
-                  }).catch(() => {
-                    clearTranscriptRef.current();
-                    resumeListeningRef.current();
-                    setAgentState('listening');
-                  });
+                  void askQuestionRef.current(payload.initialQuestion);
                 }
               }
               break;
@@ -1073,6 +1169,7 @@ export default function InterviewRoom() {
             }
 
             case "AI_RESPONSE": {
+              if (payload.turnId && payload.turnId === recoveredTurnIdRef.current) break;
               if (payload.turnId && activeTurnIdRef.current && payload.turnId !== activeTurnIdRef.current) {
                 console.warn("[WebSocket] Ignoring stale AI_RESPONSE for timed-out turn:", payload.turnId);
                 break;
@@ -1133,13 +1230,6 @@ export default function InterviewRoom() {
 
       ws.onerror = (err) => {
         console.warn("[WebSocket] Error occurred, REST fallback ready:", err);
-        if (wsRef.current !== ws || isUnmounted) return;
-        if (thinkingWatchdogRef.current) clearTimeout(thinkingWatchdogRef.current);
-        if (turnPendingRef.current) {
-          turnPendingRef.current = false;
-          setAgentState('listening');
-          resumeListening();
-        }
       };
 
       ws.onclose = (closeEvent) => {
@@ -1150,13 +1240,9 @@ export default function InterviewRoom() {
         }
         const isCurrentSocket = wsRef.current === ws;
         if (isCurrentSocket) {
+          // A pending turn stays pending: the server keeps working on it, and the resync poll, the reconnect
+          // or the watchdog picks it up
           wsRef.current = null;
-          if (thinkingWatchdogRef.current) clearTimeout(thinkingWatchdogRef.current);
-          if (turnPendingRef.current && !isUnmounted && !isTerminatingRef.current) {
-            turnPendingRef.current = false;
-            setAgentState('listening');
-            resumeListening();
-          }
         }
 
         // Seamless reconnect on worker reload / transient drop unless auth-rejected or superseded
@@ -1181,6 +1267,10 @@ export default function InterviewRoom() {
       isUnmounted = true;
       if (reconnectTimer) clearTimeout(reconnectTimer);
       if (heartbeat) clearInterval(heartbeat);
+      if (thinkingResyncTimerRef.current) {
+        clearInterval(thinkingResyncTimerRef.current);
+        thinkingResyncTimerRef.current = null;
+      }
       if (activeWs) {
         try { activeWs.close(); } catch (_) { }
       }
@@ -1228,27 +1318,16 @@ export default function InterviewRoom() {
       if (questionToSpeak !== currentQuestionText) {
         setCurrentQuestionText(questionToSpeak);
       }
-      setAgentState('speaking');
-      pauseListening();
-
-      speakText(questionToSpeak).then(() => {
-        clearTranscript();
-        resumeListening();
-        setAgentState('listening');
-      }).catch(() => {
-        clearTranscript();
-        resumeListening();
-        setAgentState('listening');
-      });
+      void askQuestion(questionToSpeak);
     }
-  }, [clearTranscript, currentQuestionText, currentTopic, initialQuestions, interview?.status, pauseListening, preflightCompleted, resumeListening, speakText]);
+  }, [askQuestion, currentQuestionText, currentTopic, initialQuestions, interview?.status, preflightCompleted]);
 
   // Active Speech Auto-Engagement: ensure mic starts when transitioning to listening (guarded in hook against redundant aborts)
   useEffect(() => {
-    if (interview?.status === 'in_progress' && agentState === 'listening' && !isAISpeaking && !isAnalyzingReport && !isListening) {
+    if (interview?.status === 'in_progress' && agentState === 'listening' && !isAISpeaking && !isAnalyzingReport && !isListening && !isBlocked && !isAskingRef.current) {
       startListening();
     }
-  }, [interview?.status, agentState, isAISpeaking, isAnalyzingReport, isListening, startListening]);
+  }, [interview?.status, agentState, isAISpeaking, isAnalyzingReport, isListening, isBlocked, startListening]);
 
   // Fallback sync: if activeQuestion exists and currentQuestionText is empty, sync it
   useEffect(() => {
@@ -1267,8 +1346,9 @@ export default function InterviewRoom() {
       if (!document.fullscreenElement) {
         setIsFullscreen(false);
         setFullscreenViolation(true);
-        try { stopSpeaking(); } catch (_) { }
-        try { pauseListening(); } catch (_) { }
+        if (isAISpeakingRef.current) speechCutByViolationRef.current = true;
+        stopSpeaking();
+        pauseListening();
         setIntegrityScore(prev => Math.max(0, prev - 10));
         reportProctorIncident("FULLSCREEN_EXITED", "medium", { reason: "fullscreen_exit" });
         showProctorAlert("⚠️ Fullscreen violation! Exiting fullscreen is strictly monitored.", "medium");
@@ -1373,6 +1453,9 @@ export default function InterviewRoom() {
   useEffect(() => {
     if (interview?.status !== 'in_progress' || !cameraEnabled) return;
 
+    // One dim frame is not occlusion, and each report costs integrity: need two in a row, then at most one per 30s
+    let darkChecks = 0;
+    let lastReportedAt = 0;
     const proctorInterval = setInterval(() => {
       if (videoRef.current && canvasRef.current) {
         const video = videoRef.current;
@@ -1391,7 +1474,9 @@ export default function InterviewRoom() {
             const avgBrightness = totalBrightness / (frame.data.length / 16);
 
             // Brightness < 5 indicates camera is covered, blocked, or pitch black
-            if (avgBrightness < 5) {
+            darkChecks = avgBrightness < 5 ? darkChecks + 1 : 0;
+            if (darkChecks >= 2 && Date.now() - lastReportedAt >= 30_000) {
+              lastReportedAt = Date.now();
               reportProctorIncident("CAMERA_OCCLUDED", "medium", undefined, 4);
               showProctorAlert("⚠️ Camera blocked or too dark. Please ensure your face is well-lit.", "medium");
             }
@@ -1473,7 +1558,12 @@ export default function InterviewRoom() {
   }, [cameraEnabled, setExternalStream]);
 
   useEffect(() => {
-    initCamera();
+    void initCamera();
+  }, [initCamera]);
+
+  // Unmount only: running this on a camera toggle would stop the screen share and switch proctoring off
+  useEffect(() => {
+    isTerminatingRef.current = false;
     return () => {
       isTerminatingRef.current = true;
       if (streamRef.current) {
@@ -1490,7 +1580,7 @@ export default function InterviewRoom() {
         });
       }
     };
-  }, [initCamera]);
+  }, []);
 
   const toggleCamera = useCallback(() => {
     setCameraEnabled(prev => {
@@ -1521,8 +1611,8 @@ export default function InterviewRoom() {
   if (isInterrupted) {
     return (
       <div className="min-h-[70vh] flex items-center justify-center p-6">
-        <Card className="max-w-md w-full rounded-3xl bg-slate-950 border-2 border-indigo-500/30 p-8 text-center space-y-6 shadow-2xl">
-          <div className="w-16 h-16 rounded-2xl bg-indigo-500/15 border border-indigo-500/30 mx-auto flex items-center justify-center text-indigo-400">
+        <Card className="max-w-md w-full rounded-3xl bg-slate-950 border-2 border-blue-500/30 p-8 text-center space-y-6 shadow-2xl">
+          <div className="w-16 h-16 rounded-2xl bg-blue-500/15 border border-blue-500/30 mx-auto flex items-center justify-center text-blue-400">
             <RotateCcw className="w-8 h-8" />
           </div>
           <div className="space-y-2">
@@ -1533,7 +1623,7 @@ export default function InterviewRoom() {
           </div>
           <Button
             size="lg"
-            className="w-full rounded-2xl bg-indigo-600 hover:bg-indigo-500 text-white font-bold h-12 shadow-xl shadow-indigo-600/30 text-sm"
+            className="w-full rounded-2xl bg-blue-600 hover:bg-blue-500 text-white font-bold h-12 shadow-lg shadow-blue-600/20 text-sm"
             onClick={() => {
               setIsInterrupted(false);
               if (cameraEnabled && (!streamRef.current || !streamRef.current.active)) {
@@ -1571,7 +1661,7 @@ export default function InterviewRoom() {
       <div className="max-w-4xl mx-auto flex items-center justify-center min-h-[70vh]">
         <Card className="relative overflow-hidden rounded-[2.5rem] glass-card p-12 text-center">
           <div className="relative z-10 space-y-8">
-            <div className="w-24 h-24 mx-auto bg-gradient-to-br from-primary to-purple-600 rounded-3xl flex items-center justify-center shadow-2xl shadow-primary/20 rotate-3">
+            <div className="w-24 h-24 mx-auto bg-gradient-to-br from-primary to-sky-500 rounded-3xl flex items-center justify-center shadow-2xl shadow-primary/20 rotate-3">
               <Brain className="w-12 h-12 text-white" />
             </div>
             <div>
@@ -1601,7 +1691,7 @@ export default function InterviewRoom() {
                     size="sm"
                     className={cn(
                       "w-full rounded-xl font-bold h-9 text-xs",
-                      screenShared ? "border-emerald-500 text-emerald-500 bg-emerald-500/10" : "border-cyan-500/40 text-cyan-400 hover:bg-cyan-500/10"
+                      screenShared ? "border-emerald-500 text-emerald-700 dark:text-emerald-400 bg-emerald-500/10" : "border-cyan-500/40 text-cyan-700 dark:text-cyan-400 hover:bg-cyan-500/10"
                     )}
                     onClick={handleStartScreenShare}
                   >
@@ -1631,8 +1721,8 @@ export default function InterviewRoom() {
                     size="sm"
                     className={cn(
                       "w-full rounded-xl font-bold h-9 text-xs",
-                      micTestResult === 'testing' && "animate-pulse border-amber-500 text-amber-500",
-                      micTestResult === 'pass' && "border-emerald-500 text-emerald-500 bg-emerald-500/10",
+                      micTestResult === 'testing' && "animate-pulse border-amber-500 text-amber-700 dark:text-amber-400",
+                      micTestResult === 'pass' && "border-emerald-500 text-emerald-700 dark:text-emerald-400 bg-emerald-500/10",
                       micTestResult === 'fail' && "border-destructive text-destructive bg-destructive/10",
                     )}
                     onClick={async () => {
@@ -1653,7 +1743,7 @@ export default function InterviewRoom() {
               <div className="bg-card/50 border border-border rounded-2xl p-4 space-y-2.5 flex flex-col justify-between">
                 <div>
                   <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-widest text-muted-foreground">
-                    <Target className="w-4 h-4 text-indigo-400" />
+                    <Target className="w-4 h-4 text-blue-400" />
                     <span>Step 3: Camera &amp; Gaze Calibration</span>
                   </div>
                   <p className="text-xs text-muted-foreground mt-1">
@@ -1666,8 +1756,8 @@ export default function InterviewRoom() {
                     size="sm"
                     className={cn(
                       "w-full rounded-xl font-bold h-9 text-xs",
-                      eyeCalibrating && "border-amber-500 text-amber-400 bg-amber-500/10 animate-pulse",
-                      eyeCalibrated && "border-emerald-500 text-emerald-500 bg-emerald-500/10"
+                      eyeCalibrating && "border-amber-500 text-amber-700 dark:text-amber-400 bg-amber-500/10 animate-pulse",
+                      eyeCalibrated && "border-emerald-500 text-emerald-700 dark:text-emerald-400 bg-emerald-500/10"
                     )}
                     onClick={startEyeCalibration}
                     disabled={eyeCalibrating}
@@ -1677,7 +1767,7 @@ export default function InterviewRoom() {
                     ) : eyeCalibrated ? (
                       <><ShieldCheck className="w-3.5 h-3.5 mr-1.5 text-emerald-400" /> Camera &amp; Gaze Locked ✓</>
                     ) : (
-                      <><Camera className="w-3.5 h-3.5 mr-1.5 text-indigo-400" /> Calibrate Camera &amp; Gaze (3s)</>
+                      <><Camera className="w-3.5 h-3.5 mr-1.5 text-blue-400" /> Calibrate Camera &amp; Gaze (3s)</>
                     )}
                   </Button>
                 </div>
@@ -1698,7 +1788,7 @@ export default function InterviewRoom() {
                   <Button
                     variant="outline"
                     size="sm"
-                    className="w-full rounded-xl font-bold h-9 text-xs border-emerald-500 text-emerald-500 bg-emerald-500/10"
+                    className="w-full rounded-xl font-bold h-9 text-xs border-emerald-500 text-emerald-700 dark:text-emerald-400 bg-emerald-500/10"
                     onClick={() => setResumeConfirmed(true)}
                   >
                     <ShieldCheck className="w-3.5 h-3.5 mr-1.5" /> Profile Verified ✓
@@ -1809,14 +1899,14 @@ export default function InterviewRoom() {
               <h1 className="text-lg md:text-xl font-black tracking-tight capitalize">
                 {interview?.company ? `${interview.company} Technical Placement` : `${interview?.type} Interview`}
               </h1>
-              <Badge variant="outline" className="border-emerald-500/30 text-emerald-500 bg-emerald-500/10 font-bold text-[10px] tracking-widest uppercase">
+              <Badge variant="outline" className="border-emerald-500/30 text-emerald-700 dark:text-emerald-400 bg-emerald-500/10 font-bold text-[10px] tracking-widest uppercase">
                 AI Voice Assessment
               </Badge>
             </div>
             <div className="flex items-center gap-3 mt-0.5 text-[11px] font-bold text-muted-foreground">
-              <span className="flex items-center gap-1 text-amber-500 font-mono">
+              <span className="flex items-center gap-1 text-amber-700 dark:text-amber-400 font-mono">
                 <Clock className="w-3.5 h-3.5" />
-                {Math.floor(timeElapsed / 60)}:{String(timeElapsed % 60).padStart(2, '0')} / {isTestInterview ? "15:00" : "45:00"}
+                {Math.floor(timeElapsed / 60)}:{String(timeElapsed % 60).padStart(2, '0')} / 20:00
               </span>
               <span className="w-1 h-1 bg-border rounded-full" />
               <span>Turn #{turnCount + 1} of {totalQuestions}</span>
@@ -1856,8 +1946,8 @@ export default function InterviewRoom() {
 
           <div className={cn(
             "flex items-center gap-1.5 px-3 py-1.5 rounded-xl border text-xs font-bold transition-all",
-            integrityScore >= 90 ? "bg-emerald-500/10 border-emerald-500/30 text-emerald-500" :
-              integrityScore >= 70 ? "bg-amber-500/10 border-amber-500/30 text-amber-500" :
+            integrityScore >= 90 ? "bg-emerald-500/10 border-emerald-500/30 text-emerald-700 dark:text-emerald-400" :
+              integrityScore >= 70 ? "bg-amber-500/10 border-amber-500/30 text-amber-700 dark:text-amber-400" :
                 "bg-destructive/10 border-destructive/30 text-destructive"
           )}>
             <ShieldCheck className="w-4 h-4" />
@@ -1897,34 +1987,37 @@ export default function InterviewRoom() {
       <div className="grid lg:grid-cols-12 gap-4 flex-1 px-2 md:px-4 items-stretch">
         {/* Left Column (6/12): AI Interviewer Bot ("Skillnox MasterMind") */}
         <div className="lg:col-span-6 flex flex-col space-y-3">
-          <Card className="rounded-[2rem] border border-indigo-500/30 bg-card/90 backdrop-blur-xl p-4 md:p-5 flex flex-col justify-between shadow-2xl relative overflow-hidden flex-1 min-h-[480px]">
+          <Card className="rounded-[2rem] border border-blue-500/30 bg-card/90 backdrop-blur-xl p-4 md:p-5 flex flex-col justify-between shadow-2xl relative overflow-hidden flex-1 min-h-[480px]">
             {/* Socratic Question Prompt Card (Placed prominently at the top so question is instantly visible) */}
             <div className="relative z-10 pt-1 pb-1">
-              <div className="rounded-2xl bg-slate-950/90 border border-indigo-500/30 p-3.5 md:p-4 shadow-xl backdrop-blur-md relative overflow-hidden group">
-                <div className="flex items-center justify-between pb-2 mb-2 border-b border-border/30">
+              <div className="rounded-2xl bg-slate-950/90 border border-blue-500/30 p-3.5 md:p-4 shadow-xl backdrop-blur-md relative overflow-hidden group">
+                <div className="flex flex-wrap items-center justify-between gap-y-1.5 pb-2 mb-2 border-b border-border/30">
                   <div className="flex items-center gap-2">
-                    <Badge variant="outline" className="border-indigo-500/40 bg-indigo-500/10 text-cyan-400 font-mono text-[10px] font-bold uppercase tracking-wider px-2 py-0.5">
-                      Question #{turnCount + 1} / {totalQuestions}
+                    <Badge variant="outline" className="border-blue-500/40 bg-blue-500/10 text-sky-400 font-mono text-[10px] font-bold uppercase tracking-wider px-2 py-0.5">
+                      {((interview as any)?.skillGraph?._sessionConfig?.mode === 'dynamic_two_way' ? 'Live Turn' : 'Question')} #{turnCount + 1} / {totalQuestions}
                     </Badge>
                     <span className="text-[10px] font-mono text-muted-foreground flex items-center gap-1">
-                      <Terminal className="w-3 h-3 text-indigo-400" />
+                      <Terminal className="w-3 h-3 text-blue-400" />
                       <span className="truncate max-w-[160px]">{currentTopic}</span>
                     </span>
                   </div>
 
                   <div className="flex items-center gap-2">
-                    <Badge className="bg-indigo-500/15 text-cyan-400 border-indigo-500/30 text-[9px] font-mono font-bold uppercase tracking-wider py-0.5">
-                      {bloomDecision === 'PROBE' ? '🔬 Probing Depth' :
-                        bloomDecision === 'HINT' ? '💡 Socratic Hint' :
-                          bloomDecision === 'ADVANCE' ? '🚀 Topic Mastery' : '🏁 Wrap-up'}
-                    </Badge>
+                    {/* The badge describes the previous answer, so there is none on the first question */}
+                    {turnCount > 0 && (
+                      <Badge className="bg-blue-500/15 text-sky-400 border-blue-500/30 text-[9px] font-mono font-bold uppercase tracking-wider py-0.5">
+                        {bloomDecision === 'PROBE' ? '🔬 Probing Depth' :
+                          bloomDecision === 'HINT' ? '💡 Socratic Hint' :
+                            bloomDecision === 'ADVANCE' ? '🚀 Topic Mastery' : '🏁 Wrap-up'}
+                      </Badge>
+                    )}
                     <Button
                       variant="ghost"
                       size="sm"
-                      className="h-6 px-2 rounded-lg text-[10px] font-mono font-bold text-muted-foreground hover:text-cyan-400 hover:bg-indigo-500/10 transition-colors"
+                      className="h-6 px-2 rounded-lg text-[10px] font-mono font-bold text-muted-foreground hover:text-sky-400 hover:bg-blue-500/10 transition-colors"
+                      disabled={agentState === 'thinking'}
                       onClick={() => {
-                        stopSpeaking();
-                        speakText(activeQuestion || currentQuestionText);
+                        void askQuestion(activeQuestion || currentQuestionText, { keepAnswer: true });
                       }}
                       title="Replay spoken question"
                     >
@@ -1956,7 +2049,7 @@ export default function InterviewRoom() {
                       <div className="flex items-center gap-2">
                         <span className="w-2.5 h-2.5 rounded-full bg-amber-400 animate-ping" />
                         <span className="w-2.5 h-2.5 rounded-full bg-cyan-400 animate-pulse" />
-                        <span className="w-2.5 h-2.5 rounded-full bg-indigo-400 animate-ping" />
+                        <span className="w-2.5 h-2.5 rounded-full bg-blue-400 animate-ping" />
                       </div>
                       <p className="text-sm font-bold text-amber-300 font-mono tracking-wide animate-pulse">
                         Analyzing your answer &amp; formulating follow-up question...
@@ -1985,7 +2078,7 @@ export default function InterviewRoom() {
                     <Sparkles className="w-3 h-3 text-blue-400" />
                     <span>Autonomous Socratic Evaluation</span>
                   </span>
-                  <span className="text-slate-500 font-mono">Real-Time Evaluation</span>
+                  <span className="text-slate-400 font-mono">Real-Time Evaluation</span>
                 </div>
               </div>
             </div>
@@ -2021,7 +2114,7 @@ export default function InterviewRoom() {
               <canvas ref={canvasRef} style={{ display: 'none' }} aria-hidden="true" />
               {cameraEnabled ? (
                 <video
-                  ref={videoRef}
+                  ref={attachVideo}
                   autoPlay
                   playsInline
                   muted
@@ -2095,6 +2188,7 @@ export default function InterviewRoom() {
                 )}
                 onClick={toggleCamera}
                 title={cameraEnabled ? "Turn off camera" : "Turn on camera"}
+                aria-label={cameraEnabled ? "Turn off camera" : "Turn on camera"}
               >
                 {cameraEnabled ? <Camera className="w-3.5 h-3.5" /> : <CameraOff className="w-3.5 h-3.5" />}
               </Button>
@@ -2107,6 +2201,7 @@ export default function InterviewRoom() {
                 )}
                 onClick={toggleMic}
                 title={micEnabled ? "Mute microphone" : "Unmute microphone"}
+                aria-label={micEnabled ? "Mute microphone" : "Unmute microphone"}
               >
                 {micEnabled ? <Mic className="w-3.5 h-3.5" /> : <MicOff className="w-3.5 h-3.5" />}
               </Button>
@@ -2157,7 +2252,7 @@ export default function InterviewRoom() {
 
                 <span className="text-[10px] font-mono text-muted-foreground">
                   {agentState === 'listening'
-                    ? "Speak your response clearly. 5s silence auto-submits."
+                    ? "Speak clearly. When you stop, a 5s countdown submits your answer."
                     : agentState === 'thinking'
                       ? "Synthesizing Bloom's assessment & formulating follow-up..."
                       : "Listen carefully to the question."}
@@ -2180,7 +2275,7 @@ export default function InterviewRoom() {
 
               <Button
                 size="sm"
-                className="rounded-xl h-8 px-4 text-xs font-bold bg-indigo-600 hover:bg-indigo-500 text-white shadow-md transition-all active:scale-95 disabled:opacity-50"
+                className="rounded-xl h-8 px-4 text-xs font-bold bg-blue-600 hover:bg-blue-500 text-white shadow-md transition-all active:scale-95 disabled:opacity-50"
                 onClick={() => handleSafeSubmit()}
                 disabled={agentState !== 'listening' || turnPendingRef.current || isRecoveringAudio}
               >

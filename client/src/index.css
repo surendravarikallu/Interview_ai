@@ -31,10 +31,13 @@
   --popover-border: 220 13% 92%;
   --primary: 221 83% 53%;
   --primary-foreground: 0 0% 98%;
+  /* Text needs more contrast than fills: >= 4.5:1 on page, card and 10-20% tinted surfaces */
+  --primary-text: 224 76% 45%;
+  --destructive-text: 0 74% 42%;
   --secondary: 220 14% 93%;
   --secondary-foreground: 220 13% 13%;
   --muted: 220 14% 94%;
-  --muted-foreground: 220 9% 46%;
+  --muted-foreground: 220 9% 42%;
   --accent: 220 14% 95%;
   --accent-foreground: 220 13% 13%;
   --destructive: 0 84% 60%;
@@ -114,8 +117,10 @@
   --popover: 220 13% 15%;
   --popover-foreground: 0 0% 98%;
   --popover-border: 220 13% 18%;
-  --primary: 217 91% 60%;
+  --primary: 221 83% 53%;
   --primary-foreground: 0 0% 98%;
+  --primary-text: 213 94% 72%;
+  --destructive-text: 0 91% 75%;
   --secondary: 220 14% 18%;
   --secondary-foreground: 0 0% 98%;
   --muted: 220 14% 17%;
@@ -601,6 +606,27 @@
 
 .animate-radar-pulse {
   animation: radar-pulse 3s cubic-bezier(0.4, 0, 0.6, 1) infinite;
+}
+
+/* Ambient loops stop for people who ask for less motion; spinners and state transitions stay */
+@media (prefers-reduced-motion: reduce) {
+  .animate-pulse,
+  .animate-ping,
+  .animate-bn-logo-flip,
+  .animate-bt-orbit,
+  .animate-mi-look,
+  .animate-mi-scan,
+  .animate-mi-ring,
+  .animate-mi-wave,
+  .animate-mi-voice,
+  .animate-mi-swing,
+  .animate-mi-rec,
+  .animate-hud-equalizer,
+  .animate-radar-pulse,
+  .animate-reveal,
+  .logo-card {
+    animation: none;
+  }
 }
 
 @media print {

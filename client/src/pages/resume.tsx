@@ -179,7 +179,7 @@ export default function ResumePage() {
     <div className="max-w-[1400px] mx-auto space-y-10 pb-12">
       {/* Header Section */}
       <section>
-        <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-indigo-500/10 border border-indigo-500/20 text-cyan-400 text-[10px] font-mono font-bold uppercase tracking-wider mb-3">
+        <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-blue-500/10 border border-blue-500/20 text-sky-700 dark:text-sky-400 text-[10px] font-mono font-bold uppercase tracking-wider mb-3">
           <Sparkles className="w-3.5 h-3.5" />
           Campus Recruiter ATS Scanner • JD Compatibility
         </div>
@@ -201,7 +201,7 @@ export default function ResumePage() {
                   <FileText className="w-6 h-6 text-primary" />
                   Primary Repository
                 </CardTitle>
-                {hasResume && <Badge className="bg-emerald-500/20 text-emerald-500 border-0 uppercase font-black tracking-widest text-[10px]">Active</Badge>}
+                {hasResume && <Badge className="bg-emerald-500/20 text-emerald-700 dark:text-emerald-400 border-0 uppercase font-black tracking-widest text-[10px]">Active</Badge>}
               </div>
             </CardHeader>
             <CardContent className="p-8">
@@ -222,7 +222,7 @@ export default function ResumePage() {
                     </p>
                     <div className="w-full bg-muted/60 h-2.5 rounded-full overflow-hidden p-0.5 border border-border shadow-inner relative">
                       <div 
-                        className="bg-gradient-to-r from-primary via-indigo-500 to-purple-500 h-full rounded-full transition-all duration-700 relative overflow-hidden" 
+                        className="bg-gradient-to-r from-primary to-sky-500 h-full rounded-full transition-all duration-700 relative overflow-hidden"
                         style={{ width: `${[25, 55, 78, 92][analyzingStepIndex] || 92}%` }}
                       >
                         <div className="absolute inset-0 bg-white/20 animate-pulse" />
@@ -275,7 +275,7 @@ export default function ResumePage() {
 
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                     <div className="p-6 rounded-3xl bg-muted/50 border border-border space-y-4">
-                      <Label className="text-[10px] font-black uppercase tracking-widest opacity-50">Upload Revision</Label>
+                      <Label className="text-[10px] font-black uppercase tracking-widest">Upload Revision</Label>
                       <div 
                         className="border-2 border-dashed border-border rounded-2xl p-6 text-center cursor-pointer hover:border-primary/50 hover:bg-primary/5 transition-all"
                         onDrop={handleDrop} onDragOver={(e) => e.preventDefault()}
@@ -292,7 +292,7 @@ export default function ResumePage() {
                        <Zap className="absolute top-2 right-2 w-12 h-12 text-primary/10" />
                        <p className="text-sm font-bold text-primary uppercase tracking-[0.2em]">ATS Optimization</p>
                        <span className="text-4xl font-black tracking-tighter text-foreground">{Math.round(resume.overallScore || 0)}%</span>
-                       <p className="text-[10px] font-black uppercase tracking-widest opacity-60">AI Global Index</p>
+                       <p className="text-[10px] font-black uppercase tracking-widest">AI Global Index</p>
                     </div>
                   </div>
                 </div>
@@ -335,11 +335,11 @@ export default function ResumePage() {
                         <ShieldCheck className="w-5 h-5 text-primary" />
                         ATS Compliance Score
                       </h3>
-                      <p className="text-xs text-muted-foreground mt-1 uppercase tracking-widest font-black opacity-60">Real-World ATS System Analysis</p>
+                      <p className="text-xs text-muted-foreground mt-1 uppercase tracking-widest font-black">Real-World ATS System Analysis</p>
                     </div>
                     <div className="text-center">
                       <span className="text-4xl font-black text-primary">{Math.round(atsEvaluation.ats_score || resume.overallScore || 0)}%</span>
-                      <p className="text-[10px] font-black uppercase tracking-widest opacity-50">ATS Score</p>
+                      <p className="text-[10px] font-black uppercase tracking-widest">ATS Score</p>
                     </div>
                   </div>
 
@@ -358,9 +358,9 @@ export default function ResumePage() {
                       const data = atsEvaluation.sections?.[sec.key];
                       if (!data) return null;
                       const pct = data.max > 0 ? Math.round((data.score / data.max) * 100) : 0;
-                      const statusColor = data.status === "pass" ? "text-emerald-500 bg-emerald-500/10 border-emerald-500/30"
-                        : data.status === "critical" ? "text-rose-500 bg-rose-500/10 border-rose-500/30"
-                        : "text-amber-500 bg-amber-500/10 border-amber-500/30";
+                      const statusColor = data.status === "pass" ? "text-emerald-700 dark:text-emerald-400 bg-emerald-500/10 border-emerald-500/30"
+                        : data.status === "critical" ? "text-rose-700 dark:text-rose-400 bg-rose-500/10 border-rose-500/30"
+                        : "text-amber-700 dark:text-amber-400 bg-amber-500/10 border-amber-500/30";
                       const statusLabel = data.status === "pass" ? "Pass" : data.status === "critical" ? "Critical" : "Needs Work";
                       const Icon = sec.icon;
                       return (
@@ -389,7 +389,7 @@ export default function ResumePage() {
                               className={cn("h-full rounded-full bg-gradient-to-r", sec.color)}
                             />
                           </div>
-                          <p className="text-xs text-muted-foreground/80 leading-relaxed">{data.feedback}</p>
+                          <p className="text-xs text-muted-foreground leading-relaxed">{data.feedback}</p>
                           {data.improvements && data.improvements.length > 0 && (
                             <ul className="space-y-1 pl-3">
                               {data.improvements.map((imp: string, i: number) => (
@@ -403,7 +403,7 @@ export default function ResumePage() {
                           {data.issues && data.issues.length > 0 && (
                             <ul className="space-y-1 pl-3">
                               {data.issues.map((issue: string, i: number) => (
-                                <li key={i} className="text-xs text-amber-500 flex items-start gap-1.5">
+                                <li key={i} className="text-xs text-amber-700 dark:text-amber-400 flex items-start gap-1.5">
                                   <AlertCircle className="w-3 h-3 shrink-0 mt-0.5" />
                                   {issue}
                                 </li>
@@ -437,17 +437,17 @@ export default function ResumePage() {
                           <p className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground">Total Bullets</p>
                         </div>
                         <div>
-                          <p className="text-2xl font-black text-emerald-500">{atsEvaluation.bullet_point_analysis.with_metrics}</p>
+                          <p className="text-2xl font-black text-emerald-700 dark:text-emerald-400">{atsEvaluation.bullet_point_analysis.with_metrics}</p>
                           <p className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground">With Metrics</p>
                         </div>
                         <div>
-                          <p className="text-2xl font-black text-blue-500">{atsEvaluation.bullet_point_analysis.with_action_verbs}</p>
+                          <p className="text-2xl font-black text-blue-700 dark:text-blue-400">{atsEvaluation.bullet_point_analysis.with_action_verbs}</p>
                           <p className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground">Action Verbs</p>
                         </div>
                       </div>
                       {atsEvaluation.bullet_point_analysis.weak_bullets?.length > 0 && (
                         <div className="space-y-1.5 pt-2">
-                          <p className="text-[10px] font-black uppercase tracking-widest text-amber-500">Weak Bullets to Improve</p>
+                          <p className="text-[10px] font-black uppercase tracking-widest text-amber-700 dark:text-amber-400">Weak Bullets to Improve</p>
                           {atsEvaluation.bullet_point_analysis.weak_bullets.map((wb: string, i: number) => (
                             <div key={i} className="text-xs text-muted-foreground bg-amber-500/5 border border-amber-500/10 rounded-lg px-3 py-2 italic">
                               "{wb}"
@@ -496,7 +496,7 @@ export default function ResumePage() {
                     <Sparkles className="w-5 h-5 text-primary" />
                     <div>
                       <h3 className="text-base font-black tracking-tight">Technical Depth Analysis</h3>
-                      <p className="text-[10px] text-muted-foreground uppercase tracking-widest font-bold opacity-60">HackerRank-Style Evaluation</p>
+                      <p className="text-[10px] text-muted-foreground uppercase tracking-widest font-bold">HackerRank-Style Evaluation</p>
                     </div>
                   </div>
                   <div className="flex items-center gap-3">
@@ -538,7 +538,7 @@ export default function ResumePage() {
                                 <div className="h-1.5 w-full bg-muted rounded-full overflow-hidden">
                                   <div className={cn("h-full rounded-full transition-all", cat.color)} style={{ width: `${pct}%` }} />
                                 </div>
-                                <p className="text-xs text-muted-foreground/80 italic">&ldquo;{cat.data.evidence}&rdquo;</p>
+                                <p className="text-xs text-muted-foreground italic">&ldquo;{cat.data.evidence}&rdquo;</p>
                               </div>
                             );
                           })}
@@ -548,18 +548,18 @@ export default function ResumePage() {
                         <div className="grid grid-cols-2 gap-4">
                           <div className="p-4 rounded-2xl bg-emerald-500/5 border border-emerald-500/20 space-y-1">
                             <div className="flex items-center gap-2">
-                              <CheckCircle className="w-4 h-4 text-emerald-500" />
-                              <span className="text-[10px] font-black uppercase tracking-wider text-emerald-500">Bonus</span>
+                              <CheckCircle className="w-4 h-4 text-emerald-700 dark:text-emerald-400" />
+                              <span className="text-[10px] font-black uppercase tracking-wider text-emerald-700 dark:text-emerald-400">Bonus</span>
                             </div>
-                            <p className="text-lg font-black text-emerald-500">+{parsedData.hiringAgentEvaluation.bonus_points?.total || 0}</p>
+                            <p className="text-lg font-black text-emerald-700 dark:text-emerald-400">+{parsedData.hiringAgentEvaluation.bonus_points?.total || 0}</p>
                             <p className="text-[10px] text-muted-foreground">{parsedData.hiringAgentEvaluation.bonus_points?.breakdown || "None"}</p>
                           </div>
                           <div className="p-4 rounded-2xl bg-rose-500/5 border border-rose-500/20 space-y-1">
                             <div className="flex items-center gap-2">
-                              <AlertCircle className="w-4 h-4 text-rose-500" />
-                              <span className="text-[10px] font-black uppercase tracking-wider text-rose-500">Deductions</span>
+                              <AlertCircle className="w-4 h-4 text-rose-700 dark:text-rose-400" />
+                              <span className="text-[10px] font-black uppercase tracking-wider text-rose-700 dark:text-rose-400">Deductions</span>
                             </div>
-                            <p className="text-lg font-black text-rose-500">-{parsedData.hiringAgentEvaluation.deductions?.total || 0}</p>
+                            <p className="text-lg font-black text-rose-700 dark:text-rose-400">-{parsedData.hiringAgentEvaluation.deductions?.total || 0}</p>
                             <p className="text-[10px] text-muted-foreground">{parsedData.hiringAgentEvaluation.deductions?.reasons || "None"}</p>
                           </div>
                         </div>
@@ -576,7 +576,7 @@ export default function ResumePage() {
             <motion.div initial={{ opacity: 0, y: 20 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: 0.3 }}>
               <Card className="rounded-[2.5rem] glass-card overflow-hidden relative p-8 space-y-6 border-amber-500/30 bg-gradient-to-br from-amber-500/5 to-transparent">
                 <div className="flex items-center gap-3">
-                  <AlertCircle className="w-6 h-6 text-amber-500" />
+                  <AlertCircle className="w-6 h-6 text-amber-700 dark:text-amber-400" />
                   <div>
                     <h3 className="text-lg font-black tracking-tight">Resume Needs Significant Improvement</h3>
                     <p className="text-xs text-muted-foreground">Your ATS score is below 40%. Start with one of these ATS-optimized templates:</p>
@@ -630,7 +630,7 @@ export default function ResumePage() {
                   {experience.length > 0 ? experience.map((exp, i) => (
                     <div key={i} className="border-l border-primary/30 pl-4 py-1">
                       <p className="font-bold text-sm">{exp.title || exp.role}</p>
-                      <p className="text-[10px] font-black uppercase tracking-widest opacity-60">{exp.company}</p>
+                      <p className="text-[10px] font-black uppercase tracking-widest">{exp.company}</p>
                     </div>
                   )) : <p className="text-xs text-muted-foreground italic">No experience data.</p>}
                 </div>
@@ -647,7 +647,7 @@ export default function ResumePage() {
                   <Target className="w-6 h-6 text-primary" />
                   Job Alignment
                 </CardTitle>
-                <p className="text-xs text-muted-foreground mt-1 uppercase tracking-widest font-black opacity-60">Target Analysis</p>
+                <p className="text-xs text-muted-foreground mt-1 uppercase tracking-widest font-black">Target Analysis</p>
               </div>
               <div className="flex items-center gap-2">
                 <Link href="/career-ops">
@@ -656,7 +656,7 @@ export default function ResumePage() {
                     Career-Ops Tailor
                   </Button>
                 </Link>
-                <Button size="icon" variant="outline" className="rounded-xl border-border bg-muted/50" onClick={() => setShowJdForm(!showJdForm)}>
+                <Button size="icon" variant="outline" aria-label={showJdForm ? "Close job description form" : "Add job description"} aria-expanded={showJdForm} className="rounded-xl border-border bg-muted/50" onClick={() => setShowJdForm(!showJdForm)}>
                   {showJdForm ? <X className="w-4 h-4" /> : <Plus className="w-4 h-4" />}
                 </Button>
               </div>
@@ -667,9 +667,9 @@ export default function ResumePage() {
                 {showJdForm && (
                   <motion.div initial={{ opacity: 0, y: -20 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -20 }} className="space-y-4 p-6 rounded-3xl bg-muted/50 border border-border mb-6">
                     <div className="space-y-4">
-                      <Input value={jdTitle} onChange={(e) => setJdTitle(e.target.value)} placeholder="Position Title" className="h-12 bg-transparent border-border rounded-xl" />
-                      <Input value={jdCompany} onChange={(e) => setJdCompany(e.target.value)} placeholder="Organization" className="h-12 bg-transparent border-border rounded-xl" />
-                      <Textarea value={jdDescription} onChange={(e) => setJdDescription(e.target.value)} placeholder="Payload (Job Description)..." className="min-h-[150px] bg-transparent border-border rounded-xl resize-none" />
+                      <Input aria-label="Position Title" value={jdTitle} onChange={(e) => setJdTitle(e.target.value)} placeholder="Position Title" className="h-12 bg-transparent border-border rounded-xl" />
+                      <Input aria-label="Organization" value={jdCompany} onChange={(e) => setJdCompany(e.target.value)} placeholder="Organization" className="h-12 bg-transparent border-border rounded-xl" />
+                      <Textarea aria-label="Job description" value={jdDescription} onChange={(e) => setJdDescription(e.target.value)} placeholder="Payload (Job Description)..." className="min-h-[150px] bg-transparent border-border rounded-xl resize-none" />
                       <Button className="w-full h-12 rounded-xl font-black uppercase tracking-widest text-xs" onClick={() => { if(!jdTitle.trim() || !jdDescription.trim()) return; addJdMutation.mutate({ title: jdTitle, company: jdCompany, description: jdDescription }); }}>
                         Analyze Delta
                       </Button>
@@ -685,11 +685,11 @@ export default function ResumePage() {
                       <div className="flex items-center justify-between mb-4">
                         <div>
                           <h4 className="font-bold text-lg group-hover:text-primary transition-colors">{jd.title}</h4>
-                          <p className="text-[10px] font-black uppercase tracking-widest opacity-50">{jd.company || 'Unknown Org'}</p>
+                          <p className="text-[10px] font-black uppercase tracking-widest">{jd.company || 'Unknown Org'}</p>
                         </div>
                         <div className="text-right">
                           <span className="text-xl font-black text-primary">{Math.round(jd.matchScore || 0)}%</span>
-                          <p className="text-[8px] font-black uppercase tracking-[0.2em] opacity-40">Match</p>
+                          <p className="text-[8px] font-black uppercase tracking-[0.2em]">Match</p>
                         </div>
                       </div>
                       
@@ -703,7 +703,7 @@ export default function ResumePage() {
                     </Card>
                   ))}
                   {(!jobDescriptions || jobDescriptions.length === 0) && (
-                    <div className="py-12 text-center opacity-40 space-y-4">
+                    <div className="py-12 text-center text-muted-foreground space-y-4">
                       <Target className="w-12 h-12 mx-auto" />
                       <p className="text-[10px] font-black uppercase tracking-widest">No target benchmarks defined.</p>
                     </div>

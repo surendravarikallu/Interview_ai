@@ -357,8 +357,8 @@ export default function AdminCareerOpsPage() {
               className={cn(
                 "rounded-xl px-3 py-1.5 text-[11px] font-mono",
                 overview.redisTelemetry.connected
-                  ? "border-emerald-500/40 text-emerald-600 dark:text-emerald-400 bg-emerald-500/5"
-                  : "border-amber-500/40 text-amber-600 dark:text-amber-400 bg-amber-500/5",
+                  ? "border-emerald-500/40 text-emerald-700 dark:text-emerald-400 bg-emerald-500/5"
+                  : "border-amber-500/40 text-amber-700 dark:text-amber-400 bg-amber-500/5",
               )}
             >
               Redis {overview.redisTelemetry.connected ? "Online" : overview.redisTelemetry.status}
@@ -412,7 +412,7 @@ export default function AdminCareerOpsPage() {
           <Card className="p-5 rounded-2xl glass-card space-y-1">
             <div className="flex items-center justify-between text-xs font-bold text-muted-foreground">
               <span>Student JD Evaluations</span>
-              <Users className="w-4 h-4 text-emerald-500" />
+              <Users className="w-4 h-4 text-emerald-700 dark:text-emerald-400" />
             </div>
             <p className="text-3xl font-black tabular-nums">{studentOv?.totalApplications ?? 0}</p>
             <p className="text-[11px] text-muted-foreground tabular-nums">
@@ -423,7 +423,7 @@ export default function AdminCareerOpsPage() {
           <Card className="p-5 rounded-2xl glass-card space-y-1">
             <div className="flex items-center justify-between text-xs font-bold text-muted-foreground">
               <span>Tailored 1-Page CVs</span>
-              <FileText className="w-4 h-4 text-amber-500" />
+              <FileText className="w-4 h-4 text-amber-700 dark:text-amber-400" />
             </div>
             <p className="text-3xl font-black tabular-nums">{studentOv?.tailoredCvCount ?? 0}</p>
             <p className="text-[11px] text-muted-foreground tabular-nums">
@@ -494,7 +494,7 @@ export default function AdminCareerOpsPage() {
                   variant="outline"
                   disabled={jobActionMutation.isPending}
                   onClick={() => jobActionMutation.mutate({ action: "archive_non_india" })}
-                  className="rounded-xl text-xs font-bold gap-1.5 border-rose-500/40 text-rose-600 dark:text-rose-400"
+                  className="rounded-xl text-xs font-bold gap-1.5 border-rose-500/40 text-rose-700 dark:text-rose-400"
                 >
                   <Archive className="w-3.5 h-3.5" />
                   Archive Out-of-India Roles
@@ -505,7 +505,7 @@ export default function AdminCareerOpsPage() {
                     variant="outline"
                     disabled={jobActionMutation.isPending}
                     onClick={() => jobActionMutation.mutate({ action: "archive_senior" })}
-                    className="rounded-xl text-xs font-bold gap-1.5 border-amber-500/40 text-amber-600 dark:text-amber-400"
+                    className="rounded-xl text-xs font-bold gap-1.5 border-amber-500/40 text-amber-700 dark:text-amber-400"
                   >
                     <Archive className="w-3.5 h-3.5" />
                     Archive Unpinned Senior 5+ yr Roles ({stats?.byBand.senior})
@@ -516,8 +516,8 @@ export default function AdminCareerOpsPage() {
 
             <div className="grid md:grid-cols-12 gap-2.5 items-end">
               <div className="md:col-span-5 space-y-1">
-                <Label className="text-[11px] font-bold uppercase text-muted-foreground">Job Posting URL *</Label>
-                <Input
+                <Label htmlFor="admin-career-ops-job-posting-url" className="text-[11px] font-bold uppercase text-muted-foreground">Job Posting URL *</Label>
+                <Input id="admin-career-ops-job-posting-url"
                   value={customUrl}
                   onChange={(e) => setCustomUrl(e.target.value)}
                   placeholder="https://boards.greenhouse.io/company/jobs/12345..."
@@ -525,8 +525,8 @@ export default function AdminCareerOpsPage() {
                 />
               </div>
               <div className="md:col-span-3 space-y-1">
-                <Label className="text-[11px] font-bold uppercase text-muted-foreground">Company (Optional)</Label>
-                <Input
+                <Label htmlFor="admin-career-ops-company-optional" className="text-[11px] font-bold uppercase text-muted-foreground">Company (Optional)</Label>
+                <Input id="admin-career-ops-company-optional"
                   value={customCompany}
                   onChange={(e) => setCustomCompany(e.target.value)}
                   placeholder="e.g. Razorpay"
@@ -534,8 +534,8 @@ export default function AdminCareerOpsPage() {
                 />
               </div>
               <div className="md:col-span-2 space-y-1">
-                <Label className="text-[11px] font-bold uppercase text-muted-foreground">Role Title (Optional)</Label>
-                <Input
+                <Label htmlFor="admin-career-ops-role-title-optional" className="text-[11px] font-bold uppercase text-muted-foreground">Role Title (Optional)</Label>
+                <Input id="admin-career-ops-role-title-optional"
                   value={customTitle}
                   onChange={(e) => setCustomTitle(e.target.value)}
                   placeholder="e.g. SDE Intern"
@@ -560,7 +560,7 @@ export default function AdminCareerOpsPage() {
             <div className="flex flex-col md:flex-row gap-2.5">
               <div className="relative flex-1">
                 <Search className="w-4 h-4 text-muted-foreground absolute left-3.5 top-1/2 -translate-y-1/2" />
-                <Input
+                <Input aria-label="Search catalog by title, company, location, or ATS"
                   value={jobSearch}
                   onChange={(e) => setJobSearch(e.target.value)}
                   placeholder="Search catalog by title, company, location, or ATS..."
@@ -574,7 +574,7 @@ export default function AdminCareerOpsPage() {
                   setJobPage(1);
                 }}
               >
-                <SelectTrigger className="w-[175px] rounded-xl text-xs font-bold">
+                <SelectTrigger aria-label="Filter by status" className="w-[175px] rounded-xl text-xs font-bold">
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
@@ -593,7 +593,7 @@ export default function AdminCareerOpsPage() {
                   setJobPage(1);
                 }}
               >
-                <SelectTrigger className="w-[165px] rounded-xl text-xs font-bold">
+                <SelectTrigger aria-label="Filter by experience" className="w-[165px] rounded-xl text-xs font-bold">
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
@@ -654,8 +654,8 @@ export default function AdminCareerOpsPage() {
                                 job.isArchived
                                   ? "border-slate-500/40 text-muted-foreground"
                                   : job.liveStatus === "active"
-                                    ? "border-emerald-500/40 text-emerald-500"
-                                    : "border-rose-500/40 text-rose-500",
+                                    ? "border-emerald-500/40 text-emerald-700 dark:text-emerald-400"
+                                    : "border-rose-500/40 text-rose-700 dark:text-rose-400",
                               )}
                             >
                               {job.isArchived ? "Archived" : job.liveStatus}
@@ -691,7 +691,7 @@ export default function AdminCareerOpsPage() {
                                 title={job.isArchived ? "Restore to feed" : "Archive (hide from students)"}
                                 className="h-7 px-2 text-xs rounded-lg"
                               >
-                                {job.isArchived ? <RotateCcw className="w-3.5 h-3.5 text-emerald-500" /> : <Archive className="w-3.5 h-3.5" />}
+                                {job.isArchived ? <RotateCcw className="w-3.5 h-3.5 text-emerald-700 dark:text-emerald-400" /> : <Archive className="w-3.5 h-3.5" />}
                               </Button>
                               <Button size="sm" variant="ghost" asChild className="h-7 px-2 rounded-lg">
                                 <a href={job.canonicalUrl} target="_blank" rel="noreferrer" title="Open ATS Link">
@@ -714,6 +714,7 @@ export default function AdminCareerOpsPage() {
                     <Button
                       size="sm"
                       variant="outline"
+                      aria-label="Previous page"
                       disabled={jobsData.page <= 1}
                       onClick={() => setJobPage((p) => Math.max(1, p - 1))}
                       className="h-8 rounded-xl text-xs font-bold"
@@ -726,6 +727,7 @@ export default function AdminCareerOpsPage() {
                     <Button
                       size="sm"
                       variant="outline"
+                      aria-label="Next page"
                       disabled={jobsData.page >= jobsData.totalPages}
                       onClick={() => setJobPage((p) => Math.min(jobsData.totalPages, p + 1))}
                       className="h-8 rounded-xl text-xs font-bold"
@@ -774,8 +776,8 @@ export default function AdminCareerOpsPage() {
             </div>
 
             <div className="space-y-2">
-              <Label className="text-xs font-bold">Tracked Employer Board Slugs (comma-separated)</Label>
-              <Input
+              <Label htmlFor="admin-career-ops-tracked-employer-board-slugs-comma-separ" className="text-xs font-bold">Tracked Employer Board Slugs (comma-separated)</Label>
+              <Input id="admin-career-ops-tracked-employer-board-slugs-comma-separ"
                 value={slugsText}
                 onChange={(e) => setSlugsText(e.target.value)}
                 placeholder="razorpay, postman, browserstack, hackerrank, bosch, stripe..."
@@ -857,12 +859,12 @@ export default function AdminCareerOpsPage() {
                       </TableCell>
                       <TableCell className="text-xs">
                         {b.inBackoff ? (
-                          <Badge variant="outline" className="text-[10px] border-rose-500/40 text-rose-500 gap-1">
+                          <Badge variant="outline" className="text-[10px] border-rose-500/40 text-rose-700 dark:text-rose-400 gap-1">
                             <AlertTriangle className="w-3 h-3" />
                             Backoff ({b.consecutiveFailures} fails)
                           </Badge>
                         ) : (
-                          <Badge variant="outline" className="text-[10px] border-emerald-500/40 text-emerald-500 gap-1">
+                          <Badge variant="outline" className="text-[10px] border-emerald-500/40 text-emerald-700 dark:text-emerald-400 gap-1">
                             <CheckCircle2 className="w-3 h-3" />
                             Healthy
                           </Badge>
@@ -896,7 +898,7 @@ export default function AdminCareerOpsPage() {
               <div className="flex flex-wrap gap-2">
                 {studentOv.topMissingSkills.map((s) => (
                   <Badge key={s.skill} variant="outline" className="text-xs px-3 py-1 border-amber-500/35 bg-amber-500/5">
-                    {s.skill} <strong className="ml-1.5 text-amber-500 tabular-nums">({s.count})</strong>
+                    {s.skill} <strong className="ml-1.5 text-amber-700 dark:text-amber-400 tabular-nums">({s.count})</strong>
                   </Badge>
                 ))}
               </div>
@@ -908,7 +910,7 @@ export default function AdminCareerOpsPage() {
               <h2 className="text-sm font-black">Recent Student Career-Ops Evaluations</h2>
               <div className="relative w-full sm:w-72">
                 <Search className="w-4 h-4 text-muted-foreground absolute left-3 top-1/2 -translate-y-1/2" />
-                <Input
+                <Input aria-label="Filter by student, roll no., company"
                   value={studentQuery}
                   onChange={(e) => setStudentQuery(e.target.value)}
                   placeholder="Filter by student, roll no., company..."
@@ -954,10 +956,10 @@ export default function AdminCareerOpsPage() {
                           className={cn(
                             "text-[10px] font-bold",
                             app.decision === "Apply"
-                              ? "border-emerald-500/40 text-emerald-500"
+                              ? "border-emerald-500/40 text-emerald-700 dark:text-emerald-400"
                               : app.decision === "Consider"
-                                ? "border-amber-500/40 text-amber-500"
-                                : "border-rose-500/40 text-rose-500",
+                                ? "border-amber-500/40 text-amber-700 dark:text-amber-400"
+                                : "border-rose-500/40 text-rose-700 dark:text-rose-400",
                           )}
                         >
                           {app.decision}
@@ -965,7 +967,7 @@ export default function AdminCareerOpsPage() {
                       </TableCell>
                       <TableCell className="text-xs">
                         {app.hasTailoredPdf ? (
-                          <Badge className="text-[10px] bg-emerald-500/15 text-emerald-500 border-emerald-500/30">
+                          <Badge className="text-[10px] bg-emerald-500/15 text-emerald-700 dark:text-emerald-400 border-emerald-500/30">
                             Ready
                           </Badge>
                         ) : (

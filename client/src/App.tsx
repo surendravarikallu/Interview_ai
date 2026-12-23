@@ -1,4 +1,4 @@
-import { Switch, Route } from "wouter";
+import { Switch, Route, useLocation } from "wouter";
 import { queryClient } from "./lib/queryClient";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { Toaster } from "@/components/ui/toaster";
@@ -6,6 +6,8 @@ import { TooltipProvider } from "@/components/ui/tooltip";
 import { ThemeProvider } from "@/components/theme-provider";
 import { useAuth } from "@/hooks/useAuth";
 import { lazy, Suspense } from "react";
+import { MotionConfig } from "framer-motion";
+import { ErrorBoundary } from "@/components/error-boundary";
 import NotFound from "@/pages/not-found";
 
 function lazyWithRetry<T extends React.ComponentType<any>>(factory: () => Promise<{ default: T }>) {
@@ -73,9 +75,11 @@ function AdminGuard({ component: Component }: { component: React.ComponentType }
 }
 
 function AuthenticatedRoutes() {
+  const [location] = useLocation();
   return (
     <Suspense fallback={<PageLoader />}>
       <Layout>
+        <ErrorBoundary resetKey={location}>
         <Suspense fallback={<PageLoader />}>
           <Switch>
           <Route path="/" component={RoleBasedDashboard} />
@@ -100,6 +104,7 @@ function AuthenticatedRoutes() {
           <Route component={NotFound} />
         </Switch>
       </Suspense>
+      </ErrorBoundary>
     </Layout>
     </Suspense>
   );
@@ -148,10 +153,14 @@ function App() {
   return (
     <QueryClientProvider client={queryClient}>
       <ThemeProvider defaultTheme="dark" storageKey="skillnox-theme">
-        <TooltipProvider>
-          <Toaster />
-          <Router />
-        </TooltipProvider>
+        <MotionConfig reducedMotion="user">
+          <TooltipProvider>
+            <Toaster />
+            <ErrorBoundary>
+              <Router />
+            </ErrorBoundary>
+          </TooltipProvider>
+        </MotionConfig>
       </ThemeProvider>
     </QueryClientProvider>
   );

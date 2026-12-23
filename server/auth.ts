@@ -16,12 +16,20 @@ import { promisify } from "util";
 import * as argon2 from "argon2";
 import { Worker } from "worker_threads";
 import path from "path";
+import { isPlaceholderSecret } from "./security";
 
 // JWT secret - should be in environment variable
 // JWT secret - must be in environment variable
 const envSecret = process.env.JWT_SECRET?.trim();
 if (!envSecret || envSecret === "your-secret-key-change-in-production" || envSecret.length < 32) {
   throw new Error("FATAL: JWT_SECRET environment variable is required, must be at least 32 characters, and cannot be default placeholder.");
+}
+if (isPlaceholderSecret(envSecret)) {
+  // Not fatal: a hard failure here would take a running deployment down on its next restart.
+  console.error(
+    "🚨 SECURITY: JWT_SECRET is a documentation placeholder that is public in env.template. " +
+      "Session tokens can be forged until you replace it (openssl rand -base64 48) and restart every worker.",
+  );
 }
 export const JWT_SECRET = envSecret;
 const JWT_EXPIRES_IN = "7d"; // 7 days
@@ -108,7 +116,9 @@ parentPort.on("message", (msg) => {
 `;
 
 interface BcryptPendingJob {
+  worker: Worker;
   resolve: (ok: boolean) => void;
+  fallback: () => void;
   timer: ReturnType<typeof setTimeout>;
 }
 
@@ -135,12 +145,8 @@ class BcryptWorkerPool {
             job.resolve(Boolean(msg.ok));
           }
         });
-        w.on("error", () => {
-          this.workers = this.workers.filter((item) => item !== w);
-        });
-        w.on("exit", () => {
-          this.workers = this.workers.filter((item) => item !== w);
-        });
+        w.on("error", () => this.retireWorker(w));
+        w.on("exit", () => this.retireWorker(w));
         this.workers.push(w);
         return w;
       } catch {
@@ -153,6 +159,14 @@ class BcryptWorkerPool {
     return picked;
   }
 
+  /** Drop a dead worker and finish its in-flight jobs in-process so valid logins are never rejected. */
+  private retireWorker(w: Worker): void {
+    this.workers = this.workers.filter((item) => item !== w);
+    this.pending.forEach((job) => {
+      if (job.worker === w) job.fallback();
+    });
+  }
+
   public async compare(password: string, hash: string): Promise<boolean> {
     const worker = this.getWorker();
     if (!worker) {
@@ -160,17 +174,20 @@ class BcryptWorkerPool {
     }
     const id = ++this.jobSeq;
     return new Promise<boolean>((resolve) => {
-      const timer = setTimeout(() => {
+      const fallback = () => {
+        const job = this.pending.get(id);
+        if (!job) return;
         this.pending.delete(id);
-        resolve(false);
-      }, 10_000);
-      this.pending.set(id, { resolve, timer });
+        clearTimeout(job.timer);
+        bcrypt.compare(password, hash).then(resolve).catch(() => resolve(false));
+      };
+      // A stalled worker must not turn a correct password into "invalid credentials"
+      const timer = setTimeout(fallback, 10_000);
+      this.pending.set(id, { worker, resolve, fallback, timer });
       try {
         worker.postMessage({ id, password, hash });
       } catch {
-        this.pending.delete(id);
-        clearTimeout(timer);
-        bcrypt.compare(password, hash).then(resolve).catch(() => resolve(false));
+        fallback();
       }
     });
   }
@@ -340,8 +357,9 @@ export const isAuthenticated: RequestHandler = async (req, res, next) => {
       return res.status(401).json({ message: "Unauthorized - User not found" });
     }
 
-    // Revoke JWTs issued prior to password change/reset
-    if (decoded.pwv && decoded.pwv !== passwordFingerprint((user as any).passwordHash)) {
+    // Require a matching password fingerprint: revokes JWTs issued before a password change, and
+    // rejects tokens minted without knowledge of the account's password hash.
+    if (decoded.pwv !== passwordFingerprint((user as any).passwordHash)) {
       return res.status(401).json({ message: "Unauthorized - Session invalidated after password update" });
     }
     let revokedAtSec: number | null = null;
@@ -425,7 +443,7 @@ export async function registerHandler(req: any, res: any) {
     });
   } catch (error) {
     if (error instanceof z.ZodError) {
-      return res.status(400).json({ message: "Invalid input", errors: error.errors });
+      return res.status(400).json({ message: "Invalid input", errors: error.issues });
     }
     console.error("Registration error:", error);
     res.status(500).json({ message: "Failed to register user" });
@@ -526,7 +544,7 @@ export async function loginHandler(req: any, res: any) {
     });
   } catch (error) {
     if (error instanceof z.ZodError) {
-      return res.status(400).json({ message: "Invalid input", errors: error.errors });
+      return res.status(400).json({ message: "Invalid input", errors: error.issues });
     }
     console.error("Login error:", error);
     res.status(500).json({ message: "Failed to login" });

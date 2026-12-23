@@ -191,7 +191,7 @@ export function AdminJobScanControls({
               onClick={() => startScanMutation.mutate({ mode: "quick_refresh", sinceDays: 2 })}
               className="gap-2 py-2.5 cursor-pointer"
             >
-              <RefreshCw className="w-4 h-4 text-blue-500 shrink-0" />
+              <RefreshCw className="w-4 h-4 text-blue-700 dark:text-blue-400 shrink-0" />
               <div>
                 <div className="text-xs font-bold">Quick Board Refresh (scan.mjs)</div>
                 <div className="text-[11px] text-muted-foreground">Refresh curated boards &amp; sweep closed jobs</div>
@@ -201,7 +201,7 @@ export function AdminJobScanControls({
               onClick={() => startScanMutation.mutate({ mode: "discover_new", sinceDays: 3 })}
               className="gap-2 py-2.5 cursor-pointer"
             >
-              <Search className="w-4 h-4 text-emerald-500 shrink-0" />
+              <Search className="w-4 h-4 text-emerald-700 dark:text-emerald-400 shrink-0" />
               <div>
                 <div className="text-xs font-bold">Search New Posted (Last 3d)</div>
                 <div className="text-[11px] text-muted-foreground">scan.mjs + scan-ats-full.mjs public ATS discovery</div>
@@ -211,7 +211,7 @@ export function AdminJobScanControls({
               onClick={() => startScanMutation.mutate({ mode: "full_deep", sinceDays: 7, verifyLiveness: true })}
               className="gap-2 py-2.5 cursor-pointer"
             >
-              <ShieldCheck className="w-4 h-4 text-violet-500 shrink-0" />
+              <ShieldCheck className="w-4 h-4 text-blue-700 dark:text-blue-400 shrink-0" />
               <div>
                 <div className="text-xs font-bold">Deep Discovery + Liveness Verify</div>
                 <div className="text-[11px] text-muted-foreground">Last 7d sweep with --verify portal checking</div>
@@ -265,7 +265,7 @@ export function AdminJobScanLiveBanner() {
           ) : scan.stage === "error" ? (
             <AlertTriangle className="w-4 h-4 text-destructive shrink-0" />
           ) : (
-            <CheckCircle2 className="w-4 h-4 text-emerald-500 shrink-0" />
+            <CheckCircle2 className="w-4 h-4 text-emerald-700 dark:text-emerald-400 shrink-0" />
           )}
           <div>
             <div className="flex items-center gap-2 flex-wrap">
@@ -284,8 +284,8 @@ export function AdminJobScanLiveBanner() {
         </div>
 
         <div className="flex items-center gap-3 text-[11px] font-mono shrink-0">
-          <span className="text-emerald-600 dark:text-emerald-400 font-bold">+{scan.newJobsIngested} roles</span>
-          <span className="text-amber-600 dark:text-amber-400">{scan.expiredSwept} expired</span>
+          <span className="text-emerald-700 dark:text-emerald-400 font-bold">+{scan.newJobsIngested} roles</span>
+          <span className="text-amber-700 dark:text-amber-400">{scan.expiredSwept} expired</span>
           <span className="text-muted-foreground">{scan.cliFoundJobs} CLI hits</span>
         </div>
       </div>

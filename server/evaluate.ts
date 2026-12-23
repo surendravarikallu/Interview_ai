@@ -132,9 +132,15 @@ export function isEvasionOnly(answer: string): boolean {
 // ─── Main evaluation function ─────────────────────────
 
 /**
- * Evaluate a student's answer using the Python AI service,
- * with a heuristic fallback if the service is unavailable.
+ * Thrown when no AI grade could be obtained. Callers must leave the answer ungraded, never guess.
  */
+export class EvaluationUnavailableError extends Error {
+  constructor() {
+    super("AI evaluation is unavailable");
+    this.name = "EvaluationUnavailableError";
+  }
+}
+
 export interface AnswerEvaluationResult {
   score: number;
   feedback: string;
@@ -144,6 +150,7 @@ export interface AnswerEvaluationResult {
 /**
  * Evaluate a student's answer using the Python AI service (NVIDIA NIM),
  * evaluating both Technical Accuracy and Communication Quality.
+ * @throws EvaluationUnavailableError when the AI service cannot grade the answer
  */
 export async function evaluateAnswer(answer: string, question?: string): Promise<AnswerEvaluationResult> {
   const trimmed = (answer || '').trim();
@@ -176,8 +183,6 @@ export async function evaluateAnswer(answer: string, question?: string): Promise
     };
   }
 
-  const wordCount = trimmed ? trimmed.split(/\s+/).length : 0;
-
   // Try Python AI service (Technical + Communication in parallel via NVIDIA NIM)
   let aiSucceeded = false;
   let score = 0;
@@ -203,7 +208,7 @@ export async function evaluateAnswer(answer: string, question?: string): Promise
       )
     ]);
 
-    if (evalRes.status === 'fulfilled' && evalRes.value && evalRes.value.score !== undefined) {
+    if (evalRes.status === 'fulfilled' && evalRes.value && typeof evalRes.value.score === 'number') {
       score = evalRes.value.score;
       feedback = evalRes.value.feedback || feedback;
       aiSucceeded = true;
@@ -219,37 +224,13 @@ export async function evaluateAnswer(answer: string, question?: string): Promise
     console.error("Error calling Python AI evaluateAnswer/Communication:", e);
   }
 
-  // Only mark low/unverified score if AI service failed — avoid generous length heuristics
+  // Word counts and keyword overlap cannot grade an answer: a correct reply that shares no words with the
+  // question used to be recorded as 0%. Leave it ungraded so the queue can retry once AI is back.
   if (!aiSucceeded) {
-    if (!trimmed) {
-      score = 0;
-      feedback = "No answer detected. Please respond to the question.";
-    } else if (wordCount < 5) {
-      score = 10;
-      feedback = "Answer is too short. Please provide more detail with concrete points and examples.";
-    } else {
-      score = 25;
-      feedback = "AI evaluation was temporarily unavailable; preliminary credit recorded pending review.";
-    }
-
-    // Add strict relevance check in fallback only
-    if (question) {
-      const stopwords = new Set(["the", "a", "an", "and", "or", "but", "if", "in", "on", "at", "to", "for", "of", "is", "are", "am", "you", "your", "why", "what", "how", "who", "when", "where", "i", "me", "my"]);
-      const qTokens = question.toLowerCase().replace(/[^a-z0-9\s]/g, " ").split(/\s+/).filter(t => t && !stopwords.has(t));
-      const aSet = new Set(trimmed.toLowerCase().replace(/[^a-z0-9\s]/g, " ").split(/\s+/).filter(Boolean));
-      const relevance = qTokens.reduce((acc, t) => acc + (aSet.has(t) ? 1 : 0), 0);
-      if (relevance === 0) {
-        score = 0;
-        feedback = "Response does not address the technical subject matter of the question.";
-      }
-    }
+    throw new EvaluationUnavailableError();
   }
 
   score = Math.max(0, Math.min(100, Math.round(score)));
-  if (communicationScore === undefined) {
-    communicationScore = Math.max(0, Math.min(100, Math.round(score * 0.95)));
-  }
-
   return {
     score,
     feedback: feedback.trim() || "Good attempt.",

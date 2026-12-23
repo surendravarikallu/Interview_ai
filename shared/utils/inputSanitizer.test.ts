@@ -1,12 +1,13 @@
-import { sanitizeInput } from './inputSanitizer';
+import { describe, it } from "node:test";
+import assert from "node:assert/strict";
+import { sanitizeInput } from "./inputSanitizer";
 
-describe('Input Sanitizer', () => {
-  it('should strip out basic HTML tags', () => {
-    const dirty = '<script>alert("xss")</script>Hello!';
-    expect(sanitizeInput(dirty)).toBe('alert("xss")Hello!');
+describe("sanitizeInput", () => {
+  it("strips basic HTML tags", () => {
+    assert.equal(sanitizeInput('<script>alert("xss")</script>Hello!'), 'alert("xss")Hello!');
   });
 
-  it('should enforce maximum length constraints', () => {
-    expect(sanitizeInput('abcdef', { maxLength: 3 })).toBe('abc');
+  it("enforces the maximum length", () => {
+    assert.equal(sanitizeInput("abcdef", { maxLength: 3 }), "abc");
   });
 });

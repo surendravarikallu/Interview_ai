@@ -9,18 +9,23 @@ import "./load-env";
 // Now import modules that depend on env vars
 import { storage } from "./storage";
 import { hashPassword } from "./auth";
+import { randomBytes } from "crypto";
+
+// Random per run unless provided: fixed defaults in a public repository are effectively open accounts
+const adminPassword = process.env.SEED_ADMIN_PASSWORD || randomBytes(12).toString("base64url");
+const studentPassword = process.env.SEED_STUDENT_PASSWORD || randomBytes(12).toString("base64url");
 
 const testUsers = [
   {
     email: "admin@interviewai.com",
-    password: "admin123",
+    password: adminPassword,
     firstName: "Admin",
     lastName: "User",
     role: "admin" as const,
   },
   {
     email: "student1@interviewai.com",
-    password: "student123",
+    password: studentPassword,
     firstName: "John",
     lastName: "Doe",
     role: "student" as const,
@@ -30,7 +35,7 @@ const testUsers = [
   },
   {
     email: "student2@interviewai.com",
-    password: "student123",
+    password: studentPassword,
     firstName: "Jane",
     lastName: "Smith",
     role: "student" as const,
@@ -40,7 +45,7 @@ const testUsers = [
   },
   {
     email: "student3@interviewai.com",
-    password: "student123",
+    password: studentPassword,
     firstName: "Alex",
     lastName: "Johnson",
     role: "student" as const,
@@ -65,6 +70,7 @@ async function seedUsers() {
     process.exit(1);
   }
 
+  const createdEmails: Array<{ email: string; password: string }> = [];
   try {
     for (const userData of testUsers) {
       // Check if user already exists
@@ -90,24 +96,17 @@ async function seedUsers() {
         college: userData.college || null,
       } as any);
 
+      createdEmails.push({ email: userData.email, password: userData.password });
       console.log(`✓ Created ${userData.role}: ${userData.email}`);
     }
 
     console.log("\n" + "=".repeat(60));
     console.log("✓ Seeding complete!");
     console.log("=".repeat(60));
-    console.log("\nTest Accounts Created:");
-    console.log("\n📧 Admin Account:");
-    console.log("   Email: admin@interviewai.com");
-    console.log("   Password: admin123");
-    console.log("\n👨‍🎓 Student Accounts:");
-    console.log("   Email: student1@interviewai.com");
-    console.log("   Password: student123");
-    console.log("   Email: student2@interviewai.com");
-    console.log("   Password: student123");
-    console.log("   Email: student3@interviewai.com");
-    console.log("   Password: student123");
-    console.log("\n" + "=".repeat(60));
+    if (createdEmails.length > 0) {
+      console.log("\nAccounts created (passwords are shown once):");
+      for (const { email, password } of createdEmails) console.log(`   ${email}  ${password}`);
+    }
 
   } catch (error) {
     console.error("Error seeding users:", error);

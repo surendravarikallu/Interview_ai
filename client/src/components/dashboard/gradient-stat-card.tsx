@@ -14,11 +14,10 @@ export interface GradientStatCardProps {
 
 // Color map for gradient colors
 const colorMap: Record<string, string> = {
-    "indigo-500": "#6366f1",
     "blue-600": "#2563eb",
     "green-500": "#22c55e",
     "emerald-600": "#059669",
-    "purple-500": "#a855f7",
+    "sky-500": "#0ea5e9",
     "pink-600": "#db2777",
     "cyan-400": "#22d3ee",
     "blue-500": "#3b82f6",
@@ -29,12 +28,12 @@ export function GradientStatCard({
     value,
     icon: Icon,
     trend,
-    gradientFrom = "indigo-500",
-    gradientTo = "purple-500",
+    gradientFrom = "blue-600",
+    gradientTo = "sky-500",
     className,
 }: GradientStatCardProps) {
-    const fromColor = colorMap[gradientFrom] || "#6366f1";
-    const toColor = colorMap[gradientTo] || "#a855f7";
+    const fromColor = colorMap[gradientFrom] || "#2563eb";
+    const toColor = colorMap[gradientTo] || "#0ea5e9";
 
     return (
         <motion.div
@@ -90,7 +89,7 @@ export function GradientStatCard({
                                 transition={{ delay: 0.4 }}
                                 className={cn(
                                     "flex items-center justify-end gap-1 text-xs mt-1 font-medium",
-                                    trend >= 0 ? "text-green-600 dark:text-green-400" : "text-red-600 dark:text-red-400"
+                                    trend >= 0 ? "text-green-700 dark:text-green-400" : "text-red-700 dark:text-red-400"
                                 )}
                             >
                                 <svg
